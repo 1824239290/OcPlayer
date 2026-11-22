@@ -73,7 +73,12 @@ internal sealed class MediaLibraryGrid : GridView
     }
     private void PopulateImage(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
-        if (args.InRecycleQueue || args.Item is not DemoMedia item) return;
+        if (args.InRecycleQueue)
+        {
+            if (args.ItemContainer is GridViewItem recycled) HoverScaleEffect.Reset(recycled);
+            return;
+        }
+        if (args.Item is not DemoMedia item) return;
         AutomationProperties.SetName(args.ItemContainer, $"{item.Title}，{item.Subtitle}，查看详情");
         HoverScaleEffect.Attach((GridViewItem)args.ItemContainer);
         if (args.Phase == 0) { args.RegisterUpdateCallback(1, PopulateImage); return; }
