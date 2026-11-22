@@ -143,8 +143,9 @@ public sealed partial class MainWindow : Window
     {
         if (_closing) return;
         var changedDetail = _detailPageMediaId != _model.SelectedMedia.Id;
-        if (_transitions.IsTransitioning && (_model.Route is "detail" or "detail-info")
-            && (route is "detail" or "detail-info") && route != _model.Route && !changedDetail) return;
+        var detailFlip = !changedDetail && route != _model.Route
+            && (_model.Route is "detail" or "detail-info") && (route is "detail" or "detail-info");
+        if (_transitions.IsTransitioning && detailFlip) return;
         if (route.StartsWith("genre:"))
         {
             _model.Category = route[6..]; _model.Query = "";
@@ -155,7 +156,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         if (route.StartsWith("season:")) { LoadSeason(route[7..]); return; }
-        if (route != _model.Route) { _load?.Cancel(); ++_loadGeneration; _model.LibraryLoading = false; _model.HomeLoading = false; _model.EpisodesLoading = false; }
+        if (route != _model.Route && !detailFlip) { _load?.Cancel(); ++_loadGeneration; _model.LibraryLoading = false; _model.HomeLoading = false; _model.EpisodesLoading = false; }
         if (route == "detail:retry") { OpenDetail(_model.SelectedMedia); return; }
         if (!App.DemoMode && route == "settings:退出确认") { DisconnectServer(); return; }
         var previous = _model.Route;
@@ -205,7 +206,6 @@ public sealed partial class MainWindow : Window
         PageTitle.Text = route.StartsWith("settings:") ? route[9..] : route switch { "home" => "首页", "library" => _model.LibraryName, "detail" or "detail-info" => _model.SelectedMedia.Title, "viewing" => "观影空间", _ => "设置" };
         if (serverConnectionPage) PageTitle.Text = "OcPlayer";
         if (route.StartsWith("viewing:")) PageTitle.Text = "观影空间";
-        var detailFlip = !changedDetail && previous != route && (previous is "detail" or "detail-info") && (route is "detail" or "detail-info");
         var page = serverConnectionPage ? ServerConnectionPage()
             : route == "library" && previous is "detail" or "detail-info" && _cachedPages.TryGetValue("library",out var library) ? library
             : detailFlip && _cachedDetailPages.TryGetValue(route, out var detailPage) && detailPage.Episode == _model.SelectedEpisode ? detailPage.Page

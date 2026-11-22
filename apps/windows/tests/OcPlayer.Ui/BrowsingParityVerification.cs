@@ -104,8 +104,9 @@ public sealed partial class MainWindow
         }
         ListView EpisodeNumbers() => Walk(_transitions.Content!).OfType<ListView>()
             .Single(x => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(x) == "集号");
-        ScrollViewer DetailScroll() => Walk(_transitions.Content!).OfType<ScrollViewer>()
-            .Single(x => x.Content is DependencyObject body && Walk(body).OfType<Controls.PlaybackProgressButton>().Any());
+        ScrollViewer DetailInfoScroll() => Walk(_transitions.Content!).OfType<ScrollViewer>()
+            .Single(x => x.VerticalScrollMode != ScrollMode.Disabled && x.Content is DependencyObject body
+                && Walk(body).OfType<TextBlock>().Any(text => text.Text == "媒体信息"));
         async Task Capture(string name)
         {
             Directory.CreateDirectory(outputDirectory); await Task.Delay(150); PageHost.UpdateLayout();
@@ -143,16 +144,22 @@ public sealed partial class MainWindow
                 "background detail refresh adds no busy indicator to cached content");
             EpisodeNumbers().SelectedIndex = 0;
             check(_model.SelectedEpisode == 1, "episode selection remains interactive during a background refresh");
-            var scroll = DetailScroll();
-            check(scroll.ScrollableHeight > 50, "cached detail provides a real scrollable viewport for refresh verification");
+            check(!Walk(_transitions.Content!).OfType<ScrollViewer>().Any(x => x.Content is DependencyObject body && Walk(body).OfType<Controls.PlaybackProgressButton>().Any()),
+                "detail hero page stays non-scrolling during a background refresh");
+            await Capture("detail-cache-pending");
+            Navigate("detail-info");
+            await WaitFor(() => !_transitions.IsTransitioning); PageHost.UpdateLayout();
+            var scroll = DetailInfoScroll();
+            check(scroll.ScrollableHeight > 50, "cached detail information provides a real scrollable viewport for refresh verification");
             scroll.ChangeView(null, 50, null, true); await Task.Delay(60);
             var offset = scroll.VerticalOffset;
-            check(offset > 0, "cached detail remains scrollable while a server refresh is pending");
-            await Capture("detail-cache-pending"); fixture.ReleaseDetails();
+            check(offset > 0, "cached detail information remains scrollable while a server refresh is pending");
+            fixture.ReleaseDetails();
             await WaitFor(() => _model.SelectedMedia.Title == "Refreshed series");
+            check(_model.Route == "detail-info", "successful background refresh keeps the user on detail information");
             check(_model.SelectedEpisode == 1, "successful background refresh preserves the user's selected episode");
             await Task.Delay(60);
-            check(Math.Abs(DetailScroll().VerticalOffset - offset) < .5, "successful background refresh preserves the detail scroll position");
+            check(Math.Abs(DetailInfoScroll().VerticalOffset - offset) < .5, "successful background refresh preserves the detail scroll position");
             check(server.CachedDetail(input)?.Title == "Refreshed series", "successful UI refresh also updates the disk cache");
             CheckQuiet("successful background refresh");
 
@@ -214,14 +221,19 @@ public sealed partial class MainWindow
                     _detailStarted.TrySetResult(); if (_detailGate is { } gate) await gate.Task.WaitAsync(_stop.Token);
                     status = FailDetail ? 503 : 200;
                     body = new { Id = "series", Name = DetailName, Type = "Series", OriginalTitle = string.Concat(Enumerable.Repeat("Cached original title. ", 50)),
-                        Overview = "The cached synopsis stays available during refresh." };
+                        Overview = "The cached synopsis stays available during refresh.",
+                        People = Enumerable.Range(1, 3).Select(n => new { Id = "p" + n, Name = "Actor " + n, Type = "Actor", Role = "Role " + n }).ToArray() };
                 }
                 else if (path.EndsWith("/Seasons") || Uri.UnescapeDataString(uri.Query).Contains("includeItemTypes=Season", StringComparison.OrdinalIgnoreCase))
                     body = new { Items = new[] { new { Id = "s1", Name = "第 1 季", Type = "Season", IndexNumber = 1 } } };
                 else if (path.EndsWith("/Episodes")) body = new { Items = Enumerable.Range(1, 2).Select(n => new { Id = "e" + n, Name = "Episode " + n,
                     Type = "Episode", SeriesId = "series", SeasonId = "s1", IndexNumber = n, ParentIndexNumber = 1, RunTimeTicks = 12000000000L,
                     UserData = new { Played = n == 1 } }).ToArray() };
-                else if (path.EndsWith("/Similar")) { status = FailSimilar ? 503 : 200; body = new { Items = Array.Empty<object>() }; }
+                else if (path.EndsWith("/Similar"))
+                {
+                    status = FailSimilar ? 503 : 200;
+                    body = new { Items = FailSimilar ? Array.Empty<object>() : new object[] { new { Id = "sim1", Name = "Similar Series", Type = "Series" } } };
+                }
                 else body = new { Items = Array.Empty<object>() };
                 var payload = JsonSerializer.SerializeToUtf8Bytes(body);
                 await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n"), _stop.Token);

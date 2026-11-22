@@ -221,7 +221,16 @@ internal sealed partial class ViewingIntegrations
         saved.Remove("subject");
         foreach (var (key, value) in body) saved[key] = value?.DeepClone();
         SaveSnapshot("collection:" + id, JsonSerializer.SerializeToElement(saved));
-        if (Snapshot("subject:" + id) is { } subject) { var updated = JsonNode.Parse(subject.GetRawText())!.AsObject(); updated["interest"] = saved.DeepClone(); SaveSnapshot("subject:" + id, JsonSerializer.SerializeToElement(updated)); }
+        var subjectSnapshot = Snapshot("subject:" + id);
+        if (subjectSnapshot is { } subject) { var updated = JsonNode.Parse(subject.GetRawText())!.AsObject(); updated["interest"] = saved.DeepClone(); SaveSnapshot("subject:" + id, JsonSerializer.SerializeToElement(updated)); }
+        if (type is not null)
+        {
+            var subjectType = (int)Json.Number(subjectSnapshot ?? Json.Get(previous ?? default, "subject"), "type");
+            var kinds = subjectType is 1 or 2 or 3 or 4 or 6 ? new[] { subjectType } : new[] { 1, 2, 3, 4, 6 };
+            foreach (var kind in kinds)
+                for (var collectionType = 1; collectionType <= 5; collectionType++)
+                    ClearSnapshot(CollectionsKey(kind, collectionType));
+        }
         Changed?.Invoke();
     }
     public async Task UpdateEpisodeCollection(long subjectId, long episodeId, int state, bool batch, CancellationToken token)
