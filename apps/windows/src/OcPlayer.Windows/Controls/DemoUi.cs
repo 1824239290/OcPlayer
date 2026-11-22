@@ -96,6 +96,7 @@ internal static class DemoUi
             BorderThickness = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(button, $"{media.Title}，{media.Subtitle}，查看详情");
         button.Click += (_, _) => open(media);
+        HoverScaleEffect.Attach(button);
         return button;
     }
     public static UIElement StillCard(DemoMedia media, Action<DemoMedia> open, Action<DemoMedia> play, bool resume, bool showProgress = true)
@@ -128,6 +129,7 @@ internal static class DemoUi
         var watch = new MenuFlyoutItem { Text = resume ? "继续观看" : "播放" }; watch.Click += (_, _) => play(media); menu.Items.Add(watch);
         artwork.ContextFlyout = menu;
         stack.Width = width;
+        HoverScaleEffect.Attach(stack);
         return stack;
     }
     public static ScrollViewer Scroll(UIElement content, Thickness? padding = null) => new()

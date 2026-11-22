@@ -15,6 +15,8 @@ namespace OcPlayer.Windows.Controls;
 internal sealed class HorizontalMediaRail : Grid
 {
     private const double EdgeTolerance = 1;
+    private const double HoverHorizontalPadding = 10;
+    private const double HoverVerticalPadding = 8;
     private readonly ScrollView _scroll;
     private readonly Button _previous;
     private readonly Button _next;
@@ -28,7 +30,12 @@ internal sealed class HorizontalMediaRail : Grid
         Background = new SolidColorBrush(Colors.Transparent);
         _scroll = new ScrollView
         {
-            Content = content,
+            Content = new Border
+            {
+                Padding = new Thickness(HoverHorizontalPadding, HoverVerticalPadding,
+                    HoverHorizontalPadding, HoverVerticalPadding),
+                Child = content
+            },
             ContentOrientation = ScrollingContentOrientation.Horizontal,
             HorizontalScrollBarVisibility = ScrollingScrollBarVisibility.Hidden,
             VerticalScrollBarVisibility = ScrollingScrollBarVisibility.Hidden,
@@ -38,8 +45,8 @@ internal sealed class HorizontalMediaRail : Grid
             IgnoredInputKinds = ScrollingInputKinds.MouseWheel
         };
         Children.Add(_scroll);
-        _previous = CreateArrow("\uE76B", $"{title}，向前翻页", HorizontalAlignment.Left, -1, arrowBottomMargin);
-        _next = CreateArrow("\uE76C", $"{title}，向后翻页", HorizontalAlignment.Right, 1, arrowBottomMargin);
+        _previous = CreateArrow("\uE76B", $"{title}，向前翻页", HorizontalAlignment.Left, -1, arrowBottomMargin + HoverVerticalPadding * 2);
+        _next = CreateArrow("\uE76C", $"{title}，向后翻页", HorizontalAlignment.Right, 1, arrowBottomMargin + HoverVerticalPadding * 2);
         Children.Add(_previous);
         Children.Add(_next);
 

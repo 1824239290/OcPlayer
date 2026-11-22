@@ -38,6 +38,7 @@ internal sealed class LibraryCard : Button
         Content = content;
         AutomationProperties.SetName(this, $"打开媒体库 {library.Name}");
         Click += (_, _) => onOpen();
+        HoverScaleEffect.Attach(this);
     }
 
     private static UIElement Cover(MediaLibrary library)

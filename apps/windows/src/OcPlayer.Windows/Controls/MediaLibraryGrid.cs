@@ -75,6 +75,7 @@ internal sealed class MediaLibraryGrid : GridView
     {
         if (args.InRecycleQueue || args.Item is not DemoMedia item) return;
         AutomationProperties.SetName(args.ItemContainer, $"{item.Title}，{item.Subtitle}，查看详情");
+        HoverScaleEffect.Attach((GridViewItem)args.ItemContainer);
         if (args.Phase == 0) { args.RegisterUpdateCallback(1, PopulateImage); return; }
         var image = FindImage(args.ItemContainer); if (image is null) return;
         image.Source = null; var identity = new object(); image.Tag = identity;
