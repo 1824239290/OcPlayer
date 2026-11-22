@@ -20,6 +20,9 @@ public sealed partial class PlayerView
     private CancellationTokenSource? _introHintCancellation;
     private bool _introHintStarted;
     private DanmakuEpisode? _introMatch;
+    private bool _lastSkipVisible;
+    private string? _lastSkipLabel;
+    private bool? _lastSkipHudVisible;
     private void InitializeSkipPrompts()
     {
         _skipButton = new Button { Content = "跳过片头", HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(24, 24, 28, 200), Visibility = Visibility.Collapsed };
@@ -32,6 +35,7 @@ public sealed partial class PlayerView
         _skipMarks.Clear(); _skippedKinds.Clear(); _skipChaptersDuration = -1; _skipChaptersSnapshot = null;
         _lastLearnedAnime = 0;
         _introHintCancellation?.Cancel(); _introHintCancellation = null; _introHintStarted = false; _introMatch = null;
+        _lastSkipVisible = false; _lastSkipLabel = null; _lastSkipHudVisible = null;
         _skipButton.Visibility = Visibility.Collapsed;
         if (!_demoMode && _source?.Report is not null) LoadSkipSegments();
     }
@@ -78,14 +82,40 @@ public sealed partial class PlayerView
         {
             var position = PositionSeconds;
             var settings = RuntimeSettings.Current;
-            _currentSkipMark = _skipMarks.Values.FirstOrDefault(m => !_skippedKinds.Contains(m.Kind)
-                && (m.Kind == "opening" ? settings.SkipIntro : settings.SkipOutro) && position >= m.Start && position < m.End);
+            foreach (var candidate in _skipMarks.Values)
+            {
+                if (!_skippedKinds.Contains(candidate.Kind)
+                    && (candidate.Kind == "opening" ? settings.SkipIntro : settings.SkipOutro)
+                    && position >= candidate.Start && position < candidate.End)
+                {
+                    _currentSkipMark = candidate;
+                    break;
+                }
+            }
             if (_currentSkipMark is null && settings.SkipOutro && !_skippedKinds.Contains("credits") && duration - position <= 90 && duration - position > Math.Max(1, settings.OutroRetainSeconds))
                 _currentSkipMark = new("fallback-credits", "credits", "fallback", position, duration);
         }
-        _skipButton.Visibility = _currentSkipMark is null ? Visibility.Collapsed : Visibility.Visible;
-        if (_currentSkipMark is { } mark) { _skipButton.Content = mark.Label; Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_skipButton, mark.Label); }
-        _skipButton.Margin = new Thickness(24, 24, 28, _hudVisibility.IsVisible ? 200 : 38);
+        var wantVisible = _currentSkipMark is not null;
+        if (wantVisible != _lastSkipVisible)
+        {
+            _lastSkipVisible = wantVisible;
+            _skipButton.Visibility = wantVisible ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (_currentSkipMark is { } mark)
+        {
+            if (_lastSkipLabel != mark.Label)
+            {
+                _lastSkipLabel = mark.Label;
+                _skipButton.Content = mark.Label;
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_skipButton, mark.Label);
+            }
+            var hudVisible = _hudVisibility.IsVisible;
+            if (_lastSkipHudVisible != hudVisible)
+            {
+                _lastSkipHudVisible = hudVisible;
+                _skipButton.Margin = new Thickness(24, 24, 28, hudVisible ? 200 : 38);
+            }
+        }
     }
     private void PerformSkip()
     {

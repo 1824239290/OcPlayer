@@ -68,6 +68,7 @@ internal sealed class TmdbService
     private readonly OcpCoreClient _core;
     private readonly string _directory;
     private readonly Dictionary<string, Cached> _cache = [];
+    private readonly Queue<string> _cacheOrder = [];
     private readonly Dictionary<string, string> _links = [];
     private readonly SemaphoreSlim _gate = new(1, 1);
     public TmdbSettings Settings { get; }
@@ -83,17 +84,28 @@ internal sealed class TmdbService
     public TmdbService(OcpCoreClient core, string directory, string credentialResource = "OcPlayer.Windows")
     {
         _core = core; _directory = Path.Combine(directory, "Tmdb"); Directory.CreateDirectory(_directory); Settings = new(credentialResource);
-        CacheFiles.Prune(_directory, CapacityBytes, CacheFiles.HashedJson, TimeSpan.FromDays(30), force: true);
-        foreach (var path in Directory.EnumerateFiles(_directory, "*.json"))
+        LoadStateFile(Path.Combine(_directory, "links.json"), path =>
         {
-            try
-            {
-                if (Path.GetFileName(path) == "links.json") { foreach (var pair in JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path)) ?? []) _links[pair.Key] = pair.Value; }
-                else if (Path.GetFileName(path) == "batch.json") LastBatch = JsonSerializer.Deserialize<TmdbBatchProgress>(File.ReadAllText(path));
-                else if (JsonSerializer.Deserialize<Cached>(File.ReadAllText(path)) is { } cached) _cache[cached.Key] = cached;
-            }
-            catch (Exception ex) when (ex is JsonException or IOException) { /* Leave invalid data untouched; re-fetch when requested. */ }
+            foreach (var pair in JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path)) ?? []) _links[pair.Key] = pair.Value;
+        });
+        LoadStateFile(Path.Combine(_directory, "batch.json"), path => LastBatch = JsonSerializer.Deserialize<TmdbBatchProgress>(File.ReadAllText(path)));
+    }
+    public void Maintain() => CacheFiles.Prune(_directory, CapacityBytes, CacheFiles.HashedJson, TimeSpan.FromDays(30), force: true);
+    private static void LoadStateFile(string path, Action<string> load)
+    {
+        if (!File.Exists(path)) return;
+        try { load(path); }
+        catch (Exception ex) when (ex is JsonException or IOException) { /* Leave invalid data untouched; re-fetch when requested. */ }
+    }
+    private void RememberCache(string cacheKey, Cached entry)
+    {
+        if (!_cache.ContainsKey(cacheKey))
+        {
+            if (_cache.Count >= 256 && _cacheOrder.TryDequeue(out var evicted))
+                _cache.Remove(evicted);
+            _cacheOrder.Enqueue(cacheKey);
         }
+        _cache[cacheKey] = entry;
     }
     public string Image(string path, string size = "w780") => string.IsNullOrEmpty(path) ? "" : Settings.Current.ImageBase + "/" + size + "/" + path.TrimStart('/');
     private static string Hash(string text) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)));
@@ -114,7 +126,23 @@ internal sealed class TmdbService
         var cacheKey = Settings.Current.Language + ":" + key;
         // Airing series/seasons refresh daily; completed movie metadata may stay cached for a month.
         var age = key.StartsWith("tv/", StringComparison.Ordinal) ? 1 : 30;
-        if (_cache.TryGetValue(cacheKey, out var cached) && DateTimeOffset.UtcNow - cached.FetchedAt < TimeSpan.FromDays(age)) return cached.Data;
+        var ttl = TimeSpan.FromDays(age);
+        var now = DateTimeOffset.UtcNow;
+        if (_cache.TryGetValue(cacheKey, out var cached) && now - cached.FetchedAt < ttl) return cached.Data;
+        var name = Hash(cacheKey) + ".json";
+        var filePath = Path.Combine(_directory, name);
+        if (cached is null && File.Exists(filePath))
+        {
+            try
+            {
+                if (JsonSerializer.Deserialize<Cached>(File.ReadAllText(filePath)) is { } diskCached && diskCached.Key == cacheKey)
+                {
+                    RememberCache(cacheKey, diskCached);
+                    if (now - diskCached.FetchedAt < ttl) return diskCached.Data;
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or IOException) { }
+        }
         var parts = key.Split('/'); var id = long.Parse(parts[1]);
         var data = parts.Length == 4 ? await Call("tmdb.season", new { id, seasonNumber = int.Parse(parts[3]) }, token)
             : await Call("tmdb.entity", new { id, mediaType = parts[0] }, token);
@@ -140,9 +168,8 @@ internal sealed class TmdbService
                 catch (InvalidOperationException) { /* Optional English fallback must not discard primary metadata. */ }
             }
         }
-        cached = new(cacheKey, DateTimeOffset.UtcNow, data); _cache[cacheKey] = cached; var name = Hash(cacheKey) + ".json"; Write(name, cached);
-        CacheFiles.Prune(_directory, CapacityBytes, CacheFiles.HashedJson, TimeSpan.FromDays(30), Path.Combine(_directory, name));
-        foreach (var old in _cache.Keys.Where(x => !File.Exists(Path.Combine(_directory, Hash(x) + ".json"))).ToArray()) _cache.Remove(old);
+        cached = new(cacheKey, DateTimeOffset.UtcNow, data); RememberCache(cacheKey, cached); Write(name, cached);
+        CacheFiles.Prune(_directory, CapacityBytes, CacheFiles.HashedJson, TimeSpan.FromDays(30), filePath);
         return data;
     }
     public async Task<JsonElement?> Season(long seriesId, int number, CancellationToken token)
@@ -176,7 +203,13 @@ internal sealed class TmdbService
         try
         {
             var key = await Resolve(media, tenantId, token); if (string.IsNullOrEmpty(key)) return media;
-            var entity = await Entity(key, token); _links[tenantId + ":" + media.Id] = key; Write("links.json", _links);
+            var entity = await Entity(key, token);
+            var linkKey = tenantId + ":" + media.Id;
+            if (!_links.TryGetValue(linkKey, out var existingLink) || existingLink != key)
+            {
+                _links[linkKey] = key;
+                Write("links.json", _links);
+            }
             var p = Settings.Current;
             string Text(string current, string replacement) => replacement.Length > 0 && (p.PreferText || string.IsNullOrWhiteSpace(current)) ? replacement : current;
             string Art(string current, string replacement, string size = "w780") => replacement.Length > 0 && (p.ReplaceImages || string.IsNullOrWhiteSpace(current)) ? Image(replacement, size) : current;
@@ -273,6 +306,6 @@ internal sealed class TmdbService
     public async Task Clear(CancellationToken token = default)
     {
         if (BatchRunning) throw new InvalidOperationException("请先取消正在执行的补全任务。");
-        await _gate.WaitAsync(token); try { foreach (var path in Directory.EnumerateFiles(_directory, "*.json")) File.Delete(path); _cache.Clear(); _links.Clear(); LastBatch = null; } finally { _gate.Release(); }
+        await _gate.WaitAsync(token); try { foreach (var path in Directory.EnumerateFiles(_directory, "*.json")) File.Delete(path); _cache.Clear(); _cacheOrder.Clear(); _links.Clear(); LastBatch = null; } finally { _gate.Release(); }
     }
 }

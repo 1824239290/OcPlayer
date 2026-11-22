@@ -26,7 +26,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private PlaybackSession? _session;
     private SwapChainPanelHost? _surface;
     private bool _playing = true, _scrubbing, _updating, _closed, _attached;
-    private double _rate = 1, _lastDemoTick, _lastHudUpdate;
+    private double _rate = 1, _lastDemoTick, _lastHudUpdate, _lastDurationShown = -1;
+    private int _lastMenuTracksRevision = -1;
+    private bool? _lastPlayIconState, _lastMenuDanmakuEnabled;
     private DateTime _lastInteraction = DateTime.UtcNow;
     private DateTime _ignoreEscapeUntil;
     private DemoMedia _media = null!;
@@ -94,6 +96,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             _viewingRecorder = new ViewingRecorder(core.ViewingHistory, source?.Report is null ? "local" : ViewingHistory.Source(core.Server), item);
         }
         _updating = true; _scrubbing = false;
+        _lastDurationShown = -1; _lastPlayIconState = null; _lastMenuTracksRevision = -1; _lastMenuDanmakuEnabled = null;
         _activeMenu?.Hide(); VolumeFlyout.Hide();
         _singleTap.Stop(); ResetMenuState();
         _media = media; _source = source;
@@ -221,24 +224,42 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
         else if (_attached)
         {
-            _session!.Tick(seconds, presentationTimestamp); Run(() => _surface!.Bind(_session.GetSwapChain())); App.Core?.DrainEvents();
+            _session!.Tick(seconds, presentationTimestamp);
+            try { _surface!.Bind(_session.GetSwapChain()); }
+            catch (Exception ex) { ShowError(ex.Message); }
             StartServerSubtitlesIfReady();
-            Run(() => _viewingRecorder?.Sample(seconds, _session.PositionSeconds, _session.Ready && _session.Playing && !_scrubbing, _rate, DateTimeOffset.Now));
+            if (_viewingRecorder is not null)
+            {
+                try { _viewingRecorder.Sample(seconds, _session.PositionSeconds, _session.Ready && _session.Playing && !_scrubbing, _rate, DateTimeOffset.Now); }
+                catch (Exception ex) { ShowError(ex.Message); }
+            }
             if (updateHud)
             {
                 _updating = true;
                 var wasPlaying = _playing; _playing = _session.Playing;
                 if (wasPlaying && !_playing) ShowHud();
-                UpdatePlayIcon(); UpdateMenuIndicators(); Timeline.IsEnabled = _session.Ready && _session.DurationSeconds > 0;
-                if (_session.DurationSeconds > 0) { Timeline.Maximum = _session.DurationSeconds; DurationLabel.Text = TimeLabel(Timeline.Maximum); }
+                UpdatePlayIcon();
+                if (_lastMenuTracksRevision != _session.TracksRevision || _lastMenuDanmakuEnabled != _danmakuEnabled)
+                    UpdateMenuIndicators();
+                Timeline.IsEnabled = _session.Ready && _session.DurationSeconds > 0;
+                if (_session.DurationSeconds > 0 && Math.Abs(_session.DurationSeconds - _lastDurationShown) > 0.01)
+                {
+                    _lastDurationShown = _session.DurationSeconds;
+                    Timeline.Maximum = _session.DurationSeconds;
+                    DurationLabel.Text = TimeLabel(_session.DurationSeconds);
+                }
                 if (!_scrubbing) Timeline.Value = _session.PositionSeconds;
                 _updating = false;
             }
         }
         if (renderOverlay) DrawDanmakuOverlay(presentationTimestamp);
         TickRuntime(seconds);
-        if (updateHud) UpdateChapterSelection();
-        RefreshMoreInfo();
+        if (updateHud)
+        {
+            if (!_demoMode) App.Core?.DrainEvents();
+            UpdateChapterSelection();
+            RefreshMoreInfo();
+        }
         if (_hudVisibility.IsVisible && !_userHidden && _playing && !_scrubbing && !_menuOpen && !_controlsHovered
             && _session?.Buffering != true && !_screenReader
             && DateTime.UtcNow - _lastInteraction > TimeSpan.FromSeconds(3) && !HasControlFocus())
@@ -299,6 +320,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     }
     private void UpdatePlayIcon()
     {
+        if (_lastPlayIconState == _playing) return;
+        _lastPlayIconState = _playing;
         PlayIcon.Visibility = _playing ? Visibility.Collapsed : Visibility.Visible;
         PauseIcon.Visibility = _playing ? Visibility.Visible : Visibility.Collapsed;
         var label = _playing ? "暂停" : "播放";

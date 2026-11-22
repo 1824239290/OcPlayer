@@ -168,8 +168,10 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
     {
         if (Profile.PinnedAddress is null && Profile.AllAddresses.Length > 1 && DateTimeOffset.UtcNow - _lastEndpointCheck > TimeSpan.FromMinutes(1))
             await SelectEndpoint(token);
-        var node = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(arguments ?? new { }, JsonOptions))!.AsObject();
-        node["profile"] = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(Profile with { UserAgent = RuntimeSettings.Current.EffectiveUserAgent }, JsonOptions));
+        var node = arguments is null
+            ? new System.Text.Json.Nodes.JsonObject()
+            : JsonSerializer.SerializeToNode(arguments, JsonOptions)?.AsObject() ?? new System.Text.Json.Nodes.JsonObject();
+        node["profile"] = JsonSerializer.SerializeToNode(Profile with { UserAgent = RuntimeSettings.Current.EffectiveUserAgent }, JsonOptions);
         var response = await core.CallJSONAsync(method, node.ToJsonString(), token);
         if (!response.Ok && response.Code is 1521 or 1522 or 1523 && Profile.PinnedAddress is null && Profile.AllAddresses.Length > 1
             && (method.StartsWith("browse.") || method is "playback.info" or "media.fileInfo" or "server.avatarTag"))
@@ -178,7 +180,7 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
             await SelectEndpoint(token, failed);
             if (Profile.BaseUrl != failed)
             {
-                node["profile"] = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(Profile with { UserAgent = RuntimeSettings.Current.EffectiveUserAgent }, JsonOptions));
+                node["profile"] = JsonSerializer.SerializeToNode(Profile with { UserAgent = RuntimeSettings.Current.EffectiveUserAgent }, JsonOptions);
                 response = await core.CallJSONAsync(method, node.ToJsonString(), token);
             }
         }
@@ -350,6 +352,8 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
             seasonId ??= entry.Kind == "season" ? entry.Id : entry.SeasonId ?? media.SeasonId;
             projected = Project(await Request("browse.detail", new { itemId = seriesId }, token));
         }
+        var similarTask = projected.Kind != "boxSet" ? Request("browse.similar", new { itemId = projected.Id, limit = 12 }, token) : null;
+        _ = similarTask?.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
         if (projected.Kind == "series")
         {
             var seasons = await Request("browse.seasons", new { seriesId = projected.Id, limit = 500 }, token);
@@ -364,12 +368,22 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
             seasonId ??= choices.Where(x => x.Number != 0).FirstOrDefault(x => !x.Played && x.UnplayedCount != 0)?.Id
                 ?? choices.FirstOrDefault(x => x.Number != 0)?.Id ?? choices.FirstOrDefault()?.Id;
             var rawEpisodes = new List<JsonElement>();
+            var seenEpisodeIds = new HashSet<string>(StringComparer.Ordinal);
             while (true)
             {
                 var batch = await Request("browse.episodes", new { seriesId = projected.Id, seasonId, startIndex = rawEpisodes.Count, limit = 500 }, token);
                 var batchItems = batch.EnumerateArray().ToArray();
-                if (batchItems.Length == 0 || batchItems.All(x => rawEpisodes.Any(y => String(x, "id") == String(y, "id")))) break;
-                rawEpisodes.AddRange(batchItems); if (batchItems.Length < 500) break;
+                if (batchItems.Length == 0) break;
+                var added = 0;
+                foreach (var batchItem in batchItems)
+                {
+                    if (seenEpisodeIds.Add(String(batchItem, "id")))
+                    {
+                        rawEpisodes.Add(batchItem);
+                        added++;
+                    }
+                }
+                if (added == 0 || batchItems.Length < 500) break;
             }
             var items = rawEpisodes.Select(item =>
             {
@@ -402,12 +416,15 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
             var members = await BrowsePage(projected.Id, "", new LibrarySortSettings(), 0, token, collection: true);
             projected = projected with { Members = members.Items, MemberCount = members.TotalCount };
         }
-        else try
+        else if (similarTask is not null)
         {
-            var similar = await Request("browse.similar", new { itemId = projected.Id, limit = 12 }, token);
-            projected = projected with { Similar = similar.GetProperty("items").EnumerateArray().Select(Project).ToArray() };
+            try
+            {
+                var similar = await similarTask;
+                projected = projected with { Similar = similar.GetProperty("items").EnumerateArray().Select(Project).ToArray() };
+            }
+            catch (ServerConnectionException ex) when (ex is not ServerAuthenticationException) { projected = projected with { DetailWarning = "类似推荐加载失败，可刷新重试。" }; }
         }
-        catch (ServerConnectionException ex) when (ex is not ServerAuthenticationException) { projected = projected with { DetailWarning = "类似推荐加载失败，可刷新重试。" }; }
         return projected;
     }
 
@@ -424,17 +441,23 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         var id = media.Kind == "series" ? media.Episodes?.FirstOrDefault(x => x.Number == episode)?.MediaId : media.Id;
         if (string.IsNullOrEmpty(id)) throw new InvalidOperationException("没有可播放的分集。");
         // Resume belongs to the selected episode, never to the series or another season.
-        var playbackMedia = media.Kind == "series" ? Project(await Request("browse.detail", new { itemId = id }, token)) : media;
+        var detailTask = media.Kind == "series" ? Request("browse.detail", new { itemId = id }, token) : null;
+        var infoTask = Request("playback.info", new { itemId = id }, token);
+        _ = infoTask.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+        var playbackMedia = detailTask is not null ? Project(await detailTask) : media;
         var series = media.Kind == "series" ? media : null;
-        if (series is null && playbackMedia.Kind == "episode" && !string.IsNullOrEmpty(playbackMedia.SeriesId))
-        {
-            try { series = Project(await Request("browse.detail", new { itemId = playbackMedia.SeriesId }, token)); }
-            catch (InvalidOperationException) { /* Optional series identity must not prevent playback. */ }
-        }
+        var seriesTask = series is null && playbackMedia.Kind == "episode" && !string.IsNullOrEmpty(playbackMedia.SeriesId)
+            ? Request("browse.detail", new { itemId = playbackMedia.SeriesId }, token) : null;
+        _ = seriesTask?.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
         JsonElement info;
-        try { info = await Request("playback.info", new { itemId = id }, token); }
+        try { info = await infoTask; }
         catch (ServerConnectionException ex) when (ex is not ServerAuthenticationException)
         { info = JsonSerializer.SerializeToElement(new { mediaSources = new[] { new { id = (string?)null } }, playSessionId = (string?)null }); }
+        if (seriesTask is not null)
+        {
+            try { series = Project(await seriesTask); }
+            catch (InvalidOperationException) { /* Optional series identity must not prevent playback. */ }
+        }
         var sources = info.GetProperty("mediaSources").EnumerateArray().OrderByDescending(x =>
             x.TryGetProperty("supportsDirectPlay", out var direct) && direct.ValueKind == JsonValueKind.True ? 2 :
             x.TryGetProperty("supportsDirectStream", out var stream) && stream.ValueKind == JsonValueKind.True ? 1 : 0).ToArray();
@@ -486,16 +509,16 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         var isPlayed = play.ValueKind == JsonValueKind.Object && play.TryGetProperty("played", out var played) && played.ValueKind == JsonValueKind.True;
         if (isPlayed) progress = 100;
         var duration = Number(item, "runtimeSeconds");
-        var artwork = Image(id, "Primary", NullableString(item, "primaryImageTag"));
-        var backdrop = Image(id, "Backdrop", NullableString(item, "backdropImageTag"));
+        var artwork = Image(id, "Primary", NullableString(item, "primaryImageTag"), 720);
+        var backdrop = Image(id, "Backdrop", NullableString(item, "backdropImageTag"), 1280);
         var logoOwner = NullableString(item, "parentLogoItemID");
-        var logo = Image(string.IsNullOrWhiteSpace(logoOwner) ? id : logoOwner, "Logo", NullableString(item, "logoImageTag"));
+        var logo = Image(string.IsNullOrWhiteSpace(logoOwner) ? id : logoOwner, "Logo", NullableString(item, "logoImageTag"), 1280);
         var episode = Number(item, "episodeNumber"); var season = Number(item, "seasonNumber");
         return new DemoMedia(id, String(item, "name"), String(item, "originalTitle"), item.TryGetProperty("year", out var year) ? year.ToString() : "",
             item.TryGetProperty("genres", out var genres) && genres.ValueKind == JsonValueKind.Array ? string.Join(" / ", genres.EnumerateArray().Select(x => x.GetString())) : "",
             artwork, String(item, "overview"), progress, episode > 0 ? $"S{season}E{episode}" : null,
             duration > 0 ? (int)Math.Ceiling(duration * (1 - progress / 100) / 60) : null, kind,
-            StillArtwork: Image(id, "Thumb", NullableString(item, "thumbImageTag")), BackdropArtwork: backdrop,
+            StillArtwork: Image(id, "Thumb", NullableString(item, "thumbImageTag"), 720), BackdropArtwork: backdrop,
             LogoArtwork: logo, DurationSeconds: duration, DetailArtwork: backdrop,
             SeriesId: NullableString(item, "seriesID"), SeasonId: NullableString(item, "seasonID"),
             SeasonNumber: item.TryGetProperty("seasonNumber", out var seasonNumber) && seasonNumber.ValueKind == JsonValueKind.Number ? seasonNumber.GetInt32() : null,
@@ -505,17 +528,32 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
             TmdbId: long.TryParse(NullableString(item, "tmdbID"), out var tmdb) ? tmdb : null,
             OfficialRating: NullableString(item, "officialRating"),
             Cast: item.TryGetProperty("cast", out var cast) && cast.ValueKind == JsonValueKind.Array ? cast.EnumerateArray().Select(person =>
-                new DemoPerson(String(person, "name"), NullableString(person, "role") ?? String(person, "kind"), Image(String(person, "id"), "Primary", ""))).ToArray() : []);
+                new DemoPerson(String(person, "name"), NullableString(person, "role") ?? String(person, "kind"), Image(String(person, "id"), "Primary", "", 360))).ToArray() : []);
     }
 
-    private string Image(string id, string type, string? tag)
+    private string? _cachedBaseSource;
+    private string? _cachedImageBase;
+    private string ImageBaseUrl()
+    {
+        var raw = Profile.BaseUrl;
+        if (_cachedBaseSource == raw && _cachedImageBase is not null) return _cachedImageBase;
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            throw new InvalidOperationException($"invalid server profile: {raw}");
+        var builder = new UriBuilder(uri) { Query = "", Fragment = "" };
+        builder.Path = builder.Path.TrimEnd('/');
+        var normalized = builder.Uri.AbsoluteUri.TrimEnd('/');
+        _cachedBaseSource = raw;
+        _cachedImageBase = normalized;
+        return normalized;
+    }
+
+    private string Image(string id, string type, string? tag, int maxWidth = 1280)
     {
         if (tag is null) return "";
-        var args = JsonSerializer.Serialize(new { profile = Profile, itemId = id, imageType = type, tag, maxWidth = 1280 }, JsonOptions);
-        var url = PlaybackSession.Require(core.CallJSON("server.imageURL", args)).GetProperty("url").GetString()!;
+        var url = $"{ImageBaseUrl()}/Items/{Uri.EscapeDataString(id)}/Images/{Uri.EscapeDataString(type)}?tag={Uri.EscapeDataString(tag)}&maxWidth={maxWidth}";
         // BitmapImage cannot supply authentication headers. Keep the token in
         // the in-memory URL; profiles and images are never written to recent files.
-        return string.IsNullOrEmpty(Profile.Token) ? url : url + (url.Contains('?') ? "&" : "?") + "api_key=" + Uri.EscapeDataString(Profile.Token);
+        return string.IsNullOrEmpty(Profile.Token) ? url : url + "&api_key=" + Uri.EscapeDataString(Profile.Token);
     }
     private static string String(JsonElement value, string key) => NullableString(value, key) ?? "";
     private static string? NullableString(JsonElement value, string key) => value.TryGetProperty(key, out var result) && result.ValueKind == JsonValueKind.String ? result.GetString() : null;

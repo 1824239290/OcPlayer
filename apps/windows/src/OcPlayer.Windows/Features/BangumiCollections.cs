@@ -148,9 +148,17 @@ internal sealed partial class IntegrationPages
             var response = requestedSearch ? await Service.Bgm("search", new { keyword = query, subjectType = searchKind, limit = 20, offset }, page.Token) : await Service.CollectionPage(requestedStatus, requestedKind, offset, page.Token, 20);
             var batch = Json.Items(response); page.Token.ThrowIfCancellationRequested(); if (expected != generation) return; rows.AddRange(batch); offset += batch.Length;
             exhausted = batch.Length == 0 || offset >= Json.Number(response, "total", double.MaxValue) || batch.Length < 20;
-            if (!requestedSearch) { totals[requestedStatus - 1] = Json.Number(response, "total", rows.Count); if (exhausted) Service.SaveSnapshot(ViewingIntegrations.CollectionsKey(requestedKind, requestedStatus), JsonSerializer.SerializeToElement(rows)); }
-            foreach (var raw in batch) { Service.SaveSnapshot("subject:" + SubjectId(raw), Json.Subject(raw)); if (!requestedSearch) Service.SaveSnapshot("collection:" + SubjectId(raw), raw); }
+            if (!requestedSearch) totals[requestedStatus - 1] = Json.Number(response, "total", rows.Count);
+            var saves = new List<(string Key, JsonElement Value)>(batch.Length * 2 + 1);
+            if (!requestedSearch && exhausted)
+                saves.Add((ViewingIntegrations.CollectionsKey(requestedKind, requestedStatus), JsonSerializer.SerializeToElement(rows)));
+            foreach (var raw in batch)
+            {
+                saves.Add(("subject:" + SubjectId(raw), Json.Subject(raw)));
+                if (!requestedSearch) saves.Add(("collection:" + SubjectId(raw), raw));
+            }
             Render();
+            if (saves.Count > 0) await Task.Run(() => Service.SaveSnapshots(saves), page.Token);
         }
         async Task Load(int expected, bool force = false)
         {
@@ -226,9 +234,13 @@ internal sealed partial class IntegrationPages
             {
                 var requested = selected; var response = await Service.CollectionPage(requested, kind, 0, page.Token, 12); page.Token.ThrowIfCancellationRequested();
                 rows[requested] = Json.Items(response); totals[requested - 1] = Json.Number(response, "total", rows[requested].Length);
-                Service.SaveSnapshot($"profile:{kind}:{requested}", JsonSerializer.SerializeToElement(rows[requested]));
-                foreach (var raw in rows[requested]) { Service.SaveSnapshot("subject:" + SubjectId(raw), Json.Subject(raw)); Service.SaveSnapshot("collection:" + SubjectId(raw), raw); }
+                var saves = new List<(string Key, JsonElement Value)>(rows[requested].Length * 2 + 1)
+                {
+                    ($"profile:{kind}:{requested}", JsonSerializer.SerializeToElement(rows[requested]))
+                };
+                foreach (var raw in rows[requested]) { saves.Add(("subject:" + SubjectId(raw), Json.Subject(raw))); saves.Add(("collection:" + SubjectId(raw), raw)); }
                 if (requested == selected) Render();
+                await Task.Run(() => Service.SaveSnapshots(saves), page.Token);
             }
             for (var i = 0; i < 5; i++) { var state = i + 1; var button = new ToggleButton { Style = DashboardStyle("BangumiProfileTabStyle") }; button.Click += async (_, _) => { selected = state; initialized = true; Render(); await page.Run(LoadSelected); }; BgmName(button, $"Bangumi 主页 {kind} 筛选 {state}"); buttons.Add(button); tabs.Children.Add(button); }
             Render();
@@ -252,7 +264,13 @@ internal sealed partial class IntegrationPages
         }
         async Task Load()
         {
-            foreach (var section in sections) { page.Token.ThrowIfCancellationRequested(); await section(); }
+            using var gate = new SemaphoreSlim(2);
+            await Task.WhenAll(sections.Select(async section =>
+            {
+                await gate.WaitAsync(page.Token);
+                try { page.Token.ThrowIfCancellationRequested(); await section(); }
+                finally { gate.Release(); }
+            }));
             try { var profile = ViewingIntegrations.DecodeBangumi(await Service.Bgm("request", new { url = account.BaseUrl + "v0/users/" + Uri.EscapeDataString(account.UserName), httpMethod = "GET" }, page.Token)); page.Token.ThrowIfCancellationRequested(); signature.Text = Json.Text(profile, "sign"); }
             catch (OperationCanceledException) { }
             catch (Exception ex) { if (!page.Token.IsCancellationRequested) signature.Text = "个人签名读取失败：" + ex.Message; }

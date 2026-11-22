@@ -16,12 +16,28 @@ internal sealed class ViewingHistory(string directory)
     public event Action? Changed;
     private readonly string _directory = Path.Combine(directory, "ViewingHistory");
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _generations = new();
+    private readonly object _gate = new();
+    private readonly object _fileGate = new();
+    private readonly Dictionary<(string Source, bool Actual), ViewingArchive> _cache = [];
+    private readonly Dictionary<(string Source, bool Actual), long> _versions = [];
+    private Task _writeQueue = Task.CompletedTask;
     public static string Source(MediaServer? server) => server is null ? "local" : $"{server.Profile.Kind}:{server.Profile.ResolvedServerId ?? server.Profile.Id}:{server.Profile.UserId}";
     private string PathFor(string source, bool actual) => Path.Combine(_directory,
         (actual ? "app-" : "server-") + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(source))) + ".json");
     public ViewingArchive Read(string source, bool actual = false)
     {
-        var path = PathFor(source, actual);
+        var key = (source, actual);
+        lock (_gate)
+        {
+            if (_cache.TryGetValue(key, out var cached)) return cached;
+            var path = PathFor(source, actual);
+            var archive = ReadFromDisk(path, source);
+            _cache[key] = archive;
+            return archive;
+        }
+    }
+    private static ViewingArchive ReadFromDisk(string path, string source)
+    {
         if (!File.Exists(path)) return new(source, new DateTimeOffset(DateTime.Today.AddDays(-29)), []);
         var archive = JsonSerializer.Deserialize<ViewingArchive>(File.ReadAllText(path));
         if (archive is null || archive.Source != source || archive.Records is null || archive.Records.Any(x => x.Source != source || !double.IsFinite(x.Seconds) || x.Seconds < 0))
@@ -30,11 +46,34 @@ internal sealed class ViewingHistory(string directory)
     }
     private void Write(ViewingArchive archive, bool actual)
     {
-        Directory.CreateDirectory(_directory);
         var sanitized = archive with { Records = archive.Records.Select(x => x with { Media = Sanitize(x.Media) }).ToArray() };
-        var path = PathFor(sanitized.Source, actual); var temp = path + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(sanitized)); File.Move(temp, path, true);
+        var key = (sanitized.Source, actual);
+        long version;
+        lock (_gate)
+        {
+            _cache[key] = sanitized;
+            version = _versions.GetValueOrDefault(key) + 1;
+            _versions[key] = version;
+        }
+        WriteArchiveToDisk(sanitized, actual, version);
         Changed?.Invoke();
+    }
+    private void WriteArchiveToDisk(ViewingArchive sanitized, bool actual, long expectedVersion)
+    {
+        var key = (sanitized.Source, actual);
+        var path = PathFor(sanitized.Source, actual);
+        var payload = JsonSerializer.Serialize(sanitized);
+        lock (_fileGate)
+        {
+            lock (_gate)
+            {
+                if (_versions.GetValueOrDefault(key) != expectedVersion) return;
+            }
+            Directory.CreateDirectory(_directory);
+            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(temp, payload);
+            File.Move(temp, path, true);
+        }
     }
     internal static DemoMedia Sanitize(DemoMedia media) => media with
     {
@@ -87,14 +126,47 @@ internal sealed class ViewingHistory(string directory)
         }
         throw new InvalidOperationException("观看记录过多，本次未完成同步；已保留上次记录。");
     }
+    private (ViewingArchive Sanitized, long Version)? PrepareActualWrite(ViewingRecord record)
+    {
+        if (record.ActualSeconds is not > 0 || !double.IsFinite(record.ActualSeconds.Value)) return null;
+        var key = (record.Source, true);
+        lock (_gate)
+        {
+            if (!_cache.TryGetValue(key, out var archive))
+            {
+                archive = ReadFromDisk(PathFor(record.Source, true), record.Source);
+                _cache[key] = archive;
+            }
+            var records = archive.Records.ToList();
+            var index = records.FindIndex(x => x.Id == record.Id);
+            if (index >= 0) { if (records[index].ActualSeconds > record.ActualSeconds) return null; records[index] = record; }
+            else records.Add(record);
+            var updated = archive with { Records = records.OrderByDescending(x => x.WatchedAt).ToArray() };
+            var sanitized = updated with { Records = updated.Records.Select(x => x with { Media = Sanitize(x.Media) }).ToArray() };
+            _cache[key] = sanitized;
+            var version = _versions.GetValueOrDefault(key) + 1;
+            _versions[key] = version;
+            return (sanitized, version);
+        }
+    }
     public void SaveActual(ViewingRecord record)
     {
-        if (record.ActualSeconds is not > 0 || !double.IsFinite(record.ActualSeconds.Value)) return;
-        var archive = Read(record.Source, true); var records = archive.Records.ToList();
-        var index = records.FindIndex(x => x.Id == record.Id);
-        if (index >= 0) { if (records[index].ActualSeconds > record.ActualSeconds) return; records[index] = record; }
-        else records.Add(record);
-        Write(archive with { Records = records.OrderByDescending(x => x.WatchedAt).ToArray() }, true);
+        if (PrepareActualWrite(record) is not { } prepared) return;
+        WriteArchiveToDisk(prepared.Sanitized, true, prepared.Version);
+        Changed?.Invoke();
+    }
+    public void SaveActualAsync(ViewingRecord record)
+    {
+        if (PrepareActualWrite(record) is not { } prepared) return;
+        Changed?.Invoke();
+        lock (_gate)
+        {
+            _writeQueue = _writeQueue.ContinueWith(_ =>
+            {
+                try { WriteArchiveToDisk(prepared.Sanitized, true, prepared.Version); }
+                catch { /* Periodic persistence is best-effort; final flush writes synchronously. */ }
+            }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        }
     }
     public ViewingRecord[] Entries(string source) => Merge(Read(source).Records,
         Read("local", true).Records.Concat(source == "local" ? [] : Read(source, true).Records), DateTimeOffset.Now);
@@ -146,7 +218,8 @@ internal sealed class ViewingRecorder(ViewingHistory history, string source, Dem
             }
         }
         _time = time; _position = position; _playing = playing;
-        if (!playing || time - _savedAt >= 15) { Flush(); _savedAt = time; }
+        if (!playing) { Flush(); _savedAt = time; }
+        else if (time - _savedAt >= 15) { FlushAsync(); _savedAt = time; }
     }
     public void Flush()
     {
@@ -154,6 +227,14 @@ internal sealed class ViewingRecorder(ViewingHistory history, string source, Dem
         {
             if (_saved.GetValueOrDefault(day) == record.ActualSeconds) continue;
             history.SaveActual(record); _saved[day] = record.ActualSeconds ?? 0;
+        }
+    }
+    public void FlushAsync()
+    {
+        foreach (var (day, record) in _days)
+        {
+            if (_saved.GetValueOrDefault(day) == record.ActualSeconds) continue;
+            history.SaveActualAsync(record); _saved[day] = record.ActualSeconds ?? 0;
         }
     }
 }

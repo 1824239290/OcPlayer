@@ -43,21 +43,33 @@ public sealed class ErikaPresenter : IDisposable
     public JsonElement Invoke(string method, object? arguments = null)
     {
         CheckThread();
-        var pointer = Native.Invoke(_handle, method, JsonSerializer.Serialize(arguments ?? new { }));
+        var pointer = Native.Invoke(_handle, method, arguments is null ? "{}" : JsonSerializer.Serialize(arguments));
         return ReadResponse(pointer);
+    }
+
+    public bool TryRenderTickFast(double seconds, double? presentationTimestamp = null)
+    {
+        CheckThread();
+        if (presentationTimestamp is { } target)
+        {
+            if (Native.TimedTick.Value is not { } timed) return false;
+            var now = (double)System.Diagnostics.Stopwatch.GetTimestamp() / System.Diagnostics.Stopwatch.Frequency;
+            // A future target advances danmaku past the playback clock that pause freezes at now.
+            var delay = Math.Clamp(target - now, -.25, 0);
+            Check(timed(_handle, seconds, in delay, IntPtr.Zero));
+            return true;
+        }
+        if (Native.FastTick.Value is { } fast)
+        {
+            Check(fast(_handle, seconds, IntPtr.Zero));
+            return true;
+        }
+        return false;
     }
 
     public JsonElement RenderTick(double seconds, double? presentationTimestamp = null)
     {
-        CheckThread();
-        if (presentationTimestamp is { } target && Native.TimedTick.Value is { } tick)
-        {
-            var now = (double)System.Diagnostics.Stopwatch.GetTimestamp() / System.Diagnostics.Stopwatch.Frequency;
-            // A future target advances danmaku past the playback clock that pause freezes at now.
-            var delay = Math.Clamp(target - now, -.25, 0);
-            Check(tick(_handle, seconds, in delay, IntPtr.Zero));
-            return Invoke("getPresenterStats");
-        }
+        if (TryRenderTickFast(seconds, presentationTimestamp)) return Invoke("getPresenterStats");
         return ReadResponse(Native.Tick(_handle, seconds));
     }
 
@@ -162,14 +174,18 @@ public sealed class ErikaPresenter : IDisposable
         private const string Library = "erika_capi";
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         internal delegate int TimedRenderTick(PresenterHandle handle, double seconds, in double presentationDelay, IntPtr stats);
-        internal static readonly Lazy<TimedRenderTick?> TimedTick = new(() =>
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate int BasicRenderTick(PresenterHandle handle, double seconds, IntPtr stats);
+        internal static readonly Lazy<TimedRenderTick?> TimedTick = new(() => LoadOptionalExport<TimedRenderTick>("erika_presenter_render_tick_with_timing"));
+        internal static readonly Lazy<BasicRenderTick?> FastTick = new(() => LoadOptionalExport<BasicRenderTick>("erika_presenter_render_tick"));
+        private static T? LoadOptionalExport<T>(string symbol) where T : Delegate
         {
             if (!NativeLibrary.TryLoad(Library, typeof(ErikaPresenter).Assembly, null, out var module)) return null;
-            if (NativeLibrary.TryGetExport(module, "erika_presenter_render_tick_with_timing", out var address))
-                return Marshal.GetDelegateForFunctionPointer<TimedRenderTick>(address);
+            if (NativeLibrary.TryGetExport(module, symbol, out var address))
+                return Marshal.GetDelegateForFunctionPointer<T>(address);
             NativeLibrary.Free(module);
             return null;
-        });
+        }
         [DllImport(Library, EntryPoint = "erika_presenter_set_subtitle_style", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int SubtitleStyle(PresenterHandle handle, ErikaPresenter.SubtitleStyle style);
         [DllImport(Library, EntryPoint = "erika_presenter_create_with_config", CallingConvention = CallingConvention.Cdecl)]

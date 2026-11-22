@@ -365,6 +365,7 @@ public sealed partial class MainWindow : Window
         SetTitleBar(_player.DragRegion);
         SetCaptionTheme();
         UpdateAmbientActivity();
+        _coreEvents.Stop();
     }
 
     private void Player_CloseRequested(object? sender, EventArgs args) => DismissPlayer();
@@ -409,6 +410,7 @@ public sealed partial class MainWindow : Window
             UpdateTitleBarRegions();
             _focusBeforePlayback?.Focus(FocusState.Programmatic);
             UpdateAmbientActivity();
+            _coreEvents.Start();
             if (refresh) RefreshAfterPlayback();
         }
         _focusBeforePlayback = null;
@@ -659,7 +661,7 @@ public sealed partial class MainWindow : Window
         if (_navigating || _model.Route is not ("library" or "home") || _searchSource != "library" || e.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
         _model.Query = GlobalSearch.Text;
         if (_model.Route == "home") { if (string.IsNullOrWhiteSpace(_model.Query)) return; _model.LibraryId = null; _model.LibraryName = "全部媒体库"; _model.Category = "全部"; Navigate("library"); return; }
-        if (App.Core?.Server is not null) { LoadLibrary(); return; }
+        if (App.Core?.Server is not null) { LoadLibrary(debounce: true); return; }
         PageHost.Children.Clear(); PageHost.Children.Add(_pages.Library());
     }
     private void UpdateSearchSource()
@@ -767,7 +769,7 @@ public sealed partial class MainWindow : Window
     }
     private void RefreshHomePage() { if (_model.Route == "home") _transitions.Show(_pages.Home(), PageTransitionKind.None); }
     private string? _libraryQueryKey;
-    private async void LoadLibrary(bool append = false)
+    private async void LoadLibrary(bool append = false, bool debounce = false)
     {
         if (App.Core?.Server is not { } server) return;
         if (append && (_model.LibraryLoading || !_model.LibraryHasMore)) return;
@@ -790,7 +792,7 @@ public sealed partial class MainWindow : Window
         _model.LibraryLoading = true; _model.LibraryError = null; RenderLibrary();
         try
         {
-            if (!append) await Task.Delay(350, token);
+            if (!append && debounce) await Task.Delay(350, token);
             var page = await server.BrowsePage(libraryId, query, sort, append ? _model.LibraryNextIndex : 0, token);
             if (generation != _loadGeneration || _model.Route != "library") return;
             _model.ServerItems = (append ? (_model.ServerItems ?? []).Concat(page.Items) : page.Items).DistinctBy(x => x.Id).ToArray();
@@ -805,6 +807,11 @@ public sealed partial class MainWindow : Window
     private void RenderLibrary()
     {
         if (_model.Route != "library") return;
+        if (_transitions.Content is DemoPages.LibraryPageView activeLibrary)
+        {
+            activeLibrary.Refresh(_model);
+            return;
+        }
         var offsets = FindVisual<ScrollViewer>(PageHost)?.VerticalOffset ?? 0;
         _transitions.Show(_pages.Library(), PageTransitionKind.None); PageHost.UpdateLayout();
         FindVisual<ScrollViewer>(PageHost)?.ChangeView(null, offsets, null, true);

@@ -20,6 +20,12 @@
                 <Setter Property="Background" Value="Transparent" />
                 <Setter Property="BorderBrush" Value="Transparent" />
             </Style>
+            <Style x:Key="HudCapsuleButton" TargetType="Button" BasedOn="{StaticResource QuietHudButton}">
+                <Setter Property="Width" Value="36" />
+                <Setter Property="Height" Value="36" />
+                <Setter Property="CornerRadius" Value="4" />
+                <Setter Property="BorderThickness" Value="0" />
+            </Style>
             <Style x:Key="HudSlider" TargetType="Slider" BasedOn="{StaticResource DefaultSliderStyle}">
                 <Setter Property="Foreground" Value="White" />
             </Style>
@@ -116,37 +122,40 @@
             </StackPanel>
             <StackPanel x:Name="BottomDock" VerticalAlignment="Bottom" Margin="28,0,28,28" Spacing="14"
                         PointerEntered="Controls_PointerEntered" PointerExited="Controls_PointerExited">
-                <StackPanel.Resources>
-                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#B02B3038" />
-                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#D020242B" />
-                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#40FFFFFF" />
-                    <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#20FFFFFF" />
-                    <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="White" />
-                    <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#DCFFFFFF" />
-                </StackPanel.Resources>
                 <Grid ColumnSpacing="24">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                    <StackPanel Spacing="4" VerticalAlignment="Center">
+                    <StackPanel Spacing="4" VerticalAlignment="Bottom">
                         <TextBlock x:Name="EpisodeTitle" FontSize="13" FontWeight="Medium" Foreground="#C2FFFFFF" TextTrimming="CharacterEllipsis" />
                         <TextBlock x:Name="MediaTitle" FontSize="20" FontWeight="SemiBold" Foreground="White" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
-                    <StackPanel x:Name="PlaybackCommands" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <Button x:Name="DanmakuButton" Style="{StaticResource QuietHudButton}" Click="Danmaku_Click" AutomationProperties.Name="弹幕" ToolTipService.ToolTip="弹幕">
-                            <Path Data="M 1,3 L 19,3 M 1,9 L 14,9 M 1,15 L 17,15" Width="20" Height="18" Stroke="White" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                        </Button>
-                        <Button x:Name="SubtitlesButton" Style="{StaticResource QuietHudButton}" Click="Subtitles_Click" AutomationProperties.Name="字幕" ToolTipService.ToolTip="字幕">
-                            <Viewbox Width="20" Height="20"><SymbolIcon Symbol="ClosedCaption" /></Viewbox>
-                        </Button>
-                        <Button x:Name="AudioButton" Style="{StaticResource QuietHudButton}" Click="Audio_Click" AutomationProperties.Name="音轨" ToolTipService.ToolTip="音轨">
-                            <Viewbox Width="20" Height="20"><SymbolIcon Symbol="Volume" /></Viewbox>
-                        </Button>
-                        <Button x:Name="ChaptersButton" Style="{StaticResource QuietHudButton}" Click="Chapters_Click" AutomationProperties.Name="章节" ToolTipService.ToolTip="章节">
-                            <Viewbox Width="20" Height="20"><SymbolIcon Symbol="Bullets" /></Viewbox>
-                        </Button>
-                        <Button x:Name="RateButton" Style="{StaticResource QuietHudButton}" Click="Rate_Click" AutomationProperties.Name="播放设置" ToolTipService.ToolTip="播放设置">
-                            <FontIcon Glyph="&#xE713;" FontSize="20" />
-                        </Button>
-                    </StackPanel>
+                    <Border Grid.Column="1" VerticalAlignment="Bottom" CornerRadius="8" Padding="4"
+                            Background="#6B181C22" BorderBrush="#24FFFFFF" BorderThickness="1">
+                        <Border.Resources>
+                            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#24FFFFFF" />
+                            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#16FFFFFF" />
+                            <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="Transparent" />
+                            <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="Transparent" />
+                            <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="White" />
+                            <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#CCFFFFFF" />
+                        </Border.Resources>
+                        <StackPanel x:Name="PlaybackCommands" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                            <Button x:Name="DanmakuButton" Style="{StaticResource HudCapsuleButton}" Click="Danmaku_Click" AutomationProperties.Name="弹幕" ToolTipService.ToolTip="弹幕">
+                                <Path Data="M 1.5,4 L 14.5,4 M 1.5,8 L 11,8 M 1.5,12 L 13,12" Width="16" Height="16" Stroke="White" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                            </Button>
+                            <Button x:Name="SubtitlesButton" Style="{StaticResource HudCapsuleButton}" Click="Subtitles_Click" AutomationProperties.Name="字幕" ToolTipService.ToolTip="字幕">
+                                <FontIcon Glyph="&#xE7F0;" FontSize="16" />
+                            </Button>
+                            <Button x:Name="AudioButton" Style="{StaticResource HudCapsuleButton}" Click="Audio_Click" AutomationProperties.Name="音轨" ToolTipService.ToolTip="音轨">
+                                <FontIcon Glyph="&#xE7F6;" FontSize="16" />
+                            </Button>
+                            <Button x:Name="ChaptersButton" Style="{StaticResource HudCapsuleButton}" Click="Chapters_Click" AutomationProperties.Name="章节" ToolTipService.ToolTip="章节">
+                                <FontIcon Glyph="&#xE8FD;" FontSize="16" />
+                            </Button>
+                            <Button x:Name="RateButton" Style="{StaticResource HudCapsuleButton}" Click="Rate_Click" AutomationProperties.Name="播放设置" ToolTipService.ToolTip="播放设置">
+                                <FontIcon Glyph="&#xE713;" FontSize="16" />
+                            </Button>
+                        </StackPanel>
+                    </Border>
                 </Grid>
                 <StackPanel Spacing="4">
                     <Slider x:Name="Timeline" Style="{StaticResource HudSlider}" Minimum="0" Maximum="1440" MinHeight="44" IsThumbToolTipEnabled="False"

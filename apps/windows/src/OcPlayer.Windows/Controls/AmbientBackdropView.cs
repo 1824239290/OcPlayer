@@ -64,7 +64,7 @@ public sealed class AmbientBackdropView : Grid, IDisposable
             {
                 Name = "Saturation", Saturation = 1,
                 Source = new GaussianBlurEffect { Name = "Blur", BlurAmount = 80, BorderMode = EffectBorderMode.Hard,
-                    Source = new CompositionEffectSourceParameter("Image") }
+                    Optimization = EffectOptimization.Speed, Source = new CompositionEffectSourceParameter("Image") }
             }, ["Blur.BlurAmount", "Saturation.Saturation"]);
         }
         _scenes = [new Scene(_compositor), new Scene(_compositor)];
@@ -250,13 +250,21 @@ public sealed class AmbientBackdropView : Grid, IDisposable
         if (animate && previous.Key is not null)
         {
             scene.Root.Opacity = 1;
+            var batch = _compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
             var fade = _compositor.CreateScalarKeyFrameAnimation();
             fade.Duration = TimeSpan.FromSeconds(detail ? .35 : 1.6);
             fade.InsertKeyFrame(0, 0);
             fade.InsertKeyFrame(1, 1, _compositor.CreateCubicBezierEasingFunction(new Vector2(.42f, 0), new Vector2(.58f, 1)));
             scene.Root.StartAnimation("Opacity", fade);
+            batch.End();
+            batch.Completed += (_, _) =>
+            {
+                if (!_disposed && ReferenceEquals(_scenes[_front], scene) && !ReferenceEquals(previous, scene))
+                    previous.Clear();
+                batch.Dispose();
+            };
         }
-        else { previous.Root.Opacity = 0; scene.Root.Opacity = 1; }
+        else { previous.Clear(); scene.Root.Opacity = 1; }
         return true;
     }
 
@@ -277,7 +285,7 @@ public sealed class AmbientBackdropView : Grid, IDisposable
         _animations = enabled;
         if (enabled) return;
         foreach (var scene in _scenes) { scene.Root.StopAnimation("Opacity"); if (scene.Detail) UpdateMask(scene, false); }
-        _scenes[_front].Root.Opacity = 1; _scenes[1 - _front].Root.Opacity = 0;
+        _scenes[_front].Root.Opacity = 1; _scenes[1 - _front].Clear();
     }
 
     public void Dispose()

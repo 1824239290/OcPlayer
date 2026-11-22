@@ -164,15 +164,45 @@ public sealed partial class PlayerView
         ShowMenu(sender, menu);
     }
 
+    private static readonly string[] StatKeys =
+    [
+        "decodedVideoFrames", "renderedVideoFrames",
+        "hardwareVideoFrames", "softwareVideoFrames",
+        "zeroCopyVideoFrames", "pushedAudioFrames",
+        "renderFailures", "audioFailures"
+    ];
+    private bool _lastInfoPanelVisible;
+    private double _lastInfoPanelWidth = -1;
+    private bool _lastInfoPanelNarrow;
+
     private void RefreshMoreInfo()
     {
         if (_closed || _playbackInfoPanel is null) return;
-        _playbackInfoPanel.Visibility = _showPlaybackInfo ? Visibility.Visible : Visibility.Collapsed;
+        if (!_showPlaybackInfo)
+        {
+            if (_lastInfoPanelVisible)
+            {
+                _playbackInfoPanel.Visibility = Visibility.Collapsed;
+                _lastInfoPanelVisible = false;
+            }
+            return;
+        }
+        if (!_lastInfoPanelVisible)
+        {
+            _playbackInfoPanel.Visibility = Visibility.Visible;
+            _lastInfoPanelVisible = true;
+        }
         var narrow = PlayerRoot.ActualWidth < 560;
         var inset = narrow ? 16 : 28;
-        _playbackInfoPanel.Margin = new Thickness(inset, narrow ? 70 : 82, inset, 16);
-        _playbackInfoPanel.Width = Math.Min(340, Math.Max(1, PlayerRoot.ActualWidth - inset * 2));
-        if (!_showPlaybackInfo || _time.Elapsed.TotalSeconds - _lastInfoUpdate < 1) return;
+        var panelWidth = Math.Min(340, Math.Max(1, PlayerRoot.ActualWidth - inset * 2));
+        if (narrow != _lastInfoPanelNarrow || Math.Abs(panelWidth - _lastInfoPanelWidth) > 0.5)
+        {
+            _lastInfoPanelNarrow = narrow;
+            _lastInfoPanelWidth = panelWidth;
+            _playbackInfoPanel.Margin = new Thickness(inset, narrow ? 70 : 82, inset, 16);
+            _playbackInfoPanel.Width = panelWidth;
+        }
+        if (_time.Elapsed.TotalSeconds - _lastInfoUpdate < 1) return;
         _lastInfoUpdate = _time.Elapsed.TotalSeconds;
         _infoTitle!.Text = MediaTitle.Text;
         _infoKicker!.Text = EpisodeTitle.Text;
@@ -218,9 +248,11 @@ public sealed partial class PlayerView
             audioLabel += $" · {hz / 1000:0.###} kHz";
         SetInfo("audio", _demoMode ? (_demoAudioTrack == 1 ? "English · 5.1" : "中文 · 立体声") : audioLabel);
         SetInfo("subtitle", CurrentSubtitleLabel());
-        foreach (var key in new[] { "decodedVideoFrames", "renderedVideoFrames", "hardwareVideoFrames", "softwareVideoFrames", "zeroCopyVideoFrames", "pushedAudioFrames", "renderFailures", "audioFailures" })
+        var stats = _session?.Stats ?? default;
+        var hasStats = stats.ValueKind == JsonValueKind.Object;
+        foreach (var key in StatKeys)
         {
-            var count = _session?.Stats is { ValueKind: JsonValueKind.Object } stats && stats.TryGetProperty(key, out var value) && value.TryGetUInt64(out var number) ? number : 0;
+            var count = hasStats && stats.TryGetProperty(key, out var value) && value.TryGetUInt64(out var number) ? number : 0;
             SetInfo(key, count.ToString("N0", CultureInfo.CurrentCulture));
         }
     }

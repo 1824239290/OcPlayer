@@ -19,6 +19,8 @@ public sealed partial class PlayerView
         AudioButton.Opacity = _demoMode || CurrentTracks(false).Length > 0 ? 1 : .45;
         DanmakuButton.Opacity = _danmakuEnabled ? 1 : .45;
         ToolTipService.SetToolTip(DanmakuButton, _danmakuEnabled ? "弹幕" : "弹幕 · 已关闭");
+        _lastMenuTracksRevision = _session?.TracksRevision ?? -1;
+        _lastMenuDanmakuEnabled = _danmakuEnabled;
         if (!_demoMode) DanmakuChanged();
     }
 
