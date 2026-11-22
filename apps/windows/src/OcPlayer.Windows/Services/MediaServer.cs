@@ -531,19 +531,18 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
                 new DemoPerson(String(person, "name"), NullableString(person, "role") ?? String(person, "kind"), Image(String(person, "id"), "Primary", "", 360))).ToArray() : []);
     }
 
-    private string? _cachedBaseSource;
-    private string? _cachedImageBase;
+    private sealed record CachedImageBase(string Source, string Normalized);
+    private volatile CachedImageBase? _cachedImageBase;
     private string ImageBaseUrl()
     {
         var raw = Profile.BaseUrl;
-        if (_cachedBaseSource == raw && _cachedImageBase is not null) return _cachedImageBase;
+        if (_cachedImageBase is { } cached && cached.Source == raw) return cached.Normalized;
         if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
             throw new InvalidOperationException($"invalid server profile: {raw}");
         var builder = new UriBuilder(uri) { Query = "", Fragment = "" };
         builder.Path = builder.Path.TrimEnd('/');
         var normalized = builder.Uri.AbsoluteUri.TrimEnd('/');
-        _cachedBaseSource = raw;
-        _cachedImageBase = normalized;
+        _cachedImageBase = new CachedImageBase(raw, normalized);
         return normalized;
     }
 

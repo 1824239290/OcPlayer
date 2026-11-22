@@ -66,7 +66,7 @@ internal sealed class HorizontalMediaRail : Grid
         };
         LostFocus += (_, _) =>
         {
-            var focused = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
+            var focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
             while (focused is not null && focused != this) focused = VisualTreeHelper.GetParent(focused);
             _keyboardFocus &= focused == this;
             UpdateArrows();

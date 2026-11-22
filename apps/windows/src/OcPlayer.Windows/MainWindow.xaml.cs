@@ -662,7 +662,7 @@ public sealed partial class MainWindow : Window
         _model.Query = GlobalSearch.Text;
         if (_model.Route == "home") { if (string.IsNullOrWhiteSpace(_model.Query)) return; _model.LibraryId = null; _model.LibraryName = "全部媒体库"; _model.Category = "全部"; Navigate("library"); return; }
         if (App.Core?.Server is not null) { LoadLibrary(debounce: true); return; }
-        PageHost.Children.Clear(); PageHost.Children.Add(_pages.Library());
+        RenderLibrary();
     }
     private void UpdateSearchSource()
     {

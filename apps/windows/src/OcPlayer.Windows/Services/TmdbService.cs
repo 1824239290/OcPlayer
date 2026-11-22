@@ -70,14 +70,20 @@ internal sealed class TmdbService
     private readonly Dictionary<string, Cached> _cache = [];
     private readonly Queue<string> _cacheOrder = [];
     private readonly Dictionary<string, string> _links = [];
+    private readonly object _linksGate = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
     public TmdbSettings Settings { get; }
-    public int EnrichedCount => _links.Values.Count(x => x.Length > 0);
-    public string? MatchKey(DemoMedia media, string tenant) => _links.GetValueOrDefault(tenant + ":" + media.Id) is { Length: > 0 } key ? key : null;
+    public int EnrichedCount { get { lock (_linksGate) return _links.Values.Count(x => x.Length > 0); } }
+    public string? MatchKey(DemoMedia media, string tenant) { lock (_linksGate) return _links.GetValueOrDefault(tenant + ":" + media.Id) is { Length: > 0 } key ? key : null; }
+    private bool HasLink(string key) { lock (_linksGate) return _links.ContainsKey(key); }
     public void Bind(DemoMedia media, string tenant, string? entityKey)
     {
         if (entityKey is not null && !System.Text.RegularExpressions.Regex.IsMatch(entityKey, @"^(movie|tv|collection)/[1-9]\d*$")) throw new ArgumentException("TMDB 关联无效。");
-        _links[tenant + ":" + media.Id] = entityKey ?? ""; Write("links.json", _links);
+        lock (_linksGate)
+        {
+            _links[tenant + ":" + media.Id] = entityKey ?? "";
+            Write("links.json", _links);
+        }
     }
     public TmdbBatchProgress? LastBatch { get; private set; }
     public bool BatchRunning { get; private set; }
@@ -110,7 +116,12 @@ internal sealed class TmdbService
     public string Image(string path, string size = "w780") => string.IsNullOrEmpty(path) ? "" : Settings.Current.ImageBase + "/" + size + "/" + path.TrimStart('/');
     private static string Hash(string text) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)));
     private void Write(string name, object value)
-    { var path = Path.Combine(_directory, name); var temporary = path + ".tmp"; File.WriteAllText(temporary, JsonSerializer.Serialize(value)); File.Move(temporary, path, true); }
+    {
+        var path = Path.Combine(_directory, name);
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try { File.WriteAllText(temporary, JsonSerializer.Serialize(value)); File.Move(temporary, path, true); }
+        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+    }
     private async Task<JsonElement> Call(string method, object args, CancellationToken token, string? languageOverride = null)
     {
         var p = Settings.Current;
@@ -135,10 +146,10 @@ internal sealed class TmdbService
         {
             try
             {
-                if (JsonSerializer.Deserialize<Cached>(File.ReadAllText(filePath)) is { } diskCached && diskCached.Key == cacheKey)
+                if (JsonSerializer.Deserialize<Cached>(File.ReadAllText(filePath)) is { } diskCached && diskCached.Key == cacheKey && now - diskCached.FetchedAt < ttl)
                 {
                     RememberCache(cacheKey, diskCached);
-                    if (now - diskCached.FetchedAt < ttl) return diskCached.Data;
+                    return diskCached.Data;
                 }
             }
             catch (Exception ex) when (ex is JsonException or IOException) { }
@@ -180,7 +191,10 @@ internal sealed class TmdbService
     private async Task<string?> Resolve(DemoMedia media, string tenant, CancellationToken token)
     {
         var itemKey = tenant + ":" + media.Id;
-        if (_links.TryGetValue(itemKey, out var existing)) return existing;
+        lock (_linksGate)
+        {
+            if (_links.TryGetValue(itemKey, out var existing)) return existing;
+        }
         var type = media.Kind == "movie" ? "movie" : media.Kind == "boxSet" ? "collection" : "tv";
         if (media.TmdbId is > 0) return type + "/" + media.TmdbId;
         var item = new { name = media.Title, kind = media.Kind, originalTitle = media.OriginalTitle, year = int.TryParse(media.Year, out var y) ? (int?)y : null };
@@ -205,10 +219,13 @@ internal sealed class TmdbService
             var key = await Resolve(media, tenantId, token); if (string.IsNullOrEmpty(key)) return media;
             var entity = await Entity(key, token);
             var linkKey = tenantId + ":" + media.Id;
-            if (!_links.TryGetValue(linkKey, out var existingLink) || existingLink != key)
+            lock (_linksGate)
             {
-                _links[linkKey] = key;
-                Write("links.json", _links);
+                if (!_links.TryGetValue(linkKey, out var existingLink) || existingLink != key)
+                {
+                    _links[linkKey] = key;
+                    Write("links.json", _links);
+                }
             }
             var p = Settings.Current;
             string Text(string current, string replacement) => replacement.Length > 0 && (p.PreferText || string.IsNullOrWhiteSpace(current)) ? replacement : current;
@@ -281,7 +298,7 @@ internal sealed class TmdbService
                 token.ThrowIfCancellationRequested(); state = state with { CurrentTitle = media.Title }; Report();
                 try
                 {
-                    var before = _links.ContainsKey(server.Profile.Id + ":" + media.Id);
+                    var before = HasLink(server.Profile.Id + ":" + media.Id);
                     var result = await Enrich(media, server.Profile.Id, token);
                     var seasonCount = 0;
                     if (result.Kind == "series" && result.TmdbId is > 0)
@@ -291,7 +308,7 @@ internal sealed class TmdbService
                         foreach (var s in allSeasons.ValueKind == JsonValueKind.Array ? allSeasons.EnumerateArray().ToArray() : [])
                         { await Season(result.TmdbId.Value, (int)Json.Number(s, "season_number"), token); seasonCount++; }
                     }
-                    var matched = _links.ContainsKey(server.Profile.Id + ":" + media.Id);
+                    var matched = HasLink(server.Profile.Id + ":" + media.Id);
                     state = state with { Completed = state.Completed + 1, Added = state.Added + (!before && matched ? 1 : 0), Skipped = state.Skipped + (before ? 1 : 0), Unmatched = state.Unmatched + (!matched ? 1 : 0), Seasons = state.Seasons + seasonCount };
                 }
                 catch (OperationCanceledException) { throw; }
@@ -306,6 +323,15 @@ internal sealed class TmdbService
     public async Task Clear(CancellationToken token = default)
     {
         if (BatchRunning) throw new InvalidOperationException("请先取消正在执行的补全任务。");
-        await _gate.WaitAsync(token); try { foreach (var path in Directory.EnumerateFiles(_directory, "*.json")) File.Delete(path); _cache.Clear(); _cacheOrder.Clear(); _links.Clear(); LastBatch = null; } finally { _gate.Release(); }
+        await _gate.WaitAsync(token);
+        try
+        {
+            lock (_linksGate)
+            {
+                foreach (var path in Directory.EnumerateFiles(_directory, "*.json")) File.Delete(path);
+                _cache.Clear(); _cacheOrder.Clear(); _links.Clear(); LastBatch = null;
+            }
+        }
+        finally { _gate.Release(); }
     }
 }

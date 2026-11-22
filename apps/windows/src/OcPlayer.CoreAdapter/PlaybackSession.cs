@@ -100,6 +100,7 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         _renderClock.SetRunning(false, ClockSeconds);
         _renderClock.Reset(0, ClockSeconds);
         Tracks = default;
+        TracksRevision++;
         PlaybackState = 1; Buffering = false;
         VideoWidth = VideoHeight = 0; VideoPrimaries = VideoTransfer = DolbyVisionProfile = 0;
         DecoderInfo = AudioOutputInfo = default;
@@ -355,6 +356,8 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         Require(core.Call("playback.stop"));
         _source = null;
         _ready = Playing = false;
+        Tracks = default;
+        TracksRevision++;
         _stats = default;
         _statsDirty = false;
         UpdateRenderClock();

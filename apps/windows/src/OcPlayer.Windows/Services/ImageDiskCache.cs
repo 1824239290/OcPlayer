@@ -43,64 +43,82 @@ internal static class ImageDiskCache
     {
         try
         {
-            var existing = await Task.Run(() =>
-            {
-                if (!string.Equals(_verifiedDirectory, directory, StringComparison.OrdinalIgnoreCase))
-                {
-                    AppPaths.RejectReparsePoints(directory, AppPaths.DataDirectory);
-                    _verifiedDirectory = directory;
-                }
-                if (!File.Exists(path)) return false;
-                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-                    throw new IOException("数据操作不支持符号链接或目录联接。");
-                var now = DateTime.UtcNow;
-                if (now - File.GetLastWriteTimeUtc(path) > TimeSpan.FromHours(1))
-                {
-                    try { File.SetLastWriteTimeUtc(path, now); }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-                }
-                return true;
-            });
-            if (existing) return path;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return uri.AbsoluteUri; }
-
-        await Gate.WaitAsync(); var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        var downloaded = false;
-        try
-        {
-            if (File.Exists(path)) return path;
-            Directory.CreateDirectory(directory);
-            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-            request.Headers.TryAddWithoutValidation("User-Agent", RuntimeSettings.Current.EffectiveUserAgent);
-            using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
-            response.EnsureSuccessStatusCode();
-            if (response.Content.Headers.ContentLength > 32 * 1024 * 1024) throw new IOException("图片超出缓存单项限制。");
-            var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
             try
             {
-                await using var source = await response.Content.ReadAsStreamAsync();
-                await using var destination = File.Create(temporary);
-                long bytes = 0; int read;
-                while ((read = await source.ReadAsync(buffer)) > 0)
+                var existing = await Task.Run(() =>
                 {
-                    bytes += read;
-                    if (bytes > 32 * 1024 * 1024) throw new IOException("图片超出缓存单项限制。");
-                    await destination.WriteAsync(buffer.AsMemory(0, read));
+                    if (!string.Equals(_verifiedDirectory, directory, StringComparison.OrdinalIgnoreCase))
+                    {
+                        AppPaths.RejectReparsePoints(directory, AppPaths.DataDirectory);
+                        _verifiedDirectory = directory;
+                    }
+                    if (!File.Exists(path)) return false;
+                    if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                        throw new IOException("数据操作不支持符号链接或目录联接。");
+                    var now = DateTime.UtcNow;
+                    if (now - File.GetLastWriteTimeUtc(path) > TimeSpan.FromHours(1))
+                    {
+                        try { File.SetLastWriteTimeUtc(path, now); }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                    }
+                    return true;
+                });
+                if (existing)
+                {
+                    lock (Sync)
+                    {
+                        if (generation != _generation) return uri.AbsoluteUri;
+                    }
+                    return path;
                 }
             }
-            finally { ArrayPool<byte>.Shared.Return(buffer); }
-            lock (Sync)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return uri.AbsoluteUri; }
+
+            await Gate.WaitAsync(); var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            var downloaded = false;
+            try
             {
-                if (generation != _generation) return uri.AbsoluteUri;
-                File.Move(temporary, path, true);
-                downloaded = true;
+                if (File.Exists(path))
+                {
+                    lock (Sync)
+                    {
+                        if (generation != _generation) return uri.AbsoluteUri;
+                    }
+                    return path;
+                }
+                Directory.CreateDirectory(directory);
+                using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+                request.Headers.TryAddWithoutValidation("User-Agent", RuntimeSettings.Current.EffectiveUserAgent);
+                using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+                response.EnsureSuccessStatusCode();
+                if (response.Content.Headers.ContentLength > 32 * 1024 * 1024) throw new IOException("图片超出缓存单项限制。");
+                var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+                try
+                {
+                    await using var source = await response.Content.ReadAsStreamAsync();
+                    await using var destination = File.Create(temporary);
+                    long bytes = 0; int read;
+                    while ((read = await source.ReadAsync(buffer)) > 0)
+                    {
+                        bytes += read;
+                        if (bytes > 32 * 1024 * 1024) throw new IOException("图片超出缓存单项限制。");
+                        await destination.WriteAsync(buffer.AsMemory(0, read));
+                    }
+                }
+                finally { ArrayPool<byte>.Shared.Return(buffer); }
+                lock (Sync)
+                {
+                    if (generation != _generation) return uri.AbsoluteUri;
+                    File.Move(temporary, path, true);
+                    downloaded = true;
+                }
+                if (downloaded) CacheFiles.Prune(directory, CapacityBytes, x => x.Extension == ".image", protect: path);
+                return path;
             }
-            if (downloaded) CacheFiles.Prune(directory, CapacityBytes, x => x.Extension == ".image", protect: path);
-            return path;
+            catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or TaskCanceledException) { return uri.AbsoluteUri; }
+            finally { try { if (File.Exists(temporary)) File.Delete(temporary); } finally { Gate.Release(); } }
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or TaskCanceledException) { return uri.AbsoluteUri; }
-        finally { try { if (File.Exists(temporary)) File.Delete(temporary); } finally { lock (Sync) Inflight.Remove(path); Gate.Release(); } }
+        finally { lock (Sync) Inflight.Remove(path); }
     }
     public static async Task Clear()
     {
