@@ -76,7 +76,7 @@ internal sealed class LibraryCard : Button
         FrameworkElement AddImage(string source, int row, int column, double width, double height)
         {
             // Explicit cell bounds keep UniformToFill cropped to each tile.
-            var image = Image(source);
+            var image = Image(source, decodePixelWidth: (int)Math.Ceiling(width));
             image.Width = width;
             image.Height = height;
             Grid.SetRow(image, row);

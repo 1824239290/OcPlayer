@@ -12,7 +12,7 @@ internal sealed partial class IntegrationPages
     {
         var page = new Page(); page.Body.MaxWidth = 10000; page.Body.Spacing = 18; HeaderTitle = "资源搜索";
         if (Gate(page, false)) return Show(page); JsonElement? selectedMedia = null;
-        if (keyword.StartsWith("media=", StringComparison.Ordinal)) { selectedMedia = JsonDocument.Parse(keyword[6..]).RootElement.Clone(); keyword = Json.Title(selectedMedia.Value); }
+        if (keyword.StartsWith("media=", StringComparison.Ordinal)) { using var mediaDoc = JsonDocument.Parse(keyword[6..]); selectedMedia = mediaDoc.RootElement.Clone(); keyword = Json.Title(selectedMedia.Value); }
         var mediaHeader = new Grid(); var search = new AutoSuggestBox { Text = keyword, PlaceholderText = "搜索关键词", QueryIcon = new SymbolIcon(Symbol.Find), HorizontalAlignment = HorizontalAlignment.Stretch };
         MpName(search, "MoviePilot 资源搜索关键词"); var sites = new ListView { SelectionMode = ListViewSelectionMode.Multiple, MaxHeight = 320 };
         var mediaChoice = new ComboBox { Header = "下载归属媒体", HorizontalAlignment = HorizontalAlignment.Stretch, PlaceholderText = "选择准确的媒体条目" }; var identity = DashboardMuted("");
@@ -126,11 +126,22 @@ internal sealed partial class IntegrationPages
             foreach (var choices in filters) choices.Clear(); filter.Text = ""; progressText.Text = "正在搜索各站点资源…"; Render();
             try
             {
+                var lastProgressRenderAt = 0L;
                 results = await Service.TorrentSearch(search.Text.Trim(), selected, update => page.Body.DispatcherQueue.TryEnqueue(() =>
                 {
                     if (page.Token.IsCancellationRequested || !searching) return;
                     results = Json.Items(update); var state = Json.Get(update, "progress"); var text = Json.Text(state, "text");
-                    progressText.Text = text.Length > 0 ? text : $"正在搜索 {search.Text.Trim()}，已完成 {Json.Number(state, "finished"):0} / {Json.Number(state, "total"):0} 个请求…"; Render();
+                    progressText.Text = text.Length > 0 ? text : $"正在搜索 {search.Text.Trim()}，已完成 {Json.Number(state, "finished"):0} / {Json.Number(state, "total"):0} 个请求…";
+                    var now = System.Diagnostics.Stopwatch.GetTimestamp();
+                    if (lastProgressRenderAt == 0 || (now - lastProgressRenderAt) * 1000 / System.Diagnostics.Stopwatch.Frequency >= 200)
+                    {
+                        lastProgressRenderAt = now;
+                        Render();
+                    }
+                    else
+                    {
+                        progressCount.Text = results.Length > 0 ? $"已收到 {results.Length} 条，边搜边出，可以直接挑选下载" : "正在等待站点返回资源…";
+                    }
                 }), page.Token);
             }
             catch (OperationCanceledException) { throw; }
@@ -168,5 +179,5 @@ internal sealed partial class IntegrationPages
         scroll.ViewChanged += (_, _) => { if (scroll.ScrollableHeight > 0 && scroll.VerticalOffset >= scroll.ScrollableHeight - 150 && more.Visibility == Visibility.Visible) { window += 60; Render(); } };
         return scroll;
     }
-    private static ItemsPanelTemplate WrapPanelTemplate() => (ItemsPanelTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load("<ItemsPanelTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><ItemsWrapGrid Orientation='Horizontal'/></ItemsPanelTemplate>");
+    private static ItemsPanelTemplate WrapPanelTemplate() => SharedWrapPanelTemplate;
 }

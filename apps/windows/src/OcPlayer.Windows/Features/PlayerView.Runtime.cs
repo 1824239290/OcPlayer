@@ -27,6 +27,7 @@ public sealed partial class PlayerView
     private TextBlock _loadingTitle = null!;
     private ProgressRing _bufferingRing = null!;
     private InputSystemCursor? _normalCursor;
+    private nint _windowHwnd;
     public event EventHandler? PlaybackEnded;
     public event EventHandler? RetryRequested;
     public event Action<PlaybackFailure>? PlaybackFailed;
@@ -35,6 +36,7 @@ public sealed partial class PlayerView
 
     private void InitializeRuntime()
     {
+        _windowHwnd = WinRT.Interop.WindowNative.GetWindowHandle(_window);
         _normalCursor = InputSystemCursor.Create(InputSystemCursorShape.Arrow);
         _restoringPreferences = true;
         var preferences = !_demoMode && App.Core is { } core ? PlaybackPreferences.Load(core.DataDirectory) : new();
@@ -186,8 +188,12 @@ public sealed partial class PlayerView
         if (!buffering) _bufferingAt = -1;
         var showBuffer = !_preparing && buffering && seconds - _bufferingAt >= .4;
         if (showBuffer && _bufferingRing.Visibility != Visibility.Visible) _bufferShownAt = seconds;
-        if (showBuffer || _bufferingRing.IsActive && seconds - _bufferShownAt < .25) { _bufferingRing.Visibility = Visibility.Visible; _bufferingRing.IsActive = true; }
-        else { _bufferingRing.Visibility = Visibility.Collapsed; _bufferingRing.IsActive = false; }
+        var wantBuffer = showBuffer || _bufferingRing.IsActive && seconds - _bufferShownAt < .25;
+        if (wantBuffer != _bufferingRing.IsActive)
+        {
+            _bufferingRing.Visibility = wantBuffer ? Visibility.Visible : Visibility.Collapsed;
+            _bufferingRing.IsActive = wantBuffer;
+        }
         if (_preparing && _session is { Ready: true } && (_session.HasFirstFrame || _session.VideoWidth == 0 && !HasVideoTrack()))
         { _preparing = false; _loadingLayer.Visibility = Visibility.Collapsed; }
         if (seconds - _lastAccessibilityCheck >= 2)
@@ -206,8 +212,7 @@ public sealed partial class PlayerView
 
     private bool IsPointerInsideWindow()
     {
-        var window = WinRT.Interop.WindowNative.GetWindowHandle(_window);
-        if (!GetCursorPos(out var pointer) || !GetWindowRect(window, out var bounds)) return true;
+        if (_windowHwnd == 0 || !GetCursorPos(out var pointer) || !GetWindowRect(_windowHwnd, out var bounds)) return true;
         return pointer.X >= bounds.Left && pointer.X < bounds.Right
             && pointer.Y >= bounds.Top && pointer.Y < bounds.Bottom;
     }

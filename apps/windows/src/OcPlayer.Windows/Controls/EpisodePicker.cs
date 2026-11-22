@@ -11,6 +11,11 @@ namespace OcPlayer.Windows.Controls;
 internal sealed class EpisodePicker : StackPanel
 {
     internal const double SelectorHeight = 36;
+    private static readonly ItemsPanelTemplate HorizontalListPanelTemplate = (ItemsPanelTemplate)XamlReader.Load("""
+        <ItemsPanelTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+            <StackPanel Orientation="Horizontal" />
+        </ItemsPanelTemplate>
+        """);
     private readonly ListView _numbers = CreateList("集号");
     private readonly ListView _cards = CreateList("分集");
     private readonly StackPanel _captions = Row(0);
@@ -100,7 +105,7 @@ internal sealed class EpisodePicker : StackPanel
             var frame = new Grid { Height = width * 9 / 16, Style = (Style)Application.Current.Resources["EpisodeThumbnailFrameStyle"] };
             if (episode.Artwork.Length > 0)
             {
-                var image = Image(DemoMedia.AssetPath(episode.Artwork));
+                var image = Image(DemoMedia.AssetPath(episode.Artwork), decodePixelWidth: (int)Math.Ceiling(width));
                 image.Opacity = episode.IsPlayed ? .55 : 1;
                 frame.Children.Add(image);
             }
@@ -199,11 +204,7 @@ internal sealed class EpisodePicker : StackPanel
         var list = new ListView
         {
             SelectionMode = ListViewSelectionMode.Single,
-            ItemsPanel = (ItemsPanelTemplate)XamlReader.Load("""
-                <ItemsPanelTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
-                    <StackPanel Orientation="Horizontal" />
-                </ItemsPanelTemplate>
-                """),
+            ItemsPanel = HorizontalListPanelTemplate,
             Padding = new Thickness(0), BorderThickness = new Thickness(0),
             HorizontalAlignment = HorizontalAlignment.Left
         };

@@ -25,8 +25,6 @@ internal sealed class CoreRuntime : IDisposable
         _credentialResource = credentialResource;
         DataDirectory = AppPaths.DataDirectory;
         Directory.CreateDirectory(DataDirectory);
-        // Existing caches are bounded on startup as well as after new writes.
-        ImageDiskCache.Maintain(); BrowserCache.Maintain(); ServerSubtitleService.Maintain();
         ViewingHistory = new ViewingHistory(DataDirectory);
         _recentPath = Path.Combine(DataDirectory, "recent-media.json");
         Client = new OcpCoreClient(JsonSerializer.Serialize(new { dataDirectory = DataDirectory, locale = "zh-CN" }));
@@ -135,6 +133,16 @@ internal sealed class CoreRuntime : IDisposable
         if (_reports.Count == 0) return;
         try { await Task.WhenAll(_reports).WaitAsync(TimeSpan.FromSeconds(5)); }
         catch (TimeoutException) { /* Core.Dispose cancels unfinished network work after the exit budget. */ }
+    }
+
+    public static void RunBackgroundMaintenance(CoreRuntime? runtime = null)
+    {
+        try { ImageDiskCache.Maintain(); } catch { }
+        try { BrowserCache.Maintain(); } catch { }
+        try { ServerSubtitleService.Maintain(); } catch { }
+        try { runtime?.Tmdb.Maintain(); } catch { }
+        try { runtime?.Integrations.Maintain(); } catch { }
+        try { runtime?.Danmaku.Maintain(); } catch { }
     }
 
     public void Dispose() => Client.Dispose();

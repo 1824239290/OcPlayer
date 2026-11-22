@@ -7,6 +7,12 @@ internal sealed class SwapChainPanelHost : IDisposable
 {
     private readonly SwapChainPanel _panel;
     private IntPtr _bound;
+    private IntPtr _setSwapChainTable;
+    private SetSwapChain? _setSwapChainDelegate;
+    private IntPtr _matrixTransformTable;
+    private SetMatrixTransform? _setMatrixTransformDelegate;
+    private float _appliedScaleX = float.NaN;
+    private float _appliedScaleY = float.NaN;
     private static readonly Guid NativeId = new("63aad0b8-7c24-40ff-85a8-640d944cc325");
     private static readonly Guid SwapChain2Id = new("a8be2ac4-199f-4946-b331-79599fb98de7");
 
@@ -41,15 +47,21 @@ internal sealed class SwapChainPanelHost : IDisposable
         {
             if (ownedSwapChain != IntPtr.Zero)
             {
-                ApplyInverseScale();
+                var scaleX = SanitizeScale(_panel.CompositionScaleX);
+                var scaleY = SanitizeScale(_panel.CompositionScaleY);
+                if (scaleX != _appliedScaleX || scaleY != _appliedScaleY)
+                    ApplyInverseScale(ownedSwapChain, scaleX, scaleY);
                 Marshal.Release(ownedSwapChain);
             }
             return;
         }
         try
         {
+            _appliedScaleX = float.NaN;
+            _appliedScaleY = float.NaN;
             Set(ownedSwapChain);
-            if (ownedSwapChain != IntPtr.Zero) ApplyInverseScale(ownedSwapChain);
+            if (ownedSwapChain != IntPtr.Zero)
+                ApplyInverseScale(ownedSwapChain, SanitizeScale(_panel.CompositionScaleX), SanitizeScale(_panel.CompositionScaleY));
         }
         catch
         {
@@ -60,27 +72,31 @@ internal sealed class SwapChainPanelHost : IDisposable
         _bound = ownedSwapChain;
     }
 
-    public void ApplyInverseScale() => ApplyInverseScale(_bound);
+    public void ApplyInverseScale() => ApplyInverseScale(_bound, SanitizeScale(_panel.CompositionScaleX), SanitizeScale(_panel.CompositionScaleY));
 
-    private void ApplyInverseScale(IntPtr swapChain)
+    private static float SanitizeScale(float value) => float.IsFinite(value) && value > 0 ? value : 1.0f;
+
+    private void ApplyInverseScale(IntPtr swapChain, float scaleX, float scaleY)
     {
-        if (swapChain == IntPtr.Zero) return;
+        if (swapChain == IntPtr.Zero || (scaleX == _appliedScaleX && scaleY == _appliedScaleY)) return;
         var swapChain2Id = SwapChain2Id;
         if (Marshal.QueryInterface(swapChain, in swapChain2Id, out var swapChain2) != 0) return;
         try
         {
             var table = Marshal.ReadIntPtr(swapChain2);
-            var method = Marshal.GetDelegateForFunctionPointer<SetMatrixTransform>(Marshal.ReadIntPtr(table, 34 * IntPtr.Size));
-            var scaleX = (float)_panel.CompositionScaleX;
-            var scaleY = (float)_panel.CompositionScaleY;
-            if (!float.IsFinite(scaleX) || scaleX <= 0) scaleX = 1.0f;
-            if (!float.IsFinite(scaleY) || scaleY <= 0) scaleY = 1.0f;
+            if (_setMatrixTransformDelegate is null || _matrixTransformTable != table)
+            {
+                _setMatrixTransformDelegate = Marshal.GetDelegateForFunctionPointer<SetMatrixTransform>(Marshal.ReadIntPtr(table, 34 * IntPtr.Size));
+                _matrixTransformTable = table;
+            }
             var matrix = new DXGI_MATRIX_3X2_F
             {
                 _11 = 1.0f / scaleX,
                 _22 = 1.0f / scaleY,
             };
-            Marshal.ThrowExceptionForHR(method(swapChain2, in matrix));
+            Marshal.ThrowExceptionForHR(_setMatrixTransformDelegate(swapChain2, in matrix));
+            _appliedScaleX = scaleX;
+            _appliedScaleY = scaleY;
         }
         catch (Exception ex)
         {
@@ -106,8 +122,12 @@ internal sealed class SwapChainPanelHost : IDisposable
         try
         {
             var table = Marshal.ReadIntPtr(native);
-            var method = Marshal.GetDelegateForFunctionPointer<SetSwapChain>(Marshal.ReadIntPtr(table, 3 * IntPtr.Size));
-            Marshal.ThrowExceptionForHR(method(native, swapChain));
+            if (_setSwapChainDelegate is null || _setSwapChainTable != table)
+            {
+                _setSwapChainDelegate = Marshal.GetDelegateForFunctionPointer<SetSwapChain>(Marshal.ReadIntPtr(table, 3 * IntPtr.Size));
+                _setSwapChainTable = table;
+            }
+            Marshal.ThrowExceptionForHR(_setSwapChainDelegate(native, swapChain));
         }
         finally { Marshal.Release(native); }
     }

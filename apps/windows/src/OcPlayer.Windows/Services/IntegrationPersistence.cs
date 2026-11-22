@@ -52,7 +52,6 @@ internal sealed partial class ViewingIntegrations
     {
         var root = AppPaths.DataDirectory;
         _store = Path.Combine(root, "Integrations", Hash(_resource)); Directory.CreateDirectory(_store);
-        CacheFiles.Prune(Path.Combine(_store, "Bangumi"), 64L * 1024 * 1024, CacheFiles.HashedJson, TimeSpan.FromDays(30), force: true);
         try { if (File.Exists(Path.Combine(_store, "preferences.json"))) _preferences = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(Path.Combine(_store, "preferences.json"))) ?? []; }
         catch (Exception ex) when (ex is IOException or JsonException) { }
         // Enabled is a user preference, independent from an account temporarily invalidated
@@ -62,6 +61,7 @@ internal sealed partial class ViewingIntegrations
         if (!_preferences.ContainsKey("bangumi.mirror.enabled") && Bangumi is { } account && Uri.TryCreate(account.BaseUrl, UriKind.Absolute, out var previous) && previous.Host.StartsWith("api.") && previous.Host != "api.bgm.tv" && previous.AbsolutePath == "/")
         { SetPreference("bangumi.mirror.root", new UriBuilder(previous) { Host = previous.Host[4..] }.Uri.AbsoluteUri); SetPreference("bangumi.mirror.enabled", "true"); }
     }
+    public void Maintain() => CacheFiles.Prune(Path.Combine(_store, "Bangumi"), 64L * 1024 * 1024, CacheFiles.HashedJson, TimeSpan.FromDays(30), force: true);
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     public string Preference(string key, string fallback = "") { lock (_preferencesGate) return _preferences.GetValueOrDefault(key, fallback); }
     public Dictionary<string, string> ExportPreferences() { lock (_preferencesGate) return new(_preferences); }
@@ -164,7 +164,8 @@ internal sealed partial class ViewingIntegrations
                 if (!File.Exists(path)) return null;
                 var text = File.ReadAllText(path);
                 var stored = new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero);
-                var value = JsonDocument.Parse(text).RootElement.Clone();
+                using var document = JsonDocument.Parse(text);
+                var value = document.RootElement.Clone();
                 RememberLocked(path, value, stored, text.Length);
                 return DateTimeOffset.UtcNow - stored <= maxAge ? value : null;
             }

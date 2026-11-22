@@ -1,7 +1,9 @@
+using System.Collections.ObjectModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Markup;
+using Microsoft.UI.Xaml.Media.Imaging;
 using OcPlayer.Windows.Preview;
 
 namespace OcPlayer.Windows.Controls;
@@ -13,56 +15,70 @@ internal sealed class MediaLibraryGrid : GridView
     private const double VerticalGap = 24;
     private const double LabelHeight = 50;
 
+    private static readonly ItemsPanelTemplate SharedItemsPanel = (ItemsPanelTemplate)XamlReader.Load("""
+        <ItemsPanelTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+            <ItemsWrapGrid Orientation="Horizontal" />
+        </ItemsPanelTemplate>
+        """);
+
+    private static readonly Style SharedItemContainerStyle = new(typeof(GridViewItem))
+    {
+        Setters =
+        {
+            new Setter(Control.PaddingProperty, new Thickness(12, 8, 12, 16)),
+            new Setter(FrameworkElement.MarginProperty, new Thickness(0)),
+            new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch),
+            new Setter(Control.VerticalContentAlignmentProperty, VerticalAlignment.Stretch),
+            new Setter(Control.CornerRadiusProperty, new CornerRadius(8))
+        }
+    };
+
+    private static readonly DataTemplate SharedItemTemplate = (DataTemplate)XamlReader.Load("""
+        <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="30" />
+                    <RowDefinition Height="20" />
+                </Grid.RowDefinitions>
+                <ToolTipService.ToolTip>
+                    <ToolTip>
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding Subtitle}" />
+                        </StackPanel>
+                    </ToolTip>
+                </ToolTipService.ToolTip>
+                <Border CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                    <Image Stretch="UniformToFill" />
+                </Border>
+                <TextBlock Grid.Row="1" Text="{Binding Title}" Margin="0,10,0,0"
+                           FontSize="14" FontWeight="SemiBold" TextWrapping="NoWrap"
+                           MaxLines="1" TextTrimming="CharacterEllipsis" />
+                <TextBlock Grid.Row="2" Text="{Binding Subtitle}" Margin="0,4,0,0"
+                           FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           TextWrapping="NoWrap" MaxLines="1" TextTrimming="CharacterEllipsis" />
+            </Grid>
+        </DataTemplate>
+        """);
+
+    private sealed class ImageLoadState(CancellationTokenSource cancellation)
+    {
+        public CancellationTokenSource Cancellation { get; } = cancellation;
+    }
+
+    private readonly ObservableCollection<DemoMedia> _items;
+
     public MediaLibraryGrid(IReadOnlyList<DemoMedia> media, Action<DemoMedia> open)
     {
         SelectionMode = ListViewSelectionMode.None;
         IsItemClickEnabled = true;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        ItemsPanel = (ItemsPanelTemplate)XamlReader.Load("""
-            <ItemsPanelTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
-                <ItemsWrapGrid Orientation="Horizontal" />
-            </ItemsPanelTemplate>
-            """);
-        ItemContainerStyle = new Style(typeof(GridViewItem))
-        {
-            Setters =
-            {
-                new Setter(Control.PaddingProperty, new Thickness(12, 8, 12, 16)),
-                new Setter(FrameworkElement.MarginProperty, new Thickness(0)),
-                new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch),
-                new Setter(Control.VerticalContentAlignmentProperty, VerticalAlignment.Stretch),
-                new Setter(Control.CornerRadiusProperty, new CornerRadius(8))
-            }
-        };
-        ItemTemplate = (DataTemplate)XamlReader.Load("""
-            <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="*" />
-                        <RowDefinition Height="30" />
-                        <RowDefinition Height="20" />
-                    </Grid.RowDefinitions>
-                    <ToolTipService.ToolTip>
-                        <ToolTip>
-                            <StackPanel Spacing="4">
-                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
-                                <TextBlock Text="{Binding Subtitle}" />
-                            </StackPanel>
-                        </ToolTip>
-                    </ToolTipService.ToolTip>
-                    <Border CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                        <Image Tag="{Binding PosterPath}" Stretch="UniformToFill" />
-                    </Border>
-                    <TextBlock Grid.Row="1" Text="{Binding Title}" Margin="0,10,0,0"
-                               FontSize="14" FontWeight="SemiBold" TextWrapping="NoWrap"
-                               MaxLines="1" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Grid.Row="2" Text="{Binding Subtitle}" Margin="0,4,0,0"
-                               FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                               TextWrapping="NoWrap" MaxLines="1" TextTrimming="CharacterEllipsis" />
-                </Grid>
-            </DataTemplate>
-            """);
-        ItemsSource = media;
+        ItemsPanel = SharedItemsPanel;
+        ItemContainerStyle = SharedItemContainerStyle;
+        ItemTemplate = SharedItemTemplate;
+        _items = new ObservableCollection<DemoMedia>(media);
+        ItemsSource = _items;
         ScrollViewer.SetHorizontalScrollBarVisibility(this, ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(this, ScrollBarVisibility.Auto);
         ItemClick += (_, args) => open((DemoMedia)args.ClickedItem);
@@ -71,11 +87,57 @@ internal sealed class MediaLibraryGrid : GridView
         SizeChanged += (_, _) => UpdateItemSize();
         RegisterPropertyChangedCallback(PaddingProperty, (_, _) => UpdateItemSize());
     }
+
+    public void SyncItems(IReadOnlyList<DemoMedia> media)
+    {
+        if (media.Count >= _items.Count)
+        {
+            var prefixMatches = true;
+            for (var i = 0; i < _items.Count; i++)
+            {
+                if (!ReferenceEquals(_items[i], media[i]))
+                {
+                    prefixMatches = false;
+                    break;
+                }
+            }
+            if (prefixMatches)
+            {
+                for (var i = _items.Count; i < media.Count; i++)
+                    _items.Add(media[i]);
+                return;
+            }
+        }
+        _items.Clear();
+        foreach (var item in media) _items.Add(item);
+    }
+
+    private static BitmapImage CreatePosterBitmap(Uri uri) => new(uri)
+    {
+        DecodePixelWidth = 220,
+        DecodePixelType = DecodePixelType.Logical
+    };
+
+    private static void CancelImageLoad(Image image)
+    {
+        if (image.Tag is ImageLoadState previous)
+        {
+            previous.Cancellation.Cancel();
+            previous.Cancellation.Dispose();
+            image.Tag = null;
+        }
+    }
+
     private void PopulateImage(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
         if (args.InRecycleQueue)
         {
             if (args.ItemContainer is GridViewItem recycled) HoverScaleEffect.Reset(recycled);
+            if (FindImage(args.ItemContainer) is { } recycledImage)
+            {
+                CancelImageLoad(recycledImage);
+                recycledImage.Source = null;
+            }
             return;
         }
         if (args.Item is not DemoMedia item) return;
@@ -83,19 +145,30 @@ internal sealed class MediaLibraryGrid : GridView
         HoverScaleEffect.Attach((GridViewItem)args.ItemContainer);
         if (args.Phase == 0) { args.RegisterUpdateCallback(1, PopulateImage); return; }
         var image = FindImage(args.ItemContainer); if (image is null) return;
-        image.Source = null; var identity = new object(); image.Tag = identity;
+        CancelImageLoad(image);
+        image.Source = null;
+        var cts = new CancellationTokenSource();
+        var state = new ImageLoadState(cts);
+        image.Tag = state;
         _ = Load();
         async Task Load()
         {
+            var token = cts.Token;
             try
             {
                 var source = item;
                 if (item.Kind == "boxSet" && !App.DemoMode && App.Core is { Server: { } server } core)
-                    source = await core.Tmdb.Enrich(item, server.Profile.Id, CancellationToken.None);
-                var path = await Services.ImageDiskCache.Resolve(source.PosterPath);
-                if (ReferenceEquals(image.Tag, identity) && path.Length > 0) image.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(path));
+                    source = await core.Tmdb.Enrich(item, server.Profile.Id, token);
+                var path = await Services.ImageDiskCache.Resolve(source.PosterPath, token);
+                if (!token.IsCancellationRequested && ReferenceEquals(image.Tag, state) && path.Length > 0)
+                    image.Source = CreatePosterBitmap(new Uri(path));
             }
-            catch (Exception) { if (ReferenceEquals(image.Tag, identity) && item.PosterPath.Length > 0) image.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(item.PosterPath)); }
+            catch (OperationCanceledException) { }
+            catch (Exception)
+            {
+                if (!token.IsCancellationRequested && ReferenceEquals(image.Tag, state) && item.PosterPath.Length > 0)
+                    image.Source = CreatePosterBitmap(new Uri(item.PosterPath));
+            }
         }
     }
     private static Image? FindImage(DependencyObject parent)
