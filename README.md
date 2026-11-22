@@ -23,7 +23,7 @@ OcPlayer 的共享 Rust Core、Windows 客户端和 macOS/iOS 客户端现在在
 只需克隆一次，无需再在旁边检出 Core 或 Windows 仓库。
 
 ```powershell
-git clone -c core.longpaths=true http://192.168.5.107:8418/jumusu/OcPlayer.git
+git clone -c core.longpaths=true https://github.com/1824239290/OcPlayer.git
 cd OcPlayer
 python scripts/verify-monorepo.py
 .\scripts\prepare-kernel.ps1

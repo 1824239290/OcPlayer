@@ -5,7 +5,7 @@ inventory and native call/setting ownership audit in the OcPlayer-Core repositor
 Windows adapter work is handed back to the user.
 
 `PlaybackPreferences` now supplies Foundation-cast presence/value facts to
-`preferences.resolve`. Core owns all 29 runtime default/range/option and nullable
+`preferences.resolve`. Core owns all 31 runtime default/range/option and nullable
 style rules. Native setters, UserDefaults, SubtitleStyle construction and decoder/
 render effects keep their existing contracts. Disabled mode retains the original
 native rules. The enabled differential test compares 18 complete projections and

@@ -248,9 +248,59 @@ final class ConfigBackupTests: XCTestCase {
         XCTAssertEqual(backup.danmaku?.displayArea, 0.75)
         XCTAssertEqual(backup.danmaku?.opacity, 0.85)
         XCTAssertEqual(backup.danmaku?.fontSize, 22)
+        XCTAssertEqual(backup.danmaku?.outlineWidth, 2.0)
+        XCTAssertEqual(backup.danmaku?.shadowStyle, 3)
         XCTAssertEqual(backup.danmaku?.danmakuEnabled, true)
         XCTAssertEqual(backup.danmaku?.autoLoad, true)
         XCTAssertEqual(backup.danmaku?.blockTop, false)
+    }
+
+    func testDanmakuOutlineAndShadowRoundTripAndLegacyFallback() throws {
+        let source = try makeDefaults("danmaku-style-source")
+        source.set(1.0, forKey: SettingsKeys.danmakuOutlineWidth)
+        source.set(2, forKey: SettingsKeys.danmakuShadowStyle)
+
+        let exported = try ConfigBackupCoordinator.makeBackup(
+            tmdb: TMDbCoordinator(defaults: source), defaults: source)
+        XCTAssertEqual(exported.danmaku?.outlineWidth, 1.0)
+        XCTAssertEqual(exported.danmaku?.shadowStyle, 2)
+
+        let data = try ConfigBackupCoordinator.encode(exported)
+        let decoded = try ConfigBackupCoordinator.decode(data)
+        XCTAssertEqual(decoded.danmaku?.outlineWidth, 1.0)
+        XCTAssertEqual(decoded.danmaku?.shadowStyle, 2)
+
+        let target = try makeDefaults("danmaku-style-target")
+        try ConfigBackupCoordinator.applyBackup(
+            decoded, tmdb: TMDbCoordinator(defaults: target), defaults: target)
+        XCTAssertEqual(target.double(forKey: SettingsKeys.danmakuOutlineWidth), 1.0)
+        XCTAssertEqual(target.integer(forKey: SettingsKeys.danmakuShadowStyle), 2)
+
+        // 旧备份没有 outlineWidth / shadowStyle 时，导入不得覆盖目标设备的现有值。
+        let legacyJSON = """
+        {
+          "formatVersion": 1,
+          "exportedAt": "2026-11-14T00:00:00Z",
+          "appVersion": "0.3.0",
+          "danmaku": {
+            "danmakuEnabled": true,
+            "opacity": 0.85,
+            "displayArea": 0.75,
+            "blockTop": false,
+            "blockBottom": false,
+            "blockScroll": false,
+            "fontSize": 22,
+            "autoLoad": true
+          }
+        }
+        """
+        let legacyBackup = try ConfigBackupCoordinator.decode(Data(legacyJSON.utf8))
+        XCTAssertNil(legacyBackup.danmaku?.outlineWidth)
+        XCTAssertNil(legacyBackup.danmaku?.shadowStyle)
+        try ConfigBackupCoordinator.applyBackup(
+            legacyBackup, tmdb: TMDbCoordinator(defaults: target), defaults: target)
+        XCTAssertEqual(target.double(forKey: SettingsKeys.danmakuOutlineWidth), 1.0)
+        XCTAssertEqual(target.integer(forKey: SettingsKeys.danmakuShadowStyle), 2)
     }
 
     /// 弹弹play 网关：**从没设过时不能导出内置默认网关**（那是个内置常量，

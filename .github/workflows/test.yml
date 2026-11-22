@@ -490,7 +490,7 @@ jobs:
   apple-packaging:
     name: Apple package (${{ matrix.platform }})
     needs: changes
-    if: needs.changes.outputs.apple == 'true' && github.ref == 'refs/heads/codex/monorepo-migration'
+    if: needs.changes.outputs.apple == 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/monorepo-migration')
     runs-on: macos-26
     timeout-minutes: 60
     strategy:
@@ -504,6 +504,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        id: rust
+        with:
+          targets: aarch64-apple-darwin,aarch64-apple-ios
+      - uses: actions/cache@v4
+        with:
+          path: core/target
+          key: monorepo-apple-pkg-core-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            monorepo-apple-pkg-core-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ steps.rust.outputs.cachekey }}-
       - name: Resolve Erika version
         run: |
           version="$(awk -F= '/^[[:space:]]*ERIKA_VERSION[[:space:]]*=/ {sub(/^[^=]*=[[:space:]]*/, ""); print; exit}' apps/apple/Config/Erika.version)"
@@ -557,7 +567,7 @@ jobs:
       - name: Require all affected checks to succeed
         env:
           CHECK_RESULTS: ${{ toJSON(needs) }}
-          VERIFY_MIGRATION: ${{ github.ref == 'refs/heads/codex/monorepo-migration' }}
+          REQUIRE_APPLE_PACKAGING: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/monorepo-migration' }}
         run: |
           python3 - <<'PY'
           import json
@@ -571,6 +581,6 @@ jobs:
               if results['changes']['outputs'][platform] == 'true':
                   for job in jobs:
                       assert results[job]['result'] == 'success', f'{job} did not pass'
-          if os.environ['VERIFY_MIGRATION'] == 'true' and results['changes']['outputs']['apple'] == 'true':
-              assert results['apple-packaging']['result'] == 'success', 'Apple migration packages did not pass'
+          if os.environ['REQUIRE_APPLE_PACKAGING'] == 'true' and results['changes']['outputs']['apple'] == 'true':
+              assert results['apple-packaging']['result'] == 'success', 'Apple packaging did not pass'
           PY

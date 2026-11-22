@@ -3,6 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$ROOT/../.." && pwd -P)"
 
 # 内核版本唯一事实源：Config/Erika.version（见该文件注释）。
 # 环境变量 ERIKA_VERSION 仍可覆盖，用于临时试版本。
@@ -80,6 +81,41 @@ fi
 
 mkdir -p "$BUILD_ROOT" "$DIST_DIR"
 rm -f "$IPA_PATH" "$CHECKSUM_PATH" "$DSYM_ZIP_PATH"
+
+CORE_VENDOR_XCF="$REPO_ROOT/core/bindings/apple/OcPlayerCore/Vendor/OcPlayerCore.xcframework"
+CREATED_CORE_XCF=0
+IPA_STAGE=""
+cleanup() {
+    if [[ -n "$IPA_STAGE" ]]; then
+        rm -rf "$IPA_STAGE"
+    fi
+    if [[ "$CREATED_CORE_XCF" -eq 1 ]]; then
+        rm -rf "$CORE_VENDOR_XCF"
+    fi
+}
+trap cleanup EXIT
+
+if [[ -n "${OCP_IOS_CORE_XCFRAMEWORK_PATH:-}" ]]; then
+    if [[ ! -d "$OCP_IOS_CORE_XCFRAMEWORK_PATH" ]]; then
+        echo "Missing iOS Rust Core XCFramework: $OCP_IOS_CORE_XCFRAMEWORK_PATH" >&2
+        exit 1
+    fi
+    if [[ ! -d "$CORE_VENDOR_XCF" ]]; then
+        mkdir -p "$(dirname "$CORE_VENDOR_XCF")"
+        cp -R "$OCP_IOS_CORE_XCFRAMEWORK_PATH" "$CORE_VENDOR_XCF"
+        CREATED_CORE_XCF=1
+    fi
+elif [[ -d "$CORE_VENDOR_XCF/ios-arm64" ]]; then
+    echo "· 复用现有 iOS Rust Core XCFramework: $CORE_VENDOR_XCF"
+elif [[ -e "$CORE_VENDOR_XCF" ]]; then
+    echo "Existing $CORE_VENDOR_XCF has no ios-arm64 slice; remove it or rebuild with ios-arm64" >&2
+    exit 1
+else
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/core/target}" \
+        "$REPO_ROOT/core/Scripts/build-ios-core-xcframework.sh" "$CORE_VENDOR_XCF"
+    CREATED_CORE_XCF=1
+fi
+rm -rf "$BUILD_ROOT/DerivedData/Build/Intermediates.noindex/OcPlayerCore.build"
 
 # ⚠️ 不要在这里传 `DEBUG_INFORMATION_FORMAT`：工程 Release 配置就是 `dwarf-with-dsym`，
 # 历史上这里写过 `DEBUG_INFORMATION_FORMAT=dwarf`，把符号从发版产物里抹掉了 ——
@@ -228,8 +264,20 @@ for pkg in "$ROOT"/Packages/*; do
     fi
 done
 
+# Enable Rust Core in Info.plist and verify static Core symbols were linked.
+/usr/libexec/PlistBuddy -c 'Delete :OcpCoreEnabled' "$APP_PATH/Info.plist" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c 'Add :OcpCoreEnabled bool true' "$APP_PATH/Info.plist"
+if [[ "$(/usr/libexec/PlistBuddy -c 'Print :OcpCoreEnabled' "$APP_PATH/Info.plist" 2>/dev/null || true)" != "true" ]]; then
+    echo "OcpCoreEnabled is not enabled in $APP_PATH/Info.plist" >&2
+    exit 1
+fi
+if ! nm "$APP_PATH/$APP_NAME" 2>/dev/null | grep 'ocp_core_create' >/dev/null \
+    && ! nm "$DSYM_PATH/Contents/Resources/DWARF/$APP_NAME" 2>/dev/null | grep 'ocp_core_create' >/dev/null; then
+    echo "Built iOS app is missing statically linked Rust Core symbols (ocp_core_create)" >&2
+    exit 1
+fi
+
 IPA_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/ocplayer-ipa.XXXXXX")"
-trap 'rm -rf "$IPA_STAGE"' EXIT
 mkdir "$IPA_STAGE/Payload"
 ditto "$APP_PATH" "$IPA_STAGE/Payload/$APP_NAME.app"
 (

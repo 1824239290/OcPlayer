@@ -12,6 +12,19 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertIn("commit: ${{ steps.release-source.outputs.commit }}", workflow)
         self.assertEqual(workflow.count("ref: ${{ needs.tests.outputs.commit }}"), 2)
         self.assertNotIn('git checkout "$RELEASE_TAG"', workflow)
+        self.assertIn('--target "${{ needs.tests.outputs.commit }}" --verify-tag', workflow)
+        self.assertNotIn('--target "$GITHUB_SHA"', workflow)
+
+    def test_apple_release_gate_exercises_rust_core_and_preserves_erika_cache(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}", workflow)
+        self.assertIn("../../scripts/test-apple-app.sh macos", workflow)
+        self.assertIn("../../scripts/test-apple-app.sh ios-simulator", workflow)
+        self.assertIn("./scripts/verify-macos-core.sh", workflow)
+        self.assertIn("targets: aarch64-apple-ios-sim,x86_64-apple-ios", workflow)
+        self.assertIn("targets: aarch64-apple-darwin", workflow)
+        self.assertIn("targets: aarch64-apple-ios", workflow)
+        self.assertNotIn("rm -f Vendor/downloads/*.zip", workflow)
 
     def test_windows_releases_keep_apple_latest_unchanged(self):
         workflow = (ROOT / ".github/workflows/windows-release.yml").read_text(encoding="utf-8")

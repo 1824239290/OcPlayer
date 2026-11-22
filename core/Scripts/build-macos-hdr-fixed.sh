@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Legacy helper (liberika v0.3.6 only; Apple & Windows now pin liberika v0.3.8).
 # Build the Core-enabled native client with the macOS PQ presentation fix.
 # Inputs remain untouched; every source/build/library is staged in a new folder.
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"

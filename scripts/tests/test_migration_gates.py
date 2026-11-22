@@ -38,8 +38,10 @@ class MigrationGateTests(unittest.TestCase):
     def test_apple_migration_packages_do_not_publish(self):
         workflow = (ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
         packaging = workflow.split("  apple-packaging:\n", 1)[1].split("\n  windows:\n", 1)[0]
+        self.assertIn("github.ref == 'refs/heads/main'", packaging)
         self.assertIn("github.ref == 'refs/heads/codex/monorepo-migration'", packaging)
         self.assertIn("platform: [macos, ios]", packaging)
+        self.assertIn("aarch64-apple-darwin,aarch64-apple-ios", packaging)
         self.assertIn("./scripts/package-${PACKAGE_PLATFORM}.sh", packaging)
         self.assertIn("shasum -a 256 -c SHA256SUMS.txt", packaging)
         self.assertIn("shasum -a 256 -c SHA256SUMS-ios.txt", packaging)
