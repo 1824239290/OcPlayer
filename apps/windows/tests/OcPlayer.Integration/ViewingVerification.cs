@@ -12,17 +12,28 @@ internal static partial class Program
     {
         var history = new ViewingHistory(Path.Combine(data, "viewing"));
         var now = DateTimeOffset.Now;
+        var nested = new DemoMedia("nested", "Nested", "Original", "2026", "科幻", "https://image/nested?api_key=secret-nested", "",
+            StillArtwork: "https://image/still?api_key=secret-still", BackdropArtwork: "https://image/backdrop?api_key=secret-backdrop",
+            DetailArtwork: "https://image/detail?api_key=secret-detail", LogoArtwork: "https://image/logo?api_key=secret-logo",
+            SourceUri: "https://stream/nested?token=secret-stream");
         var media = new DemoMedia("film", "Film", "", "2026", "科幻", "https://image/?api_key=secret", "", DurationSeconds: 120,
-            SourceUri: "https://stream/?token=secret");
+            Episodes: [new DemoEpisode(1, "Ep1", "https://image/ep?api_key=secret-ep")],
+            Cast: [new DemoPerson("Actor", "Lead", "https://image/cast?api_key=secret-cast")],
+            SourceUri: "https://stream/?token=secret",
+            Seasons: [new DemoSeason("s1", "Season 1", 1)],
+            Similar: [nested],
+            Members: [nested]);
         var server = new ViewingRecord("film", "account", media, now, null, true);
         var actual = new ViewingRecord("session", "account", media, now, 30, false);
         var merged = ViewingHistory.Merge([server], [actual, actual with { Id = "session-2", ActualSeconds = 10 }], now);
         Assert(merged.Length == 1 && merged[0].Seconds == 40 && merged[0].Completed, "actual wall time replaces same-day server runtime without double counting");
         merged = ViewingHistory.Merge([server], [actual with { Source = "other" }], now);
         Assert(merged.Length == 2 && !merged.Single(x => x.Source == "other").Completed, "completion is isolated by server account");
-        history.SaveActual(actual with { Media = ViewingHistory.Sanitize(media) });
+        history.SaveActual(actual);
         history.SaveActual(actual with { ActualSeconds = 15, Media = ViewingHistory.Sanitize(media) });
-        Assert(history.Read("account", true).Records.Single().ActualSeconds == 30, "out-of-order cumulative checkpoints do not regress or duplicate time");
+        var savedRecord = history.Read("account", true).Records.Single();
+        Assert(savedRecord.ActualSeconds == 30, "out-of-order cumulative checkpoints do not regress or duplicate time");
+        Assert(savedRecord.Media is { Cast: null, Similar: null, Members: null, Seasons: null, Episodes: null }, "history archives strip nested detail collections before persistence");
         Assert(!string.Join("", Directory.GetFiles(Path.Combine(data, "viewing"), "*.json", SearchOption.AllDirectories).Select(File.ReadAllText)).Contains("secret"), "history archives omit source URLs and authenticated artwork");
         var clock = new ViewingRecorder(history, "clock", media);
         var midnight = new DateTimeOffset(DateTime.Today.AddDays(1));
