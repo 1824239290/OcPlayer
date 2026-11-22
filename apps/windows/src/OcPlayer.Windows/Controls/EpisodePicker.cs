@@ -17,6 +17,7 @@ internal sealed class EpisodePicker : StackPanel
     private readonly HorizontalMediaRail _numberRail;
     private readonly HorizontalMediaRail _cardRail;
     private bool _selecting;
+    private ListViewItem? _selectedCard;
 
     public EpisodePicker(UIElement seasonSelector, DemoEpisode[] episodes, int selectedNumber,
         Action<DemoEpisode> select, Action<DemoEpisode> play, Action<DemoEpisode, bool> markWatched, bool expanded = false)
@@ -122,6 +123,7 @@ internal sealed class EpisodePicker : StackPanel
                 IsEnabled = episode.Available, HorizontalContentAlignment = HorizontalAlignment.Stretch
             };
             AutomationProperties.SetName(card, $"第 {episode.Number} 集，{episode.Title}，{episode.WatchStatus}");
+            HoverScaleEffect.Attach(card, () => card.IsSelected);
             ToolTipService.SetToolTip(card, $"第 {episode.Number} 集 · {episode.Title} · {episode.WatchStatus}\n{episode.Overview}");
             card.DoubleTapped += (_, args) => { if (episode.Available) { Choose(episode); play(episode); args.Handled = true; } };
             _cards.Items.Add(card);
@@ -164,8 +166,12 @@ internal sealed class EpisodePicker : StackPanel
         {
             _selecting = true;
             _numbers.SelectedItem = _numbers.Items.Cast<ListViewItem>().First(x => ReferenceEquals(x.Tag, episode));
-            _cards.SelectedItem = _cards.Items.Cast<ListViewItem>().First(x => ReferenceEquals(x.Tag, episode));
+            var selectedCard = _cards.Items.Cast<ListViewItem>().First(x => ReferenceEquals(x.Tag, episode));
+            _cards.SelectedItem = selectedCard;
             _selecting = false;
+            if (_selectedCard is not null) HoverScaleEffect.Refresh(_selectedCard);
+            _selectedCard = selectedCard;
+            HoverScaleEffect.Refresh(selectedCard);
             select(episode);
             RevealSelection();
         }
