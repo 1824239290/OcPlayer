@@ -30,7 +30,7 @@ internal sealed class EpisodePicker : StackPanel
         _numbers.Height = SelectorHeight;
         _numbers.MinHeight = SelectorHeight;
         _numbers.VerticalAlignment = VerticalAlignment.Top;
-        _numberRail = new HorizontalMediaRail(_numbers, "集号", 0);
+        _numberRail = new HorizontalMediaRail(_numbers, "集号", 0, hoverPadding: false);
         _numberRail.Height = SelectorHeight;
         _numberRail.VerticalAlignment = VerticalAlignment.Top;
         Grid.SetColumn(_numberRail, 1);

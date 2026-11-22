@@ -31,13 +31,15 @@ internal sealed class ViewingHistory(string directory)
     private void Write(ViewingArchive archive, bool actual)
     {
         Directory.CreateDirectory(_directory);
-        var path = PathFor(archive.Source, actual); var temp = path + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(archive)); File.Move(temp, path, true);
+        var sanitized = archive with { Records = archive.Records.Select(x => x with { Media = Sanitize(x.Media) }).ToArray() };
+        var path = PathFor(sanitized.Source, actual); var temp = path + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(sanitized)); File.Move(temp, path, true);
         Changed?.Invoke();
     }
     internal static DemoMedia Sanitize(DemoMedia media) => media with
     {
-        SourceUri = null, Artwork = "", StillArtwork = "", BackdropArtwork = "", DetailArtwork = "", LogoArtwork = "", Episodes = null,
+        SourceUri = null, Artwork = "", StillArtwork = "", BackdropArtwork = "", DetailArtwork = "", LogoArtwork = "",
+        Episodes = null, Cast = null, Seasons = null, Similar = null, Members = null, DetailWarning = null, SeasonOverview = null,
         Title = Uri.TryCreate(media.Title, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" ? "直连播放" : media.Title,
         OriginalTitle = ""
     };

@@ -25,17 +25,20 @@ internal sealed class HorizontalMediaRail : Grid
     private double _targetOffset;
     private int _scrollCorrelationId = -1;
 
-    public HorizontalMediaRail(UIElement content, string title, double arrowBottomMargin = 44)
+    public HorizontalMediaRail(UIElement content, string title, double arrowBottomMargin = 44, bool? hoverPadding = null)
     {
+        var allowHoverPadding = hoverPadding ?? arrowBottomMargin > 0;
         Background = new SolidColorBrush(Colors.Transparent);
         _scroll = new ScrollView
         {
-            Content = new Border
-            {
-                Padding = new Thickness(HoverHorizontalPadding, HoverVerticalPadding,
-                    HoverHorizontalPadding, HoverVerticalPadding),
-                Child = content
-            },
+            Content = allowHoverPadding
+                ? new Border
+                {
+                    Padding = new Thickness(HoverHorizontalPadding, HoverVerticalPadding,
+                        HoverHorizontalPadding, HoverVerticalPadding),
+                    Child = content
+                }
+                : content,
             ContentOrientation = ScrollingContentOrientation.Horizontal,
             HorizontalScrollBarVisibility = ScrollingScrollBarVisibility.Hidden,
             VerticalScrollBarVisibility = ScrollingScrollBarVisibility.Hidden,
@@ -45,8 +48,8 @@ internal sealed class HorizontalMediaRail : Grid
             IgnoredInputKinds = ScrollingInputKinds.MouseWheel
         };
         Children.Add(_scroll);
-        _previous = CreateArrow("\uE76B", $"{title}，向前翻页", HorizontalAlignment.Left, -1, arrowBottomMargin + HoverVerticalPadding * 2);
-        _next = CreateArrow("\uE76C", $"{title}，向后翻页", HorizontalAlignment.Right, 1, arrowBottomMargin + HoverVerticalPadding * 2);
+        _previous = CreateArrow("\uE76B", $"{title}，向前翻页", HorizontalAlignment.Left, -1, arrowBottomMargin);
+        _next = CreateArrow("\uE76C", $"{title}，向后翻页", HorizontalAlignment.Right, 1, arrowBottomMargin);
         Children.Add(_previous);
         Children.Add(_next);
 
