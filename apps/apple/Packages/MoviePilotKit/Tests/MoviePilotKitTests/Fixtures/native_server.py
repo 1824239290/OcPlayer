@@ -1,5 +1,6 @@
 import base64
 import json
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -7,6 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 
 class Handler(BaseHTTPRequestHandler):
     requests = []
+    stream_gates = {}
     protocol_version = "HTTP/1.1"
 
     def log_message(self, *args):
@@ -36,6 +38,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == '/stats':
             return self.respond(self.requests)
+        if urlsplit(self.path).path == '/release-stream':
+            keyword = parse_qs(urlsplit(self.path).query)['keyword'][0]
+            self.stream_gates.setdefault(keyword, threading.Event()).set()
+            return self.respond({'released': True})
         self.record()
         path = urlsplit(self.path).path
         if self.headers.get('Authorization') == 'Bearer expired':
@@ -98,6 +104,7 @@ class Handler(BaseHTTPRequestHandler):
                 {'type': 'done', 'text': 'finished', 'finished': 2, 'total': 2, 'total_items': 2, 'items': [{'torrent_info': {'enclosure': 'last', 'seeders': 1}}]},
             ]
             keyword = parse_qs(urlsplit(self.path).query).get('keyword', [''])[0]
+            gate = self.stream_gates.setdefault(keyword, threading.Event())
             if keyword in ('concurrent-a', 'concurrent-b'):
                 for event in events:
                     event['text'] = keyword + ':' + event['text']
@@ -109,10 +116,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(sum(map(len, frames))))
             self.end_headers()
             try:
-                for frame in frames:
+                for index, frame in enumerate(frames):
                     self.wfile.write(frame)
                     self.wfile.flush()
-                    time.sleep(0.25)
+                    # The client must observe a partial before the server can finish.
+                    # A finite fallback keeps a broken test from stranding the server.
+                    if index == 0:
+                        gate.wait(timeout=10)
             except (BrokenPipeError, ConnectionResetError):
                 pass
             return
