@@ -354,18 +354,48 @@ jobs:
             apps/apple/.local-build/ci-test-ios/Logs/Test/*.xcresult
           if-no-files-found: ignore
 
-  # ── 3/3  SwiftPM 包测试 ───────────────────────────────────────────────────
+  # SwiftPM packages run in three independent groups, balanced using run 45202503559.
+  # Each group reuses its native builds for enabled tests and owns its cache/artifact.
   spm-packages:
-    name: SwiftPM package tests
+    name: SwiftPM packages (${{ matrix.group }})
     needs: changes
     if: needs.changes.outputs.apple == 'true'
     runs-on: macos-26
-    timeout-minutes: 40
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: media
+            packages: OcPlayerCore CoreModel DiagnosticsKit JellyfinKit
+            core-packages: OcPlayerCore DiagnosticsKit JellyfinKit
+            cache-paths: |
+              core/bindings/apple/OcPlayerCore/.build
+              apps/apple/Packages/CoreModel/.build
+              apps/apple/Packages/DiagnosticsKit/.build
+              apps/apple/Packages/JellyfinKit/.build
+          - group: services
+            packages: MetadataKit BangumiKit MoviePilotKit
+            core-packages: MetadataKit BangumiKit MoviePilotKit
+            cache-paths: |
+              apps/apple/Packages/MetadataKit/.build
+              apps/apple/Packages/BangumiKit/.build
+              apps/apple/Packages/MoviePilotKit/.build
+          - group: playback
+            packages: AppDesignKit PlaybackKit DanmakuKit DanmakuRenderKit ErikaKit
+            core-packages: PlaybackKit DanmakuKit
+            cache-paths: |
+              apps/apple/Packages/AppDesignKit/.build
+              apps/apple/Packages/PlaybackKit/.build
+              apps/apple/Packages/DanmakuKit/.build
+              apps/apple/Packages/DanmakuRenderKit/.build
+              apps/apple/Packages/ErikaKit/.build
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
       - name: Resolve Erika version
+        if: matrix.group == 'playback'
         id: erika-version
         shell: bash
         run: |
@@ -379,77 +409,66 @@ jobs:
           echo "内核版本（来自 Config/Erika.version）: $version"
 
       - name: Set up Erika kernel
+        if: matrix.group == 'playback'
         uses: ./.github/actions/setup-erika
         with:
           erika-version: ${{ env.ERIKA_VERSION }}
 
-      # 每个包自己的 `.build/`。拆 job 前它和 macOS 的 `.local-build/ci-test` 合在
-      # `spm-test-v1` 一条里（实测 2665 MiB 是两条路径之和）；现在 path 收窄到只剩
-      # `Packages/*/.build`，改用 `spm-test-v2` 主键 —— **必须换 key**：同一个 key 配不同
-      # path 会让「命中就不重写」的语义把新内容永久丢掉（见文件头 `BLD-09`）。
-      #
-      # 前缀 `spm-test-` 是必需的：release.yml 那个块缓存的是**不同路径**
-      # （ci-release-test），两边 key 若逐字相同会互相顶掉。`-v2-` 是失效旋钮。
-      #
-      # ⚠️ **不要**加 `spm-test-v1-` 之类的「过渡 fallback」——实测过，永远不会命中：
-      # 缓存条目的身份是 **(key, version)**，`version = sha256(paths|compression|salt)`
-      # （actions/toolkit `getCacheVersion`）。旧条目的 path 是
-      # `.local-build/ci-test` + `Packages/*/.build` 两条，本条只剩一条 ⇒ version 不同
-      # ⇒ 旧条目不可见，哪怕 key 前缀对得上。证据：拆分后第一次运行打印
-      # `Cache not found for input keys: …spm-test-v1-macOS-`，而 path 没变的
-      # `ios-dd-v1` 同期能正常按前缀命中 main 上的旧条目。
-      # ⇒ 第一次运行必然冷编（实测本例 16m59s vs 暖的 4m21s），是一次性成本。
+      - name: Identify Apple toolchain
+        run: echo "APPLE_TOOLCHAIN=$(xcodebuild -version | tr '\n' '-' | tr ' ' '_')" >> "$GITHUB_ENV"
+
+      # Paths and keys are distinct per group. Changing paths makes old cache
+      # versions incompatible; the first run compiles these groups from scratch.
       - name: Cache SwiftPM builds
         uses: actions/cache@v4
         with:
-          path: |
-            apps/apple/Packages/*/.build
-            core/bindings/apple/OcPlayerCore/.build
-          key: monorepo-spm-test-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.APPLE_TOOLCHAIN }}-${{ hashFiles('apps/apple/OcPlayer.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'apps/apple/Packages/*/Package.resolved', 'core/bindings/apple/OcPlayerCore/Package.swift') }}
+          path: ${{ matrix.cache-paths }}
+          key: spm-groups-v1-${{ matrix.group }}-${{ runner.os }}-${{ runner.arch }}-${{ env.APPLE_TOOLCHAIN }}-${{ hashFiles('apps/apple/OcPlayer.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'apps/apple/Packages/*/Package.resolved', 'core/bindings/apple/OcPlayerCore/Package.swift') }}
           restore-keys: |
-            monorepo-spm-test-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.APPLE_TOOLCHAIN }}-
+            spm-groups-v1-${{ matrix.group }}-${{ runner.os }}-${{ runner.arch }}-${{ env.APPLE_TOOLCHAIN }}-
 
       - name: Run SwiftPM package tests
         shell: bash
+        env:
+          TEST_PACKAGES: ${{ matrix.packages }}
         run: |
           set -euo pipefail
-          python3 -B -m unittest discover -s Scripts/tests
-          swift test --package-path ../../core/bindings/apple/OcPlayerCore
-          for pkg in \
-              Packages/AppDesignKit \
-              Packages/CoreModel \
-              Packages/DiagnosticsKit \
-              Packages/PlaybackKit \
-              Packages/DanmakuKit \
-              Packages/DanmakuRenderKit \
-              Packages/JellyfinKit \
-              Packages/BangumiKit \
-              Packages/MetadataKit \
-              Packages/MoviePilotKit; do
+          if [[ "${{ matrix.group }}" == media ]]; then
+            python3 -B -m unittest discover -s Scripts/tests
+          fi
+          for pkg in $TEST_PACKAGES; do
             echo "==> $pkg"
-            swift test --package-path "$pkg"
+            if [[ "$pkg" == OcPlayerCore ]]; then
+              swift test --package-path ../../core/bindings/apple/OcPlayerCore
+            elif [[ "$pkg" == ErikaKit ]]; then
+              # Presenter suites require Metal / a real GPU and hang on hosted runners.
+              swift test --package-path Packages/ErikaKit \
+                --skip ErikaRenderTests --skip ErikaSmokeTests --skip ErikaOpenFileTests \
+                --skip ErikaHTTPHeaderTests --skip ErikaLifecycleTests --skip ErikaMemorySnapshotTests \
+                --skip ErikaReadAheadBehaviorTests
+            else
+              swift test --package-path "Packages/$pkg"
+            fi
           done
-          # ErikaKit 里实例化 ErikaPresenter 的 Swift Testing suite 依赖 Metal / 真内核，
-          # 无 GPU 的 GitHub runner 上会直接 hang（不是报错），只能全 skip：
-          # 离屏渲染 / C ABI 冒烟 / 打开真文件 / HTTP 直连 / 播放生命周期 / 内存快照
-          # / 预读行为（会 try ErikaPresenter()，随预读内核 API 加入）。
-          # 留下的 XCTest（弹幕 JSON/配置/轨道/状态）是纯逻辑，不碰内核。
-          echo "==> Packages/ErikaKit (excluding presenter-dependent suites)"
-          swift test --package-path Packages/ErikaKit \
-            --skip ErikaRenderTests --skip ErikaSmokeTests --skip ErikaOpenFileTests \
-            --skip ErikaHTTPHeaderTests --skip ErikaLifecycleTests --skip ErikaMemorySnapshotTests \
-            --skip ErikaReadAheadBehaviorTests
 
       # Reuse the package builds from the native run for the real-Core run.
       - uses: dtolnay/rust-toolchain@stable
+        id: rust
+      - name: Cache Core package library build
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: apple-spm-core-v1-${{ matrix.group }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}
       - name: Verify Core-enabled SwiftPM packages
         working-directory: .
+        env:
+          OCP_CORE_TEST_PACKAGES: ${{ matrix.core-packages }}
         run: ./scripts/verify-macos-core.sh artifacts/verification/apple-core/packages packages
       - name: Upload Core package parity evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: apple-core-parity-packages
+          name: apple-core-parity-packages-${{ matrix.group }}
           path: artifacts/verification/apple-core/packages/*.log
           retention-days: 7
           if-no-files-found: ignore
@@ -478,7 +497,7 @@ jobs:
 
   # The old 46-minute parity job is split across three independent jobs:
   # ABI contracts here, enabled AppTests in macos-apptests, packages in spm-packages.
-  # This retains native and enabled coverage without consuming more macOS runners.
+  # Native and enabled package coverage is distributed across the SwiftPM matrix.
   apple-core:
     name: Apple Core ABI contracts
     needs: changes

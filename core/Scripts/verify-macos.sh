@@ -9,6 +9,19 @@ case "$phase" in
   all|contracts|packages|app) ;;
   *) echo "Unknown verification phase: $phase (expected all, contracts, packages or app)" >&2; exit 2 ;;
 esac
+# CI may select a package shard; release verification keeps the complete default.
+core_packages=(OcPlayerCore JellyfinKit MetadataKit MoviePilotKit BangumiKit PlaybackKit DanmakuKit DiagnosticsKit)
+if [[ -n "${OCP_CORE_TEST_PACKAGES:-}" ]]; then
+  [[ "$phase" == packages ]] || { echo 'Package selection requires the packages phase' >&2; exit 2; }
+  read -r -a core_packages <<< "$OCP_CORE_TEST_PACKAGES"
+  [[ ${#core_packages[@]} -gt 0 ]] || { echo 'Select at least one Core test package' >&2; exit 2; }
+  for package in "${core_packages[@]}"; do
+    case "$package" in
+      OcPlayerCore|JellyfinKit|MetadataKit|MoviePilotKit|BangumiKit|PlaybackKit|DanmakuKit|DiagnosticsKit) ;;
+      *) echo "Unknown Core test package: $package" >&2; exit 2 ;;
+    esac
+  done
+fi
 [[ -f "$apple_root/OcPlayer.xcodeproj/project.pbxproj" ]] || { echo 'OcPlayer Apple source checkout is required' >&2; exit 1; }
 mkdir -p "$output_dir"
 output_dir="$(cd "$output_dir" && pwd)"
@@ -79,9 +92,13 @@ if [[ "$phase" == all || "$phase" == contracts ]]; then
     tests/repository_flow_contract.py
 fi
 if [[ "$phase" == all || "$phase" == packages ]]; then
-  swift test --package-path bindings/apple/OcPlayerCore > "$output_dir/apple-binding-tests.log" 2>&1
-  for package in JellyfinKit MetadataKit MoviePilotKit BangumiKit PlaybackKit DanmakuKit DiagnosticsKit; do
-    swift test --package-path "$apple_root/Packages/$package" --skip-update > "$output_dir/$package-tests.log" 2>&1
+  for package in "${core_packages[@]}"; do
+    echo "==> Core-enabled $package"
+    if [[ "$package" == OcPlayerCore ]]; then
+      swift test --package-path bindings/apple/OcPlayerCore > "$output_dir/apple-binding-tests.log" 2>&1
+    else
+      swift test --package-path "$apple_root/Packages/$package" --skip-update > "$output_dir/$package-tests.log" 2>&1
+    fi
   done
 fi
 if [[ "$phase" == all || "$phase" == app ]]; then

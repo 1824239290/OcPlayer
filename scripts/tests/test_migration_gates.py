@@ -16,12 +16,21 @@ class MigrationGateTests(unittest.TestCase):
         self.assertIn("set -euo pipefail", script)
         self.assertNotRegex(script, r"public_command_contract\.py[^\n]*(?:\|\| true|; true)")
 
-    def test_windows_core_failure_remains_a_required_step(self):
+    def test_windows_core_runs_independently_and_remains_required(self):
         workflow = (ROOT / ".github/workflows/windows-build.yml").read_text(encoding="utf-8")
-        self.assertLess(workflow.index("Verify self-contained installer packaging"),
-                        workflow.index("Verify Core ABI and C# SDK"))
+        app, core = workflow.split("\n  core:\n", 1)
+        self.assertIn("Verify self-contained installer packaging", app)
+        self.assertNotIn("./scripts/verify-core.ps1", app)
+        self.assertNotRegex(core, r"\n    (?:needs|if):")
+        self.assertIn("Verify Core ABI and C# SDK", core)
+        self.assertIn("ref: ${{ inputs.ref }}", core)
+        self.assertIn("name: ${{ inputs.artifact-name }}-core", core)
+        self.assertNotIn("prepare-kernel", core)
         self.assertEqual(workflow.count("./scripts/verify-core.ps1 -Configuration release"), 1)
         self.assertNotIn("continue-on-error", workflow)
+        release = (ROOT / ".github/workflows/windows-release.yml").read_text(encoding="utf-8")
+        self.assertIn("needs: [source, build]", release)
+        self.assertIn("uses: ./.github/workflows/windows-build.yml", release)
 
     def test_pinned_kernel_checkout_precedes_dependency_cache_restore(self):
         workflow = (ROOT / ".github/workflows/windows-build.yml").read_text(encoding="utf-8")
