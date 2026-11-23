@@ -186,5 +186,7 @@ public partial class App : Application
 #endif
         _window.Closed += (_, _) => { Core?.Dispose(); Core = null; };
         _window.Activate();
+        if (!DemoMode && Core is { } activeCore)
+            _ = Task.Run(() => CoreRuntime.RunBackgroundMaintenance(activeCore));
     }
 }

@@ -101,6 +101,22 @@ internal static partial class Program
         Assert(await ImageDiskCache.Resolve(fixture.Url) == fixture.Url, "new image cache requests bypass disk while a clear is in progress");
         fixture.Release.TrySetResult(); await clearing; await Task.WhenAll(first, second);
         Assert(fixture.Requests == 1 && ImageDiskCache.UsedBytes == 0, "image downloads are deduplicated and cannot write back after clear");
+
+        using var cachedFixture = new RepeatingImageFixture();
+        var cachedPath = await ImageDiskCache.Resolve(cachedFixture.Url);
+        Assert(File.Exists(cachedPath) && cachedFixture.Requests == 1, "image is cached to disk on initial download");
+        for (var i = 0; i < 16; i++)
+        {
+            using var cancel = new CancellationTokenSource();
+            var hit = ImageDiskCache.Resolve(cachedFixture.Url, cancel.Token);
+            if (i % 2 == 0 || i == 15) cancel.Cancel();
+            try { await hit; } catch (OperationCanceledException) { }
+        }
+        await ImageDiskCache.Clear();
+        Assert(ImageDiskCache.UsedBytes == 0 && !File.Exists(cachedPath), "clearing removes cached image even after cancelled cache-hit lookups");
+        var resolvedAfterClear = await ImageDiskCache.Resolve(cachedFixture.Url);
+        Assert(File.Exists(resolvedAfterClear) && cachedFixture.Requests == 2, "image lookup after clear does not reuse a stale deleted inflight entry");
+        await ImageDiskCache.Clear();
     }
 
     private sealed class StorageHttpFixture : IDisposable
@@ -129,5 +145,37 @@ internal static partial class Program
             catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException) { }
         }
         public void Dispose() { Release.TrySetResult(); _listener.Stop(); }
+    }
+
+    private sealed class RepeatingImageFixture : IDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _stop = new();
+        public string Url { get; }
+        public int Requests;
+        public RepeatingImageFixture()
+        {
+            _listener.Start(); var port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            Url = $"http://127.0.0.1:{port}/repeating.jpg";
+            _ = Serve();
+        }
+        private async Task Serve()
+        {
+            try
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                    using var stream = client.GetStream();
+                    using var reader = new StreamReader(stream, System.Text.Encoding.ASCII, leaveOpen: true);
+                    while (await reader.ReadLineAsync(_stop.Token) is { Length: > 0 }) { }
+                    Interlocked.Increment(ref Requests);
+                    await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n"), _stop.Token);
+                    await stream.WriteAsync(new byte[] { 1, 2, 3, 4 }, _stop.Token);
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or SocketException or ObjectDisposedException) { }
+        }
+        public void Dispose() { _stop.Cancel(); _listener.Stop(); _stop.Dispose(); }
     }
 }

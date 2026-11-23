@@ -24,7 +24,8 @@ internal sealed partial class IntegrationPages
             var id = SubjectId(raw); var subject = Json.Subject(raw); JsonElement[]? episodes = Service.Snapshot("episodes:" + id) is { } cached ? Json.Items(cached) : null;
             void Render(string? error = null)
             {
-                host.Children.Clear(); var main = (episodes ?? []).Where(x => Json.Number(x, "type") == 0).OrderBy(x => Json.Number(x, "sort")).ToArray();
+                var target = cards.TryGetValue(id, out var current) ? current : host;
+                target.Children.Clear(); var main = (episodes ?? []).Where(x => Json.Number(x, "type") == 0).OrderBy(x => Json.Number(x, "sort")).ToArray();
                 var total = Math.Max(main.Length, TotalEpisodes(subject)); var seen = episodes is not null ? main.Count(x => ViewingIntegrations.EpisodeStatus(x) == 2) : Json.Number(Interest(raw), "epStatus", Json.Number(Interest(raw), "ep_status"));
                 var summary = new Grid { ColumnSpacing = 12 }; summary.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); summary.ColumnDefinitions.Add(new ColumnDefinition());
                 summary.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -37,19 +38,19 @@ internal sealed partial class IntegrationPages
                 info.SizeChanged += (_, _) => progress.Width = Math.Min(650, info.ActualWidth);
                 Grid.SetRow(progress, 1); info.Children.Add(progress); Grid.SetColumn(info, 1); summary.Children.Add(info);
                 var actions = new Grid(); actions.RowDefinitions.Add(new RowDefinition()); actions.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                var state = BgmCollectionMenu(page, id, (int)Json.Number(subject, "type", 2), 3, _ => Load()); state.HorizontalAlignment = HorizontalAlignment.Right; state.VerticalAlignment = VerticalAlignment.Top; actions.Children.Add(state);
+                var state = BgmCollectionMenu(page, id, (int)Json.Number(subject, "type", 2), 3, _ => Load(true)); state.HorizontalAlignment = HorizontalAlignment.Right; state.VerticalAlignment = VerticalAlignment.Top; actions.Children.Add(state);
                 var next = main.FirstOrDefault(x => ViewingIntegrations.EpisodeStatus(x) == 0);
                 var quick = next.ValueKind == JsonValueKind.Object ? DashboardAction($"✓  看完 {Json.Number(next, "sort"):00.##}", () => { }) : DashboardAction(episodes is null ? "章节未同步" : main.Length > 0 && main.All(x => ViewingIntegrations.EpisodeStatus(x) == 2) ? "已看完" : "等待更新", () => { });
                 quick.IsEnabled = next.ValueKind == JsonValueKind.Object && ViewingIntegrations.EpisodeAired(next); quick.FontSize = 11; quick.HorizontalAlignment = HorizontalAlignment.Right; Grid.SetRow(quick, 1); actions.Children.Add(quick);
                 BgmName(quick, "Bangumi 看完下一集 " + id);
-                quick.Click += async (_, _) => await page.Run(async () => { await Service.UpdateEpisodeCollection(id, (long)Json.Number(next, "id"), 2, false, page.Token); await UpdateCard(raw, host, true); });
-                Grid.SetColumn(actions, 2); summary.Children.Add(actions); host.Children.Add(summary);
+                quick.Click += async (_, _) => await page.Run(async () => { await Service.UpdateEpisodeCollection(id, (long)Json.Number(next, "id"), 2, false, page.Token); await UpdateCard(raw, target, true); });
+                Grid.SetColumn(actions, 2); summary.Children.Add(actions); target.Children.Add(summary);
                 if (episodes is not null)
                 {
-                    var chapters = Stack(7); BgmChapters(page, chapters, id, BgmProgressWindow(main), () => UpdateCard(raw, host, true)); host.Children.Add(chapters);
+                    var chapters = Stack(7); BgmChapters(page, chapters, id, BgmProgressWindow(main), () => UpdateCard(raw, target, true)); target.Children.Add(chapters);
                 }
-                else host.Children.Add(DashboardMuted("正在同步章节…", 11));
-                if (error is not null) host.Children.Add(DashboardMuted("章节刷新失败：" + error, 11));
+                else target.Children.Add(DashboardMuted("正在同步章节…", 11));
+                if (error is not null) target.Children.Add(DashboardMuted("章节刷新失败：" + error, 11));
             }
             Render();
             if (!fetch || Service.SnapshotWithin("episodes:" + id, ViewingIntegrations.EpisodeFreshness) is not null) return;
@@ -68,6 +69,18 @@ internal sealed partial class IntegrationPages
             }
             if (cards.Count == 0) list.Children.Add(DashboardEmpty("暂无符合条件的在看条目")); more.Visibility = exhausted ? Visibility.Collapsed : Visibility.Visible;
         }
+        async Task RefreshEpisodes(IEnumerable<JsonElement> batch)
+        {
+            var stale = batch.Where(raw => Service.SnapshotWithin("episodes:" + SubjectId(raw), ViewingIntegrations.EpisodeFreshness) is null).ToArray();
+            if (stale.Length == 0) return;
+            using var concurrency = new SemaphoreSlim(6);
+            await Task.WhenAll(stale.Select(async raw =>
+            {
+                await concurrency.WaitAsync(page.Token);
+                try { if (cards.TryGetValue(SubjectId(raw), out var host)) await UpdateCard(raw, host, true); }
+                finally { concurrency.Release(); }
+            }));
+        }
         async Task Next()
         {
             var responses = await Task.WhenAll(new[] { 2, 6 }.Where(kind => !done.Contains(kind)).Select(async kind => (Kind: kind, Response: await Service.CollectionPage(3, kind, offsets[kind], page.Token, 30))));
@@ -81,8 +94,8 @@ internal sealed partial class IntegrationPages
             foreach (var kind in new[] { 2, 6 }) if (done.Contains(kind)) Service.SaveSnapshot(ViewingIntegrations.CollectionsKey(kind, 3), JsonSerializer.SerializeToElement(rows.Where(x => Json.Number(Json.Subject(x), "type", 2) == kind)));
             var saves = batch.SelectMany(raw => new[] { ("subject:" + SubjectId(raw), Json.Subject(raw)), ("collection:" + SubjectId(raw), raw) }).ToArray();
             await Task.Run(() => Service.SaveSnapshots(saves));
-            RenderList(); using var concurrency = new SemaphoreSlim(6);
-            await Task.WhenAll(batch.Select(async raw => { await concurrency.WaitAsync(page.Token); try { if (cards.TryGetValue(SubjectId(raw), out var host)) await UpdateCard(raw, host, true); } finally { concurrency.Release(); } }));
+            RenderList();
+            await RefreshEpisodes(batch);
         }
         async Task Load(bool force = false)
         {
@@ -91,9 +104,11 @@ internal sealed partial class IntegrationPages
                 Service.SnapshotWithin(ViewingIntegrations.CollectionsKey(2, 3), ViewingIntegrations.CollectionFreshness) is { } cached2 &&
                 Service.SnapshotWithin(ViewingIntegrations.CollectionsKey(6, 3), ViewingIntegrations.CollectionFreshness) is { } cached6)
             {
-                // 两类在看都在 TTL 内：直接渲染缓存，跳过网络。
+                // 两类在看都在 TTL 内：直接渲染缓存，跳过收藏列表网络，但仍补拉缺失或过期的章节。
                 rows.AddRange(Json.Items(cached2)); rows.AddRange(Json.Items(cached6));
-                done.Add(2); done.Add(6); exhausted = true; RenderList(); return;
+                done.Add(2); done.Add(6); exhausted = true; RenderList();
+                await RefreshEpisodes(rows);
+                return;
             }
             foreach (var kind in new[] { 2, 6 }) if (Service.Snapshot(ViewingIntegrations.CollectionsKey(kind, 3)) is { } cached) rows.AddRange(Json.Items(cached));
             if (rows.Count > 0) { RenderList(); rows.Clear(); }
@@ -148,9 +163,17 @@ internal sealed partial class IntegrationPages
             var response = requestedSearch ? await Service.Bgm("search", new { keyword = query, subjectType = searchKind, limit = 20, offset }, page.Token) : await Service.CollectionPage(requestedStatus, requestedKind, offset, page.Token, 20);
             var batch = Json.Items(response); page.Token.ThrowIfCancellationRequested(); if (expected != generation) return; rows.AddRange(batch); offset += batch.Length;
             exhausted = batch.Length == 0 || offset >= Json.Number(response, "total", double.MaxValue) || batch.Length < 20;
-            if (!requestedSearch) { totals[requestedStatus - 1] = Json.Number(response, "total", rows.Count); if (exhausted) Service.SaveSnapshot(ViewingIntegrations.CollectionsKey(requestedKind, requestedStatus), JsonSerializer.SerializeToElement(rows)); }
-            foreach (var raw in batch) { Service.SaveSnapshot("subject:" + SubjectId(raw), Json.Subject(raw)); if (!requestedSearch) Service.SaveSnapshot("collection:" + SubjectId(raw), raw); }
+            if (!requestedSearch) totals[requestedStatus - 1] = Json.Number(response, "total", rows.Count);
+            var saves = new List<(string Key, JsonElement Value)>(batch.Length * 2 + 1);
+            if (!requestedSearch && exhausted)
+                saves.Add((ViewingIntegrations.CollectionsKey(requestedKind, requestedStatus), JsonSerializer.SerializeToElement(rows)));
+            foreach (var raw in batch)
+            {
+                saves.Add(("subject:" + SubjectId(raw), Json.Subject(raw)));
+                if (!requestedSearch) saves.Add(("collection:" + SubjectId(raw), raw));
+            }
             Render();
+            if (saves.Count > 0) await Task.Run(() => Service.SaveSnapshots(saves), page.Token);
         }
         async Task Load(int expected, bool force = false)
         {
@@ -226,9 +249,13 @@ internal sealed partial class IntegrationPages
             {
                 var requested = selected; var response = await Service.CollectionPage(requested, kind, 0, page.Token, 12); page.Token.ThrowIfCancellationRequested();
                 rows[requested] = Json.Items(response); totals[requested - 1] = Json.Number(response, "total", rows[requested].Length);
-                Service.SaveSnapshot($"profile:{kind}:{requested}", JsonSerializer.SerializeToElement(rows[requested]));
-                foreach (var raw in rows[requested]) { Service.SaveSnapshot("subject:" + SubjectId(raw), Json.Subject(raw)); Service.SaveSnapshot("collection:" + SubjectId(raw), raw); }
+                var saves = new List<(string Key, JsonElement Value)>(rows[requested].Length * 2 + 1)
+                {
+                    ($"profile:{kind}:{requested}", JsonSerializer.SerializeToElement(rows[requested]))
+                };
+                foreach (var raw in rows[requested]) { saves.Add(("subject:" + SubjectId(raw), Json.Subject(raw))); saves.Add(("collection:" + SubjectId(raw), raw)); }
                 if (requested == selected) Render();
+                await Task.Run(() => Service.SaveSnapshots(saves), page.Token);
             }
             for (var i = 0; i < 5; i++) { var state = i + 1; var button = new ToggleButton { Style = DashboardStyle("BangumiProfileTabStyle") }; button.Click += async (_, _) => { selected = state; initialized = true; Render(); await page.Run(LoadSelected); }; BgmName(button, $"Bangumi 主页 {kind} 筛选 {state}"); buttons.Add(button); tabs.Children.Add(button); }
             Render();
@@ -252,7 +279,13 @@ internal sealed partial class IntegrationPages
         }
         async Task Load()
         {
-            foreach (var section in sections) { page.Token.ThrowIfCancellationRequested(); await section(); }
+            using var gate = new SemaphoreSlim(2);
+            await Task.WhenAll(sections.Select(async section =>
+            {
+                await gate.WaitAsync(page.Token);
+                try { page.Token.ThrowIfCancellationRequested(); await section(); }
+                finally { gate.Release(); }
+            }));
             try { var profile = ViewingIntegrations.DecodeBangumi(await Service.Bgm("request", new { url = account.BaseUrl + "v0/users/" + Uri.EscapeDataString(account.UserName), httpMethod = "GET" }, page.Token)); page.Token.ThrowIfCancellationRequested(); signature.Text = Json.Text(profile, "sign"); }
             catch (OperationCanceledException) { }
             catch (Exception ex) { if (!page.Token.IsCancellationRequested) signature.Text = "个人签名读取失败：" + ex.Message; }

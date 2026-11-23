@@ -84,7 +84,7 @@ if (!$SkipPublish) {
     Invoke-Checked dotnet @('publish', "$workspace\src\OcPlayer.Windows\OcPlayer.Windows.csproj", '-c', 'Release', '-r', $rid,
         "-p:Platform=$Platform", "-p:Version=$Version", "-p:InformationalVersion=$Version+build.$BuildNumber", "-p:OcpCoreRoot=$([IO.Path]::GetFullPath($CoreRoot))\",
         '-p:SelfContained=true', '-p:WindowsAppSDKSelfContained=true', '-p:WindowsAppSdkDeploymentManagerInitialize=false',
-        '-p:PublishSingleFile=false', '-p:PublishTrimmed=false', '-p:DebugType=None', '-p:DebugSymbols=false', '-o', $staging)
+        '-p:PublishSingleFile=false', '-p:PublishTrimmed=false', '-p:PublishReadyToRun=true', '-p:DebugType=None', '-p:DebugSymbols=false', '-o', $staging)
     if (Test-Path -LiteralPath $publishDirectory) {
         $resolvedPublish = (Resolve-Path -LiteralPath $publishDirectory).Path
         if (!$resolvedPublish.StartsWith($OutputDirectory.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Unsafe publish output path.' }

@@ -59,30 +59,100 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         librarySection.Children.Add(new HorizontalMediaRail(libraries, "媒体库")); return librarySection;
     }
 
-    public UIElement Library()
+    internal sealed class LibraryPageView : Grid
     {
-        var layout = new Grid();
-        var items = model.FilteredMovies.ToArray();
-        var grid = new MediaLibraryGrid(items, open);
-        // Container padding supplies half the gap at the edges of the poster grid.
-        pageLayout.ApplyInset(grid, Control.PaddingProperty, new Thickness(40, 8, 40, 24));
-        var empty = Muted(model.LibraryLoading ? "正在加载媒体库…" : model.LibraryError ?? (model.Query.Length is > 0 and < 2 ? "没有匹配的作品，请输入至少两个字再试。" : model.Query.Length > 0 ? "没有匹配的作品。搜索范围为电影和剧集，不包含单集标题。" : "媒体库暂无内容")); empty.HorizontalAlignment=HorizontalAlignment.Center;empty.VerticalAlignment=VerticalAlignment.Center;
-        layout.Children.Add(grid); layout.Children.Add(empty);
-        empty.Visibility=items.Length==0?Visibility.Visible:Visibility.Collapsed;
-        var footer = Stack(10); footer.Margin = new Thickness(12, 20, 12, 30);
-        footer.Children.Add(Muted($"已加载 {items.Length}" + (model.LibraryTotalCount is { } total ? $" / {total}" : "")));
-        if (model.LibraryCacheNotice is { } cache) footer.Children.Add(Muted(cache));
-        if (model.LibraryLoading) footer.Children.Add(new ProgressBar { IsIndeterminate = true });
-        else if (model.LibraryError is { } error) { footer.Children.Add(Muted(error)); footer.Children.Add(Button("重试", () => { if (items.Length > 0 && model.LibraryHasMore) loadMore?.Invoke(); else retryLibrary?.Invoke(); })); }
-        else if (model.LibraryHasMore) footer.Children.Add(Button("加载更多", () => loadMore?.Invoke()));
-        grid.Footer = footer;
-        if (loadMore is not null) grid.Loaded += (_, _) =>
+        private readonly MediaLibraryGrid _grid;
+        private readonly TextBlock _empty;
+        private readonly TextBlock _countText;
+        private readonly TextBlock _cacheText;
+        private readonly ProgressBar _loadingBar;
+        private readonly TextBlock _errorText;
+        private readonly Button _retryButton;
+        private readonly Button _moreButton;
+        private int _itemCount;
+        private bool _hasMore;
+
+        public LibraryPageView(DemoViewModel model, PageLayout pageLayout, Action<DemoMedia> open, Action? loadMore, Action? retryLibrary)
         {
-            if (FindChild<ScrollViewer>(grid) is { } scroll) scroll.ViewChanged += (_, _) =>
-            { if (scroll.ScrollableHeight > 0 && scroll.VerticalOffset >= scroll.ScrollableHeight - 500 && model.LibraryHasMore && !model.LibraryLoading && model.LibraryError is null) loadMore(); };
-        };
-        return layout;
+            var items = model.FilteredMovies.ToArray();
+            _grid = new MediaLibraryGrid(items, open);
+            // Container padding supplies half the gap at the edges of the poster grid.
+            pageLayout.ApplyInset(_grid, Control.PaddingProperty, new Thickness(40, 8, 40, 24));
+            _empty = Muted("");
+            _empty.HorizontalAlignment = HorizontalAlignment.Center;
+            _empty.VerticalAlignment = VerticalAlignment.Center;
+            Children.Add(_grid);
+            Children.Add(_empty);
+
+            _countText = Muted("");
+            _cacheText = Muted("");
+            _loadingBar = new ProgressBar { IsIndeterminate = false, Visibility = Visibility.Collapsed };
+            _errorText = Muted("");
+            _retryButton = Button("重试", () => { if (_itemCount > 0 && _hasMore) loadMore?.Invoke(); else retryLibrary?.Invoke(); });
+            _moreButton = Button("加载更多", () => loadMore?.Invoke());
+
+            var footer = Stack(10);
+            footer.Margin = new Thickness(12, 20, 12, 30);
+            footer.Children.Add(_countText);
+            footer.Children.Add(_cacheText);
+            footer.Children.Add(_loadingBar);
+            footer.Children.Add(_errorText);
+            footer.Children.Add(_retryButton);
+            footer.Children.Add(_moreButton);
+            _grid.Footer = footer;
+
+            if (loadMore is not null)
+            {
+                var scrollHooked = false;
+                _grid.Loaded += (_, _) =>
+                {
+                    if (scrollHooked) return;
+                    if (FindChild<ScrollViewer>(_grid) is { } scroll)
+                    {
+                        scrollHooked = true;
+                        scroll.ViewChanged += (_, _) =>
+                        {
+                            if (scroll.ScrollableHeight > 0 && scroll.VerticalOffset >= scroll.ScrollableHeight - 500
+                                && model.LibraryHasMore && !model.LibraryLoading && model.LibraryError is null)
+                                loadMore();
+                        };
+                    }
+                };
+            }
+            UpdateState(model, items);
+        }
+
+        public void Refresh(DemoViewModel model)
+        {
+            var items = model.FilteredMovies.ToArray();
+            _grid.SyncItems(items);
+            UpdateState(model, items);
+        }
+
+        private void UpdateState(DemoViewModel model, DemoMedia[] items)
+        {
+            _itemCount = items.Length;
+            _hasMore = model.LibraryHasMore;
+            _empty.Text = model.LibraryLoading ? "正在加载媒体库…" : model.LibraryError ?? (model.Query.Length is > 0 and < 2 ? "没有匹配的作品，请输入至少两个字再试。" : model.Query.Length > 0 ? "没有匹配的作品。搜索范围为电影和剧集，不包含单集标题。" : "媒体库暂无内容");
+            _empty.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            _countText.Text = $"已加载 {items.Length}" + (model.LibraryTotalCount is { } total ? $" / {total}" : "");
+            if (model.LibraryCacheNotice is { } cache)
+            {
+                _cacheText.Text = cache;
+                _cacheText.Visibility = Visibility.Visible;
+            }
+            else _cacheText.Visibility = Visibility.Collapsed;
+            _loadingBar.IsIndeterminate = model.LibraryLoading;
+            _loadingBar.Visibility = model.LibraryLoading ? Visibility.Visible : Visibility.Collapsed;
+            var hasError = !model.LibraryLoading && model.LibraryError is not null;
+            _errorText.Text = model.LibraryError ?? "";
+            _errorText.Visibility = hasError ? Visibility.Visible : Visibility.Collapsed;
+            _retryButton.Visibility = hasError ? Visibility.Visible : Visibility.Collapsed;
+            _moreButton.Visibility = !model.LibraryLoading && !hasError && model.LibraryHasMore ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
+
+    public UIElement Library() => new LibraryPageView(model, pageLayout, open, loadMore, retryLibrary);
     public UIElement Detail()
     {
         var media=model.SelectedMedia;
@@ -92,7 +162,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         pageLayout.ApplyInset(body, FrameworkElement.MarginProperty, new Thickness(52,8,40,12));
         body.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});body.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
         var content=Stack(10);content.Width=430;content.HorizontalAlignment=HorizontalAlignment.Left;
-        if(media.LogoArtwork.Length>0){var logo=Image(media.LogoPath,Stretch.Uniform);logo.MaxWidth=220;logo.MaxHeight=72;logo.HorizontalAlignment=HorizontalAlignment.Left;content.Children.Add(logo);}else content.Children.Add(Text(media.Title,26,true));
+        if(media.LogoArtwork.Length>0){var logo=Image(media.LogoPath,Stretch.Uniform,decodePixelWidth:220);logo.MaxWidth=220;logo.MaxHeight=72;logo.HorizontalAlignment=HorizontalAlignment.Left;content.Children.Add(logo);}else content.Children.Add(Text(media.Title,26,true));
         if(!string.IsNullOrWhiteSpace(media.OriginalTitle) && media.OriginalTitle != media.Title) content.Children.Add(Muted(media.OriginalTitle,12));
         content.Children.Add(Muted($"{media.Year}   ·   {media.Category}   ·   {(int)(media.DurationSeconds/60)} 分钟"+(media.Kind=="series"?$"   ·   {media.Seasons?.Length ?? 1} 季":""),11));
         var tags = Row(6);
@@ -115,6 +185,18 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         var watched = new ToggleButton { Height = 36 };
         var updatingWatched = false;
         UpdateWatched();
+        void ToggleMovieWatched(bool isWatched)
+        {
+            if (!model.DemoMode && markWatched is not null)
+            {
+                updatingWatched = true; watched.IsEnabled = false;
+                markWatched(media, isWatched);
+                return;
+            }
+            if (isWatched) model.Watched.Add(media.Id); else model.Watched.Remove(media.Id);
+            model.SelectedMedia = media with { Progress = isWatched ? 100 : 0, Played = isWatched };
+            navigate("detail");
+        }
         watched.Click += (_, _) =>
         {
             var episode = media.Kind == "series" ? media.Episodes?.FirstOrDefault(x => x.Available && x.Number == model.SelectedEpisode) : null;
@@ -133,15 +215,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
                 navigate("detail");
                 return;
             }
-            if (!model.DemoMode && markWatched is not null)
-            {
-                updatingWatched = true; watched.IsEnabled = false;
-                markWatched(media, isWatched);
-                return;
-            }
-            if (isWatched) model.Watched.Add(media.Id); else model.Watched.Remove(media.Id);
-            model.SelectedMedia = media with { Progress = isWatched ? 100 : 0, Played = isWatched };
-            navigate("detail");
+            ToggleMovieWatched(isWatched);
         };
 
         void UpdateWatched()
@@ -170,13 +244,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
             }));
         }
         else if (media.Kind == "boxSet") lower.Children.Add(Button($"合集内容 · {media.MemberCount ?? media.Members?.Length ?? 0} 项", () => navigate("detail-info")));
-        else
-        {
-            var movieCard = new ListViewItem { Content = Image(media.StillPath), Width = 190, Height = 108, IsSelected = true };
-            ToolTipService.SetToolTip(movieCard, "正片 · " + media.Title + "（双击播放）");
-            movieCard.DoubleTapped += (_, args) => { play(media); args.Handled = true; };
-            var film = Stack(5); film.Children.Add(movieCard); film.Children.Add(Text("正片 · " + media.Title, 12)); lower.Children.Add(film);
-        }
+        else lower.Children.Add(CreateMoviePicker(media, ToggleMovieWatched));
         body.Children.Add(lower);layout.Children.Add(body);return layout;
     }
     public UIElement DetailInformation()
@@ -206,7 +274,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
             {
                 var tile = Stack(6); tile.Width = 110;
                 var portrait = new Grid { Background = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255)) };
-                if (person.Artwork.Length > 0) portrait.Children.Add(Image(DemoMedia.AssetPath(person.Artwork)));
+                if (person.Artwork.Length > 0) portrait.Children.Add(Image(DemoMedia.AssetPath(person.Artwork), decodePixelWidth: 100));
                 tile.Children.Add(new Border
                 {
                     Child = portrait, Width = 100, Height = 100, CornerRadius = new CornerRadius(50),
@@ -241,7 +309,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
             return pageLayout.Scroll(local);
         }
         var page=Stack(26);page.MaxWidth=1000;page.HorizontalAlignment=HorizontalAlignment.Center;
-        var profile=Row(14);var avatar=Image(Path.Combine(AppContext.BaseDirectory,"Assets","Demo","avatar.jpg"));avatar.Width=44;avatar.Height=44;profile.Children.Add(new Border{Child=avatar,CornerRadius=new CornerRadius(22)});var identity=Stack(4);identity.Children.Add(Text("橘木苏",20,true));identity.Children.Add(Muted("jumusu · Jellyfin 12.1.0 · 片单与追更",11));profile.Children.Add(identity);page.Children.Add(profile);
+        var profile=Row(14);var avatar=Image(Path.Combine(AppContext.BaseDirectory,"Assets","Demo","avatar.jpg"),decodePixelWidth:44);avatar.Width=44;avatar.Height=44;profile.Children.Add(new Border{Child=avatar,CornerRadius=new CornerRadius(22)});var identity=Stack(4);identity.Children.Add(Text("橘木苏",20,true));identity.Children.Add(Muted("jumusu · Jellyfin 12.1.0 · 片单与追更",11));profile.Children.Add(identity);page.Children.Add(profile);
         if(model.BangumiEnabled)
         {
             var calendar=Stack(12);calendar.Children.Add(Text("番剧放送",14,true));calendar.Children.Add(Muted("在看 · 媒体库已有 · 按更新时间排序",11));
@@ -261,10 +329,25 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
     }
     private UIElement ViewingRow(DemoMedia media)
     {
-        var row=Row(12);var poster=Image(media.PosterPath);poster.Width=46;poster.Height=64;row.Children.Add(poster);var labels=Stack(5);labels.Children.Add(Text(media.OriginalTitle,13,true));labels.Children.Add(Muted(media.EpisodeLabel??media.Subtitle,11));labels.Children.Add(new ProgressBar{Value=media.Progress,Width=120,Height=2});row.Children.Add(labels);var button=Button("",()=>open(media));button.Content=row;button.Background=new SolidColorBrush(Microsoft.UI.Colors.Transparent);button.BorderThickness=new Thickness(0);return button;
+        var row=Row(12);var poster=Image(media.PosterPath,decodePixelWidth:46);poster.Width=46;poster.Height=64;row.Children.Add(poster);var labels=Stack(5);labels.Children.Add(Text(media.OriginalTitle,13,true));labels.Children.Add(Muted(media.EpisodeLabel??media.Subtitle,11));labels.Children.Add(new ProgressBar{Value=media.Progress,Width=120,Height=2});row.Children.Add(labels);var button=Button("",()=>open(media));button.Content=row;button.Background=new SolidColorBrush(Microsoft.UI.Colors.Transparent);button.BorderThickness=new Thickness(0);return button;
     }
     public UIElement Settings()=>new DemoSettings(model,pageLayout,navigate,themeChanged).Hub();
     public UIElement SettingsSubpage(string name)=>new DemoSettings(model,pageLayout,navigate,themeChanged).Subpage(name);
+
+    private UIElement CreateMoviePicker(DemoMedia media, Action<bool> toggleWatched)
+    {
+        var heading = Text("选集", 14, true);
+        heading.TextWrapping = TextWrapping.NoWrap;
+        heading.VerticalAlignment = VerticalAlignment.Center;
+        heading.Margin = new Thickness(0, 0, 6, 0);
+        var artwork = media.StillArtwork.Length > 0 ? media.StillPath
+            : media.BackdropArtwork.Length > 0 ? media.Backdrop
+            : media.StillPath;
+        var feature = new DemoEpisode(1, media.Title, artwork, true, media.Id, 1,
+            media.PlaybackProgress(1, model.DemoMode), media.DurationSeconds, media.IsPlayed, media.Description);
+        return new EpisodePicker(heading, [feature], 1, static _ => { }, _ => play(media),
+            (_, isWatched) => toggleWatched(isWatched), expanded: false, featureFilm: true);
+    }
 
     private UIElement CreateEpisodePicker(DemoMedia media, bool expanded, Action? changed = null)
     {

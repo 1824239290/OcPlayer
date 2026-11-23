@@ -53,19 +53,29 @@ internal static class DemoUi
         button.Click += (_, _) => action();
         return button;
     }
-    public static Image Image(string path, Stretch stretch = Stretch.UniformToFill)
+    public static Image Image(string path, Stretch stretch = Stretch.UniformToFill, int decodePixelWidth = 0)
     {
         var image = new Image { Stretch = stretch };
         if (string.IsNullOrEmpty(path)) return image;
         if (!Uri.TryCreate(path, UriKind.Absolute, out var uri)) return image;
-        if (uri.Scheme is not ("http" or "https")) { image.Source = new BitmapImage(uri); return image; }
+        BitmapImage CreateBitmap(Uri source)
+        {
+            var bitmap = new BitmapImage(source);
+            if (decodePixelWidth > 0)
+            {
+                bitmap.DecodePixelWidth = decodePixelWidth;
+                bitmap.DecodePixelType = DecodePixelType.Logical;
+            }
+            return bitmap;
+        }
+        if (uri.Scheme is not ("http" or "https")) { image.Source = CreateBitmap(uri); return image; }
         CancellationTokenSource? load = null;
         image.Loaded += async (_, _) =>
         {
             load?.Cancel(); load?.Dispose(); load = new CancellationTokenSource(); var token = load.Token;
-            try { var cached = await Services.ImageDiskCache.Resolve(path, token); if (!token.IsCancellationRequested) image.Source = new BitmapImage(new Uri(cached)); }
+            try { var cached = await Services.ImageDiskCache.Resolve(path, token); if (!token.IsCancellationRequested) image.Source = CreateBitmap(new Uri(cached)); }
             catch (OperationCanceledException) { }
-            catch (Exception) { if (!token.IsCancellationRequested) image.Source = new BitmapImage(uri); }
+            catch (Exception) { if (!token.IsCancellationRequested) image.Source = CreateBitmap(uri); }
         };
         image.Unloaded += (_, _) => load?.Cancel(); return image;
     }
@@ -80,7 +90,7 @@ internal static class DemoUi
     public static Border Poster(DemoMedia media, double height = 238)
     {
         var grid = new Grid { Height = height, Background = new SolidColorBrush(Color.FromArgb(25,128,128,128)) };
-        grid.Children.Add(Image(media.PosterPath));
+        grid.Children.Add(Image(media.PosterPath, decodePixelWidth: (int)Math.Ceiling(height / 1.5)));
         return new Border { CornerRadius = new CornerRadius(10), Child = grid };
     }
     public static Button MediaCard(DemoMedia media, Action<DemoMedia> open, double width = 174)
@@ -104,7 +114,7 @@ internal static class DemoUi
         var width = resume ? 328d : 230d;
         var stack = Stack(7);
         var image = new Grid { Width = width, Height = width * 9 / 16 };
-        image.Children.Add(Image(media.StillPath));
+        image.Children.Add(Image(media.StillPath, decodePixelWidth: (int)Math.Ceiling(width)));
         var artwork = new Button { Content = new Border { Child = image, CornerRadius = new CornerRadius(10) },
             Padding = new Thickness(0), BorderThickness = new Thickness(0), Background = new SolidColorBrush(Colors.Transparent),
             HorizontalContentAlignment = HorizontalAlignment.Stretch };

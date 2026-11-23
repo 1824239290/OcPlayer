@@ -66,7 +66,7 @@ rustup target add aarch64-apple-ios-sim x86_64-apple-ios
 ./scripts/test-apple-app.sh ios-simulator 'platform=iOS Simulator,name=iPhone 17' artifacts/verification/app-tests-ios
 ```
 
-将 iOS destination 换成本机可用模拟器的 name 或 id。入口构建对应 macOS / iOS simulator 的 Rust dylib，先 `build-for-testing`，再把库放进测试宿主的 Frameworks 并校验架构/签名，最后 `test-without-building`。普通测试的 Core 开关仍为 0，仅既有偏好差分用例临时打开自己的 override；该用例的实库与每轮 29 次 getter 断言不变。测试库不会写入正式构建或改变产品默认启用策略，也不替代 iOS 静态 XCFramework 分发验收。
+将 iOS destination 换成本机可用模拟器的 name 或 id。入口构建对应 macOS / iOS simulator 的 Rust dylib，先 `build-for-testing`，再把库放进测试宿主的 Frameworks 并校验架构/签名，最后 `test-without-building`。普通测试的 Core 开关仍为 0，仅既有偏好差分用例临时打开自己的 override；该用例的实库与每轮 31 次 getter 断言不变。测试库不会写入正式构建或改变产品默认启用策略，也不替代 iOS 静态 XCFramework 分发验收。
 
 Core-enabled macOS 的完整接入检查：
 

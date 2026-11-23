@@ -7,6 +7,8 @@ internal sealed record DiagnosticRecord(DateTimeOffset Time, string Level, strin
 internal static class AppDiagnostics
 {
     private static readonly object Gate = new();
+    private static readonly Regex UrlPattern = new(@"https?://[^\s]+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex CredentialPattern = new(@"(token|api[_-]?key|password|authorization)\s*[:=]\s*[^\s,;]+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     public static string DirectoryPath => Path.Combine(AppPaths.DataDirectory, "Logs");
     public static string FilePath => Path.Combine(DirectoryPath, "diagnostics.jsonl");
     public static string[] NativeTracePaths => new[] { "erika-playback.log", "erika-capi.log", "erika-danmaku.log" }.Select(x => Path.Combine(DirectoryPath, x)).ToArray();
@@ -36,8 +38,8 @@ internal static class AppDiagnostics
     {
         if (danmaku ? !RuntimeSettings.Current.DanmakuDiagnostics : level is "debug" or "trace" && !RuntimeSettings.Current.DetailedLogging) return;
         // Never persist signed URLs, bearer values or server credentials in diagnostics.
-        message = Regex.Replace(message, @"https?://[^\s]+", "<URL>", RegexOptions.IgnoreCase);
-        message = Regex.Replace(message, @"(?i)(token|api[_-]?key|password|authorization)\s*[:=]\s*[^\s,;]+", "$1=<redacted>");
+        message = UrlPattern.Replace(message, "<URL>");
+        message = CredentialPattern.Replace(message, "$1=<redacted>");
         lock (Gate)
         {
             try { Directory.CreateDirectory(DirectoryPath);

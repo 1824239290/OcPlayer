@@ -143,8 +143,9 @@ public sealed partial class MainWindow : Window
     {
         if (_closing) return;
         var changedDetail = _detailPageMediaId != _model.SelectedMedia.Id;
-        if (_transitions.IsTransitioning && (_model.Route is "detail" or "detail-info")
-            && (route is "detail" or "detail-info") && route != _model.Route && !changedDetail) return;
+        var detailFlip = !changedDetail && route != _model.Route
+            && (_model.Route is "detail" or "detail-info") && (route is "detail" or "detail-info");
+        if (_transitions.IsTransitioning && detailFlip) return;
         if (route.StartsWith("genre:"))
         {
             _model.Category = route[6..]; _model.Query = "";
@@ -155,7 +156,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         if (route.StartsWith("season:")) { LoadSeason(route[7..]); return; }
-        if (route != _model.Route) { _load?.Cancel(); ++_loadGeneration; _model.LibraryLoading = false; _model.HomeLoading = false; _model.EpisodesLoading = false; }
+        if (route != _model.Route && !detailFlip) { _load?.Cancel(); ++_loadGeneration; _model.LibraryLoading = false; _model.HomeLoading = false; _model.EpisodesLoading = false; }
         if (route == "detail:retry") { OpenDetail(_model.SelectedMedia); return; }
         if (!App.DemoMode && route == "settings:退出确认") { DisconnectServer(); return; }
         var previous = _model.Route;
@@ -205,7 +206,6 @@ public sealed partial class MainWindow : Window
         PageTitle.Text = route.StartsWith("settings:") ? route[9..] : route switch { "home" => "首页", "library" => _model.LibraryName, "detail" or "detail-info" => _model.SelectedMedia.Title, "viewing" => "观影空间", _ => "设置" };
         if (serverConnectionPage) PageTitle.Text = "OcPlayer";
         if (route.StartsWith("viewing:")) PageTitle.Text = "观影空间";
-        var detailFlip = !changedDetail && previous != route && (previous is "detail" or "detail-info") && (route is "detail" or "detail-info");
         var page = serverConnectionPage ? ServerConnectionPage()
             : route == "library" && previous is "detail" or "detail-info" && _cachedPages.TryGetValue("library",out var library) ? library
             : detailFlip && _cachedDetailPages.TryGetValue(route, out var detailPage) && detailPage.Episode == _model.SelectedEpisode ? detailPage.Page
@@ -365,6 +365,7 @@ public sealed partial class MainWindow : Window
         SetTitleBar(_player.DragRegion);
         SetCaptionTheme();
         UpdateAmbientActivity();
+        _coreEvents.Stop();
     }
 
     private void Player_CloseRequested(object? sender, EventArgs args) => DismissPlayer();
@@ -409,6 +410,7 @@ public sealed partial class MainWindow : Window
             UpdateTitleBarRegions();
             _focusBeforePlayback?.Focus(FocusState.Programmatic);
             UpdateAmbientActivity();
+            _coreEvents.Start();
             if (refresh) RefreshAfterPlayback();
         }
         _focusBeforePlayback = null;
@@ -659,8 +661,8 @@ public sealed partial class MainWindow : Window
         if (_navigating || _model.Route is not ("library" or "home") || _searchSource != "library" || e.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
         _model.Query = GlobalSearch.Text;
         if (_model.Route == "home") { if (string.IsNullOrWhiteSpace(_model.Query)) return; _model.LibraryId = null; _model.LibraryName = "全部媒体库"; _model.Category = "全部"; Navigate("library"); return; }
-        if (App.Core?.Server is not null) { LoadLibrary(); return; }
-        PageHost.Children.Clear(); PageHost.Children.Add(_pages.Library());
+        if (App.Core?.Server is not null) { LoadLibrary(debounce: true); return; }
+        RenderLibrary();
     }
     private void UpdateSearchSource()
     {
@@ -767,7 +769,7 @@ public sealed partial class MainWindow : Window
     }
     private void RefreshHomePage() { if (_model.Route == "home") _transitions.Show(_pages.Home(), PageTransitionKind.None); }
     private string? _libraryQueryKey;
-    private async void LoadLibrary(bool append = false)
+    private async void LoadLibrary(bool append = false, bool debounce = false)
     {
         if (App.Core?.Server is not { } server) return;
         if (append && (_model.LibraryLoading || !_model.LibraryHasMore)) return;
@@ -790,7 +792,7 @@ public sealed partial class MainWindow : Window
         _model.LibraryLoading = true; _model.LibraryError = null; RenderLibrary();
         try
         {
-            if (!append) await Task.Delay(350, token);
+            if (!append && debounce) await Task.Delay(350, token);
             var page = await server.BrowsePage(libraryId, query, sort, append ? _model.LibraryNextIndex : 0, token);
             if (generation != _loadGeneration || _model.Route != "library") return;
             _model.ServerItems = (append ? (_model.ServerItems ?? []).Concat(page.Items) : page.Items).DistinctBy(x => x.Id).ToArray();
@@ -805,6 +807,11 @@ public sealed partial class MainWindow : Window
     private void RenderLibrary()
     {
         if (_model.Route != "library") return;
+        if (_transitions.Content is DemoPages.LibraryPageView activeLibrary)
+        {
+            activeLibrary.Refresh(_model);
+            return;
+        }
         var offsets = FindVisual<ScrollViewer>(PageHost)?.VerticalOffset ?? 0;
         _transitions.Show(_pages.Library(), PageTransitionKind.None); PageHost.UpdateLayout();
         FindVisual<ScrollViewer>(PageHost)?.ChangeView(null, offsets, null, true);

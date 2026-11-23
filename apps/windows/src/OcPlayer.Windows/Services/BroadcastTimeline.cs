@@ -40,7 +40,9 @@ internal static class BroadcastTimeline
         var info = new FileInfo(file); var mtime = info.LastWriteTimeUtc; var length = info.Length;
         lock (ScheduleGate)
             if (_schedule is { } cached && cached.Path == file && cached.Mtime == mtime && cached.Length == length) return cached.Records;
-        var records = Json.Items(JsonDocument.Parse(File.ReadAllText(file)).RootElement);
+        using var stream = File.OpenRead(file);
+        using var document = JsonDocument.Parse(stream);
+        var records = Json.Items(document.RootElement);
         lock (ScheduleGate) _schedule = (file, mtime, length, records);
         return records;
     }
