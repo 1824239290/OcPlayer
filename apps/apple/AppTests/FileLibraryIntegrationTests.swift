@@ -21,8 +21,12 @@ final class FileLibraryIntegrationTests: XCTestCase {
     func testPermanentCatalogLoadsWithServerMigrationDisabled() async throws {
         let (directory, _, library, app) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory) }
-        XCTAssertFalse(OcpCoreFeature.isEnabled)
+        let coreEnabledBefore = OcpCoreFeature.isEnabled
+        if ProcessInfo.processInfo.environment["OCP_CORE_ENABLED"] != "1" {
+            XCTAssertFalse(coreEnabledBefore)
+        }
         try await library.setup()
+        XCTAssertEqual(OcpCoreFeature.isEnabled, coreEnabledBefore)
         XCTAssertEqual(library.capabilities?.sourceKinds, ["localFolder", "webdav", "smb"])
         XCTAssertFalse(try XCTUnwrap(library.capabilities).aggregation)
         XCTAssertNil(app.server)

@@ -29,8 +29,12 @@ final class FileLibraryPortableIntegrationTests: XCTestCase {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try media.write(to: file)
         }
+        let coreEnabledBefore = OcpCoreFeature.isEnabled
+        if ProcessInfo.processInfo.environment["OCP_CORE_ENABLED"] != "1" {
+            XCTAssertFalse(coreEnabledBefore)
+        }
         try await library.setup()
-        XCTAssertFalse(OcpCoreFeature.isEnabled)
+        XCTAssertEqual(OcpCoreFeature.isEnabled, coreEnabledBefore)
         let revision = FileLibraryCoordinator.credentialRevision(key: "test-valid", apiBase: base + "/3")
         let verified = try await library.validate(key: "test-valid", apiBase: base + "/3", draftID: "movie")
         let movies = try await library.create(draftID: "movie", verificationID: verified.verificationId,
