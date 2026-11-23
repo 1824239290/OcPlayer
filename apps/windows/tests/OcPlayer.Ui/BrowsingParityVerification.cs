@@ -73,6 +73,20 @@ public sealed partial class MainWindow
                     .Where(x => x.Foreground is SolidColorBrush b && b.Color.R + b.Color.G + b.Color.B > 500 && x.ActualWidth > 0 && x.Text.Length > 0)
                     .Select(x => x.Text).ToArray();
                 Check(whiteDetailTexts.Length == 0, "light theme detail contains no white foreground text: " + string.Join(", ", whiteDetailTexts));
+                _model.ThemeMode = "dark"; SetTheme(false); await Task.Delay(100);
+                var movie = DemoCatalog.All.First(x => x.Kind == "movie") with { Played = true, Progress = 100 };
+                _model.SelectedMedia = movie; await Refresh("detail");
+                var moviePlay = Walk(PageHost).OfType<Controls.PlaybackProgressButton>().Single();
+                var movieCard = Walk(PageHost).OfType<ListView>()
+                    .Single(x => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(x) == "正片")
+                    .Items.OfType<ListViewItem>().Single();
+                var movieCaption = Walk(PageHost).OfType<TextBlock>().Single(x => x.Text == "正片 · " + movie.Title);
+                var playPos = moviePlay.TransformToVisual(PageHost).TransformPoint(new global::Windows.Foundation.Point());
+                var cardPos = movieCard.TransformToVisual(PageHost).TransformPoint(new global::Windows.Foundation.Point());
+                var captionPos = movieCaption.TransformToVisual(PageHost).TransformPoint(new global::Windows.Foundation.Point());
+                Check(movieCard.IsSelected && Texts().Contains("选集"), "movie detail renders a selected feature-film episode picker");
+                Check(Math.Abs(cardPos.X - captionPos.X) <= 8 && Math.Abs(cardPos.X - playPos.X) <= 24 && cardPos.Y < captionPos.Y,
+                    $"movie episode card aligns on the left directly above its caption (play={playPos.X:0.0}, card={cardPos.X:0.0},{cardPos.Y:0.0}, caption={captionPos.X:0.0},{captionPos.Y:0.0})");
                 _model.ThemeMode = "system"; SetTheme(false); await Task.Delay(100); Check(Root.RequestedTheme == ElementTheme.Default, "follow-system theme returns to platform default");
                 var settings = new StackPanel(); new RuntimeSettingsPages(_model, Navigate, SetTheme).Build("播放", settings);
                 Check(settings.Children.Count > 4, "real playback settings page builds all sections without an account");
