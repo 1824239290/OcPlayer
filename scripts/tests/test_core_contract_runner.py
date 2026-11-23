@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -69,6 +70,59 @@ class CoreContractRunnerTests(unittest.TestCase):
                 self.assertIn(job, checks)
                 self.assertNotIn("continue-on-error", body)
         self.assertIn("assert results[job]['result'] == 'success'", checks)
+
+    def test_package_matrix_preserves_native_and_enabled_coverage(self):
+        workflow = (ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
+        body = workflow.split("  spm-packages:\n", 1)[1].split("\n  rust-core:", 1)[0]
+        native = re.findall(r"^            packages: (.+)$", body, re.MULTILINE)
+        enabled = re.findall(r"^            core-packages: (.+)$", body, re.MULTILINE)
+        expected_native = {"OcPlayerCore", *(path.parent.name for path in (ROOT / "apps/apple/Packages").glob("*/Package.swift"))}
+        expected_enabled = {"OcPlayerCore", "JellyfinKit", "MetadataKit", "MoviePilotKit", "BangumiKit", "PlaybackKit", "DanmakuKit", "DiagnosticsKit"}
+        for rows, expected in [(native, expected_native), (enabled, expected_enabled)]:
+            packages = [package for row in rows for package in row.split()]
+            self.assertEqual(set(packages), expected)
+            self.assertEqual(len(packages), len(expected), "A package runs in multiple shards")
+        self.assertEqual(len(native), 3)
+        self.assertIn("fail-fast: false", body)
+        self.assertIn("OCP_CORE_TEST_PACKAGES: ${{ matrix.core-packages }}", body)
+        self.assertIn("path: ${{ matrix.cache-paths }}", body)
+        self.assertIn("name: apple-core-parity-packages-${{ matrix.group }}", body)
+
+    @unittest.skipIf(os.name == "nt", "macOS verifier requires a POSIX shell")
+    def test_package_selection_executes_only_selected_packages_and_rejects_typos(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            apple = root / "apple"
+            (apple / "OcPlayer.xcodeproj").mkdir(parents=True)
+            (apple / "OcPlayer.xcodeproj/project.pbxproj").touch()
+            library = root / "libocp_ffi.dylib"
+            library.touch()
+            tools = root / "tools"
+            tools.mkdir()
+            for name in ["cc", "swift"]:
+                tool = tools / name
+                tool.write_text('#!/bin/sh\nprintf "%s\\n" "$OCP_CORE_ENABLED $*"\n', encoding="utf-8")
+                tool.chmod(0o755)
+            environment = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "OCP_CORE_LIBRARY_PATH": str(library)}
+            script = ROOT / "core/Scripts/verify-macos.sh"
+            for selection in ["OcPlayerCore MoviePilotKit", ""]:
+                output = root / ("selected" if selection else "complete")
+                result = subprocess.run(["bash", str(script), str(apple), str(output), "packages"],
+                                        env={**environment, "OCP_CORE_TEST_PACKAGES": selection},
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("1 test --package-path bindings/apple/OcPlayerCore", (output / "apple-binding-tests.log").read_text())
+                self.assertTrue((output / "MoviePilotKit-tests.log").is_file())
+                if selection:
+                    self.assertFalse((output / "JellyfinKit-tests.log").exists())
+                    self.assertEqual(len(list(output.glob("*-tests.log"))), 2)
+                else:
+                    self.assertEqual(len(list(output.glob("*-tests.log"))), 8)
+            for selection, phase in [("JellyfinKti", "packages"), ("MoviePilotKit", "all")]:
+                result = subprocess.run(["bash", str(script), str(apple), str(root / "invalid"), phase],
+                                        env={**environment, "OCP_CORE_TEST_PACKAGES": selection},
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
