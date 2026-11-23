@@ -67,5 +67,18 @@ final class FullscreenToolbarBackgroundTests: XCTestCase {
         NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: otherWindow)
         XCTAssertFalse(background.isHidden)
     }
+
+    func testFailedFullscreenEntryResetsStateAndRestoresWindowedBackground() throws {
+        let (window, bridge, background) = try fixture()
+        defer { bridge.stopObserving(); window.close() }
+        background.isHidden = false
+        NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: window)
+        XCTAssertTrue(background.isHidden)
+
+        bridge.recoverIfFullscreenEntryDidNotComplete()
+        XCTAssertFalse(background.isHidden, "Failed full screen entry must restore the windowed titlebar background")
+        background.isHidden = false
+        XCTAssertFalse(background.isHidden, "KVO suppression must be removed after failed full screen entry")
+    }
 }
 #endif

@@ -263,9 +263,9 @@ class AppleAppWorkflowTests(unittest.TestCase):
         self.assertIn("--preserve-metadata=identifier,entitlements,flags", signer)
         self.assertNotIn("entitlements,requirements,flags", signer)
         workflow = (ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
-        apple_core = workflow.split("  apple-core:\n", 1)[1].split("\n  apple-packaging:\n", 1)[0]
-        self.assertLess(apple_core.index("test_apple_app_fixture.py"),
-                        apple_core.index("Verify actual Core activation and Apple parity"))
+        macos = workflow.split("  macos-apptests:\n", 1)[1].split("\n  ios-apptests:\n", 1)[0]
+        self.assertLess(macos.index("test_apple_app_fixture.py"),
+                        macos.index("Verify Core-enabled AppTests and embedding"))
 
     def test_both_ordinary_app_jobs_supply_the_real_core_fixture(self):
         workflow = (ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")

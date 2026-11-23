@@ -58,7 +58,19 @@ class SettingsBackupContract(unittest.TestCase):
     def test_snapshot_getter_facts_defaults_enum_and_color_policy(self):
         fact=lambda value:dict(present=True,value=value)
         result=self.success('settings.backup.snapshot',preferences={'playback.outroRetentionSeconds':fact(0),'playback.subtitleLanguage':fact('bad'),'playback.subtitlePrimaryColor':fact(0),'playback.subtitleBold':fact(False),'mirror.bangumiRootDomain':fact('\u200b example.test \u200b')},tmdb=TMDB,exportedAt='2026-11-14T00:00:00Z',appVersion='fixture',deviceName=None,dandanplayGatewayURL='')
-        value=json.loads(result['backupJSON']);self.assertEqual(value['playback']['outroRetentionSeconds'],0);self.assertEqual(value['playback']['subtitleLanguage'],'zh-Hans');self.assertNotIn('subtitlePrimaryColor',value['playback']);self.assertFalse(value['playback']['subtitleBold']);self.assertEqual(value['mirror']['bangumiRootDomain'],'example.test');self.assertEqual(value['danmaku']['fontSize'],22)
+        value=json.loads(result['backupJSON']);self.assertEqual(value['playback']['outroRetentionSeconds'],0);self.assertEqual(value['playback']['subtitleLanguage'],'zh-Hans');self.assertNotIn('subtitlePrimaryColor',value['playback']);self.assertFalse(value['playback']['subtitleBold']);self.assertEqual(value['mirror']['bangumiRootDomain'],'example.test');self.assertEqual(value['danmaku']['fontSize'],22);self.assertEqual(value['danmaku']['outlineWidth'],2.0);self.assertEqual(value['danmaku']['shadowStyle'],3)
+    def test_danmaku_outline_and_shadow_preserve_legacy_compatibility_and_round_trip(self):
+        legacy=self.project(backup(danmaku=DANMAKU))
+        legacy_fields=[e['field'] for e in legacy['effects']]
+        self.assertNotIn('danmaku.outlineWidth',legacy_fields)
+        self.assertNotIn('danmaku.shadowStyle',legacy_fields)
+        modern=self.project(backup(danmaku=dict(DANMAKU,outlineWidth=1.0,shadowStyle=2)))
+        modern_danmaku=json.loads(modern['backupJSON'])['danmaku']
+        self.assertEqual(modern_danmaku['outlineWidth'],1.0)
+        self.assertEqual(modern_danmaku['shadowStyle'],2)
+        modern_effects={e['field']:json.loads(e['valueJSON']) for e in modern['effects']}
+        self.assertEqual(modern_effects['danmaku.outlineWidth'],1.0)
+        self.assertEqual(modern_effects['danmaku.shadowStyle'],2)
     def test_unicode_grapheme_secret_summary_and_null_modules(self):
         key='prefix-a👩‍👩‍👧‍👦🇨🇳e\u0301z'
         result=self.project(backup(tmdb=dict(TMDB,apiKey=key),playback=None,mirror=None))

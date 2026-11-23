@@ -17,5 +17,5 @@ async-compression = { version = "0.4", features = ["tokio", "gzip", "zlib", "bro
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 reqwest = { workspace = true, features = ["system-proxy"] }

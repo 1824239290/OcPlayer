@@ -56,7 +56,7 @@ struct Field {
 macro_rules! fields { ($($name:literal:$kind:ident $(? $optional:literal)?),* $(,)?) => { &[$(Field{name:$name,kind:$kind,optional:fields!(@optional $($optional)?)}),*] }; (@optional)=>{false}; (@optional $value:literal)=>{$value}; }
 const TMDB: &[Field] = fields!["apiKey":Text ? true,"language":Text,"preferText":Bool,"replaceImages":Bool,"showPlaceholders":Bool,"cacheDays":Int];
 const PLAYBACK: &[Field] = fields!["skipIntro":Bool,"skipOutro":Bool,"outroRetentionSeconds":Int,"subtitleLanguage":Text,"lumaUpscaler":Text,"subtitleStyleOverrides":Bool ? true,"subtitleAlignment":Int ? true,"subtitleMarginVertical":Int ? true,"subtitlePrimaryColor":Color ? true,"subtitleOutlineColor":Color ? true,"subtitleOutlineWidth":Double ? true,"subtitleBold":Bool ? true,"httpReadAheadMiB":Int,"httpBackBufferMiB":Int];
-const DANMAKU: &[Field] = fields!["danmakuEnabled":Bool,"opacity":Double,"displayArea":Double,"blockTop":Bool,"blockBottom":Bool,"blockScroll":Bool,"fontSize":Double,"autoLoad":Bool,"dandanplayGatewayURL":Text ? true];
+const DANMAKU: &[Field] = fields!["danmakuEnabled":Bool,"opacity":Double,"displayArea":Double,"blockTop":Bool,"blockBottom":Bool,"blockScroll":Bool,"fontSize":Double,"outlineWidth":Double ? true,"shadowStyle":Int ? true,"autoLoad":Bool,"dandanplayGatewayURL":Text ? true];
 const GENERAL: &[Field] = fields!["bangumiEnabled":Bool,"moviepilotEnabled":Bool,"homeSections":Text ? true,"episodeSortAscending":Bool];
 const MIRROR: &[Field] = fields!["bangumiEnabled":Bool,"bangumiRootDomain":Text ? true,"tmdbEnabled":Bool,"tmdbAPIBaseURL":Text ? true,"tmdbImageBaseURL":Text ? true];
 const MODULES: [(&str, &[Field]); 5] = [
@@ -378,6 +378,8 @@ fn snapshot(input: Snapshot) -> Result<Value, Failure> {
                 ("danmaku", "opacity") => json!(0.85),
                 ("danmaku", "displayArea") => json!(0.75),
                 ("danmaku", "fontSize") => json!(22.0),
+                ("danmaku", "outlineWidth") => json!(2.0),
+                ("danmaku", "shadowStyle") => json!(3),
                 (_, _) if field.optional => Value::Null,
                 (_, _) => json!(false),
             };
@@ -696,5 +698,47 @@ mod tests {
                 .count(),
             3
         );
+    }
+
+    #[test]
+    fn danmaku_outline_and_shadow_are_optional_for_legacy_and_preserved_when_present() {
+        let mut legacy = basic();
+        legacy["danmaku"] = json!({
+            "danmakuEnabled": true,
+            "opacity": 0.85,
+            "displayArea": 0.75,
+            "blockTop": false,
+            "blockBottom": false,
+            "blockScroll": false,
+            "fontSize": 22.0,
+            "autoLoad": true
+        });
+        let decoded_legacy = read(&legacy);
+        assert!(decoded_legacy["danmaku"].get("outlineWidth").is_none());
+        assert!(decoded_legacy["danmaku"].get("shadowStyle").is_none());
+        let legacy_effects = restore(&decoded_legacy);
+        let legacy_fields: Vec<_> = legacy_effects
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["field"].as_str().unwrap())
+            .collect();
+        assert!(!legacy_fields.contains(&"danmaku.outlineWidth"));
+        assert!(!legacy_fields.contains(&"danmaku.shadowStyle"));
+
+        let mut modern = legacy;
+        modern["danmaku"]["outlineWidth"] = json!(1.0);
+        modern["danmaku"]["shadowStyle"] = json!(2);
+        let decoded_modern = read(&modern);
+        assert_eq!(decoded_modern["danmaku"]["outlineWidth"], json!(1.0));
+        assert_eq!(decoded_modern["danmaku"]["shadowStyle"], json!(2));
+        let modern_effects = restore(&decoded_modern);
+        let modern_effects = modern_effects.as_array().unwrap();
+        assert!(modern_effects
+            .iter()
+            .any(|e| e["field"] == "danmaku.outlineWidth" && e["valueJSON"] == "1.0"));
+        assert!(modern_effects
+            .iter()
+            .any(|e| e["field"] == "danmaku.shadowStyle" && e["valueJSON"] == "2"));
     }
 }

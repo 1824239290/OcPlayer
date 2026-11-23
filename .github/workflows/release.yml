@@ -19,7 +19,7 @@ defaults:
     working-directory: apps/apple
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -27,9 +27,9 @@ jobs:
   # 「发出去的包构建在测试过的代码上」。Erika 环境准备收敛在
   # .github/actions/setup-erika，与 test.yml 共用同一份定义。
   tests:
-    name: Tests (AppTests + SwiftPM packages)
+    name: Tests (AppTests + Rust Core + SwiftPM)
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 90
     outputs:
       commit: ${{ steps.release-source.outputs.commit }}
       tag: ${{ steps.release-source.outputs.tag }}
@@ -70,8 +70,18 @@ jobs:
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@stable
+        id: rust
         with:
+          components: rustfmt
           targets: aarch64-apple-ios-sim,x86_64-apple-ios
+
+      - name: Cache Rust Core builds
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: monorepo-core-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            monorepo-core-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-
 
       - name: Resolve Erika version
         id: erika-version
@@ -104,16 +114,21 @@ jobs:
           restore-keys: |
             monorepo-spm-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.APPLE_TOOLCHAIN }}-
 
+      - name: Cache iOS DerivedData
+        uses: actions/cache@v4
+        with:
+          path: apps/apple/.local-build/ci-release-test-ios
+          key: monorepo-ios-release-dd-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.APPLE_TOOLCHAIN }}-${{ hashFiles('apps/apple/OcPlayer.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'apps/apple/Packages/*/Package.resolved', 'core/bindings/apple/OcPlayerCore/Package.swift') }}
+          restore-keys: |
+            monorepo-ios-release-dd-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.APPLE_TOOLCHAIN }}-
+
       - name: Run App tests (macOS scheme)
         shell: bash
         run: |
           set -euo pipefail
           ../../scripts/test-apple-app.sh macos 'platform=macOS' .local-build/ci-release-test
 
-      # 与 test.yml 对齐：发版门禁此前只跑 macOS，iOS 测试 target 在
-      # workflow_dispatch（直接打 tag 发版）这条路径上**从未跑过**——于是发版门禁
-      # 比 PR 门禁还弱，而 iOS 恰恰是 0.2.0 出过导航死按钮的那一端。机型用 simctl
-      # 动态取，不写死。
+      # 与 test.yml 对齐：预热模拟器并用 id=<udid> 绑定，通过 test-apple-app.sh 嵌入实库。
       - name: Run App tests (iOS simulator)
         shell: bash
         run: |
@@ -132,23 +147,23 @@ jobs:
           ../../scripts/test-apple-app.sh ios-simulator \
             "platform=iOS Simulator,id=$udid" .local-build/ci-release-test-ios
 
-      - name: Run SwiftPM package tests
+      - name: Verify Rust Core and Apple Core-enabled parity
+        shell: bash
+        working-directory: .
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s scripts/tests -v
+          ./scripts/verify-macos-core.sh
+
+      - name: Run remaining SwiftPM package tests
         shell: bash
         run: |
           set -euo pipefail
           python3 -B -m unittest discover -s Scripts/tests
-          swift test --package-path ../../core/bindings/apple/OcPlayerCore
           for pkg in \
               Packages/AppDesignKit \
               Packages/CoreModel \
-              Packages/DiagnosticsKit \
-              Packages/PlaybackKit \
-              Packages/DanmakuKit \
-              Packages/DanmakuRenderKit \
-              Packages/JellyfinKit \
-              Packages/BangumiKit \
-              Packages/MetadataKit \
-              Packages/MoviePilotKit; do
+              Packages/DanmakuRenderKit; do
             echo "==> $pkg"
             swift test --package-path "$pkg"
           done
@@ -157,6 +172,16 @@ jobs:
             --skip ErikaRenderTests --skip ErikaSmokeTests --skip ErikaOpenFileTests \
             --skip ErikaHTTPHeaderTests --skip ErikaLifecycleTests --skip ErikaMemorySnapshotTests \
             --skip ErikaReadAheadBehaviorTests
+
+      - name: Upload Core verification logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-core-logs
+          path: |
+            artifacts/verification/apple-core/*.log
+            artifacts/verification/apple-core/*.json
+          if-no-files-found: ignore
 
   macos:
     name: Build macOS arm64
@@ -172,6 +197,19 @@ jobs:
         with:
           ref: ${{ needs.tests.outputs.commit }}
           fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        id: rust
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Rust Core builds
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: monorepo-core-macos-pkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            monorepo-core-macos-pkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-
 
       - name: Validate release environment
         shell: bash
@@ -243,12 +281,10 @@ jobs:
           df -h /
           # macOS runner 镜像里模拟器运行时能占几个 GB，而两个打包 job 都是
           # `generic/platform=` 设备构建，用不上它——dmg 阶段的 ENOSPC 就出在这里。
+          # 保留 Vendor/downloads/*.zip，避免 setup-erika 缓存 miss 回写缺失 zip。
           sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* || true
           rm -rf ~/Library/Developer/CoreSimulator/Caches/* || true
           rm -rf ~/Library/Developer/Xcode/DerivedData/* || true
-          # 内核已由 setup-erika 拉取并校验，打包阶段用 SKIP_ERIKA_FETCH 复用它，
-          # 下载缓存（每个平台约 100–200 MB）没有留着的必要。
-          rm -f Vendor/downloads/*.zip
           df -h /
 
       - name: Build release packages
@@ -275,7 +311,7 @@ jobs:
             exit 0
           fi
 
-          flags=(--title "OcPlayer $RELEASE_TAG" --target "$GITHUB_SHA" --generate-notes)
+          flags=(--title "OcPlayer $RELEASE_TAG" --target "${{ needs.tests.outputs.commit }}" --verify-tag --generate-notes)
           if [[ "$RELEASE_TAG" == *-* ]]; then
             flags+=(--prerelease)
           fi
@@ -296,6 +332,19 @@ jobs:
         with:
           ref: ${{ needs.tests.outputs.commit }}
           fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        id: rust
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Rust Core builds
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: monorepo-core-ios-pkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            monorepo-core-ios-pkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-
 
       - name: Validate release environment
         shell: bash
@@ -344,12 +393,10 @@ jobs:
         run: |
           set -euo pipefail
           df -h /
-          # 同 macOS job：模拟器运行时用不上（设备构建），内核下载缓存已由
-          # setup-erika 校验过，打包阶段直接复用现成的 xcframework。
+          # 同 macOS job：模拟器运行时用不上（设备构建），保留 Vendor/downloads/*.zip 避免破坏缓存。
           sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* || true
           rm -rf ~/Library/Developer/CoreSimulator/Caches/* || true
           rm -rf ~/Library/Developer/Xcode/DerivedData/* || true
-          rm -f Vendor/downloads/*.zip
           df -h /
 
       - name: Build release package

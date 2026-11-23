@@ -19,9 +19,18 @@ struct DanmakuSettingsView: View {
     @AppStorage(SettingsKeys.danmakuShadowStyle)
     private var danmakuShadowStyle = 3
 
+    private var sanitizedOutlineWidth: Double {
+        let clamped = min(max(danmakuOutlineWidth, 0.0), 3.0)
+        return clamped.isFinite ? clamped.rounded() : 2.0
+    }
+
+    private var sanitizedShadowStyle: Int {
+        (0...3).contains(danmakuShadowStyle) ? danmakuShadowStyle : 3
+    }
+
     private var outlineWidthBinding: Binding<Double> {
         Binding(
-            get: { danmakuOutlineWidth },
+            get: { sanitizedOutlineWidth },
             set: { newValue in
                 danmakuOutlineWidth = newValue
                 app.playback?.setDanmakuOutlineWidth(newValue)
@@ -31,7 +40,7 @@ struct DanmakuSettingsView: View {
 
     private var shadowStyleBinding: Binding<Int> {
         Binding(
-            get: { danmakuShadowStyle },
+            get: { sanitizedShadowStyle },
             set: { newValue in
                 danmakuShadowStyle = newValue
                 app.playback?.setDanmakuShadowStyle(newValue)
