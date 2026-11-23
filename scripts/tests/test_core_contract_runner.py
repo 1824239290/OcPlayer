@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -33,14 +34,15 @@ class CoreContractRunnerTests(unittest.TestCase):
             output = root / "raw logs"
             result = subprocess.run(
                 [sys.executable, str(RUNNER), "--workers", "2", "--output-directory", str(output),
-                 *map(str, scripts)], capture_output=True, text=True, timeout=15,
+                 *map(str, scripts)], capture_output=True, encoding="utf-8", timeout=15,
+                env={**os.environ, "PYTHONIOENCODING": "cp1252"},
             )
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-            results = json.loads((output / "contract-results.json").read_text())
+            results = json.loads((output / "contract-results.json").read_text(encoding="utf-8"))
             self.assertEqual([row["exitCode"] for row in results], [0, 7, 0])
             self.assertEqual(len(list(root.glob("*.started"))), 3)
             for row in results:
-                self.assertIn(Path(row["script"]).stem, Path(row["log"]).read_text())
+                self.assertIn(Path(row["script"]).stem, Path(row["log"]).read_text(encoding="utf-8"))
             self.assertIn("[FAIL]", result.stdout)
             self.assertEqual(result.stdout.count("[PASS]"), 2)
 
@@ -51,7 +53,7 @@ class CoreContractRunnerTests(unittest.TestCase):
             script.write_text("print('complete raw evidence')\n", encoding="utf-8")
             result = subprocess.run(
                 [sys.executable, str(RUNNER), "--output-directory", str(root / "logs"), str(script)],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, encoding="utf-8", timeout=10,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("complete raw evidence", (root / "logs/passing-tests.log").read_text())
