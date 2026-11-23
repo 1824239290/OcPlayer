@@ -25,7 +25,8 @@ internal sealed class EpisodePicker : StackPanel
     private ListViewItem? _selectedCard;
 
     public EpisodePicker(UIElement seasonSelector, DemoEpisode[] episodes, int selectedNumber,
-        Action<DemoEpisode> select, Action<DemoEpisode> play, Action<DemoEpisode, bool> markWatched, bool expanded = false)
+        Action<DemoEpisode> select, Action<DemoEpisode> play, Action<DemoEpisode, bool> markWatched,
+        bool expanded = false, bool featureFilm = false)
     {
         Spacing = expanded ? 16 : 10;
         var header = new Grid { ColumnSpacing = 6, Height = SelectorHeight };
@@ -41,18 +42,21 @@ internal sealed class EpisodePicker : StackPanel
         Grid.SetColumn(_numberRail, 1);
         header.Children.Add(_numberRail);
         Children.Add(header);
+        if (featureFilm) AutomationProperties.SetName(_cards, "正片");
+        _captions.HorizontalAlignment = HorizontalAlignment.Left;
         var cardRows = new Grid { RowSpacing = expanded ? 7 : 4 };
         cardRows.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         cardRows.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         cardRows.Children.Add(_cards);
         Grid.SetRow(_captions, 1);
         cardRows.Children.Add(_captions);
-        _cardRail = new HorizontalMediaRail(cardRows, "分集", expanded ? 48 : 24);
+        _cardRail = new HorizontalMediaRail(cardRows, featureFilm ? "正片" : "分集", expanded ? 48 : 24);
         Children.Add(_cardRail);
 
         var width = expanded ? 210d : 160d;
         foreach (var episode in episodes)
         {
+            var episodeLabel = featureFilm ? "正片" : $"第 {episode.Number} 集";
             var label = Text(episode.Number.ToString(), 13);
             label.TextWrapping = TextWrapping.NoWrap;
             label.TextAlignment = TextAlignment.Center;
@@ -88,8 +92,8 @@ internal sealed class EpisodePicker : StackPanel
                 IsEnabled = episode.Available, HorizontalContentAlignment = HorizontalAlignment.Center,
                 VerticalContentAlignment = VerticalAlignment.Stretch
             };
-            AutomationProperties.SetName(number, $"第 {episode.Number} 集，{episode.WatchStatus}");
-            ToolTipService.SetToolTip(number, $"第 {episode.Number} 集 · {episode.WatchStatus}");
+            AutomationProperties.SetName(number, $"{episodeLabel}，{episode.WatchStatus}");
+            ToolTipService.SetToolTip(number, $"{episodeLabel} · {episode.WatchStatus}");
             var watchedMenu = new MenuFlyout();
             var watchedAction = new MenuFlyoutItem
             {
@@ -127,15 +131,18 @@ internal sealed class EpisodePicker : StackPanel
                 Margin = new Thickness(0, 0, 6, 0), CornerRadius = new CornerRadius(10),
                 IsEnabled = episode.Available, HorizontalContentAlignment = HorizontalAlignment.Stretch
             };
-            AutomationProperties.SetName(card, $"第 {episode.Number} 集，{episode.Title}，{episode.WatchStatus}");
+            AutomationProperties.SetName(card, $"{episodeLabel}，{episode.Title}，{episode.WatchStatus}");
             HoverScaleEffect.Attach(card, () => card.IsSelected);
-            ToolTipService.SetToolTip(card, $"第 {episode.Number} 集 · {episode.Title} · {episode.WatchStatus}\n{episode.Overview}");
+            var cardTooltip = featureFilm
+                ? $"正片 · {episode.Title} · {episode.WatchStatus}（双击播放）" + (string.IsNullOrWhiteSpace(episode.Overview) ? "" : $"\n{episode.Overview}")
+                : $"{episodeLabel} · {episode.Title} · {episode.WatchStatus}\n{episode.Overview}";
+            ToolTipService.SetToolTip(card, cardTooltip);
             card.DoubleTapped += (_, args) => { if (episode.Available) { Choose(episode); play(episode); args.Handled = true; } };
             _cards.Items.Add(card);
 
             // The image and caption share the same rail but only the image is
             // inside the native list item, keeping its indicator in that row.
-            var caption = Text($"第 {episode.Number} 集 {episode.Title}", 11);
+            var caption = Text(featureFilm ? $"正片 · {episode.Title}" : $"{episodeLabel} {episode.Title}", 11);
             caption.MaxLines = expanded ? 2 : 1;
             caption.TextTrimming = TextTrimming.CharacterEllipsis;
             if (episode.IsPlayed)
@@ -151,7 +158,9 @@ internal sealed class EpisodePicker : StackPanel
             };
             captionBox.Tapped += (_, _) => { if (episode.Available) Choose(episode); };
             captionBox.DoubleTapped += (_, args) => { if (episode.Available) { Choose(episode); play(episode); args.Handled = true; } };
-            ToolTipService.SetToolTip(captionBox, $"第 {episode.Number} 集 · {episode.Title} · {episode.WatchStatus}");
+            ToolTipService.SetToolTip(captionBox, featureFilm
+                ? $"正片 · {episode.Title} · {episode.WatchStatus}（双击播放）"
+                : $"{episodeLabel} · {episode.Title} · {episode.WatchStatus}");
             _captions.Children.Add(captionBox);
         }
 

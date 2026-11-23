@@ -185,6 +185,18 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         var watched = new ToggleButton { Height = 36 };
         var updatingWatched = false;
         UpdateWatched();
+        void ToggleMovieWatched(bool isWatched)
+        {
+            if (!model.DemoMode && markWatched is not null)
+            {
+                updatingWatched = true; watched.IsEnabled = false;
+                markWatched(media, isWatched);
+                return;
+            }
+            if (isWatched) model.Watched.Add(media.Id); else model.Watched.Remove(media.Id);
+            model.SelectedMedia = media with { Progress = isWatched ? 100 : 0, Played = isWatched };
+            navigate("detail");
+        }
         watched.Click += (_, _) =>
         {
             var episode = media.Kind == "series" ? media.Episodes?.FirstOrDefault(x => x.Available && x.Number == model.SelectedEpisode) : null;
@@ -203,15 +215,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
                 navigate("detail");
                 return;
             }
-            if (!model.DemoMode && markWatched is not null)
-            {
-                updatingWatched = true; watched.IsEnabled = false;
-                markWatched(media, isWatched);
-                return;
-            }
-            if (isWatched) model.Watched.Add(media.Id); else model.Watched.Remove(media.Id);
-            model.SelectedMedia = media with { Progress = isWatched ? 100 : 0, Played = isWatched };
-            navigate("detail");
+            ToggleMovieWatched(isWatched);
         };
 
         void UpdateWatched()
@@ -240,13 +244,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
             }));
         }
         else if (media.Kind == "boxSet") lower.Children.Add(Button($"合集内容 · {media.MemberCount ?? media.Members?.Length ?? 0} 项", () => navigate("detail-info")));
-        else
-        {
-            var movieCard = new ListViewItem { Content = Image(media.StillPath, decodePixelWidth: 190), Width = 190, Height = 108, IsSelected = true };
-            ToolTipService.SetToolTip(movieCard, "正片 · " + media.Title + "（双击播放）");
-            movieCard.DoubleTapped += (_, args) => { play(media); args.Handled = true; };
-            var film = Stack(5); film.Children.Add(movieCard); film.Children.Add(Text("正片 · " + media.Title, 12)); lower.Children.Add(film);
-        }
+        else lower.Children.Add(CreateMoviePicker(media, ToggleMovieWatched));
         body.Children.Add(lower);layout.Children.Add(body);return layout;
     }
     public UIElement DetailInformation()
@@ -335,6 +333,21 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
     }
     public UIElement Settings()=>new DemoSettings(model,pageLayout,navigate,themeChanged).Hub();
     public UIElement SettingsSubpage(string name)=>new DemoSettings(model,pageLayout,navigate,themeChanged).Subpage(name);
+
+    private UIElement CreateMoviePicker(DemoMedia media, Action<bool> toggleWatched)
+    {
+        var heading = Text("选集", 14, true);
+        heading.TextWrapping = TextWrapping.NoWrap;
+        heading.VerticalAlignment = VerticalAlignment.Center;
+        heading.Margin = new Thickness(0, 0, 6, 0);
+        var artwork = media.StillArtwork.Length > 0 ? media.StillPath
+            : media.BackdropArtwork.Length > 0 ? media.Backdrop
+            : media.StillPath;
+        var feature = new DemoEpisode(1, media.Title, artwork, true, media.Id, 1,
+            media.PlaybackProgress(1, model.DemoMode), media.DurationSeconds, media.IsPlayed, media.Description);
+        return new EpisodePicker(heading, [feature], 1, static _ => { }, _ => play(media),
+            (_, isWatched) => toggleWatched(isWatched), expanded: false, featureFilm: true);
+    }
 
     private UIElement CreateEpisodePicker(DemoMedia media, bool expanded, Action? changed = null)
     {
