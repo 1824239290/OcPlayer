@@ -43,6 +43,10 @@ library_directory="$derived_data/CoreTestLibrary"
 if [[ "$platform" == macos ]]; then
   echo "==> Building real Core for $platform ($target)"
   CARGO_BUILD_TARGET="$target" "$repo_root/core/Scripts/build-apple-dylib.sh" "$library_directory"
+else
+  # Remove any stale dylib left in cached DerivedData from older dynamic-Core runs
+  # before building; the post-build check below still rejects any build-time dylib.
+  rm -f "$derived_data/Build/Products/$product_directory/OcPlayer.app/$frameworks_relative/libocp_ffi.dylib"
 fi
 
 build_arguments=(

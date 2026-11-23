@@ -183,6 +183,7 @@ fn main() {
         }
         build.define("_U_", "");
         println!("cargo:rustc-link-lib=ws2_32");
+        println!("cargo:rustc-link-lib=advapi32");
     } else {
         build.define("_U_", "__attribute__((unused))");
     }

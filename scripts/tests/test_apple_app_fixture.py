@@ -222,6 +222,13 @@ elif tool == "codesign":
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any(record["arguments"][-1] == "test-without-building" for record in records))
 
+    def test_ios_simulator_cleans_stale_cached_dylib_before_build(self):
+        stale = self.caller / "derived data/Build/Products/Debug-iphonesimulator/OcPlayer.app/Frameworks/libocp_ffi.dylib"
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("stale dylib from prior cache", encoding="utf-8")
+        self.assert_ios_static_success("arm64")
+        self.assertFalse(stale.exists())
+
     def test_fixture_python_output_is_utf8_even_with_a_legacy_encoding(self):
         with patch.dict(os.environ, {"PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"}):
             self.assert_success("macos", "aarch64-apple-darwin")
