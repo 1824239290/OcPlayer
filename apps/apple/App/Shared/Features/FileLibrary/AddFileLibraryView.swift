@@ -140,6 +140,9 @@ struct AddFileLibraryView: View {
         if draft.connectionOnly { return remoteAccess != nil }
         if needsNewLibraryCreation && verification == nil { return false }
         if kind != "localFolder" && remoteAccess == nil { return false }
+        if source == nil && kind != "localFolder" && sourceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return false
+        }
         if !hasValidPendingFolders { return false }
         if overlapConflictMessage != nil { return false }
         return true
@@ -243,7 +246,7 @@ struct AddFileLibraryView: View {
             .disabled(isWorking)
             .navigationTitle(navigationTitleText)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(isWorking) }
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(draft.connectionOnly ? "保存连接" : "添加并扫描") { Task { await create() } }
                         .disabled(!canSubmit)
@@ -298,7 +301,9 @@ struct AddFileLibraryView: View {
             }
             .onChange(of: kind) { _, new in
                 remoteAccess = nil; remoteDirectory = nil
-                pendingCategories = []
+                if lockedTargetLibrary == nil {
+                    pendingCategories = []
+                }
                 remoteAddTargetCategoryID = nil
                 if explicitSource == nil {
                     sourceName = new == "webdav" ? "WebDAV 媒体库" : (new == "smb" ? "SMB 媒体库" : "本地媒体库")
@@ -693,17 +698,24 @@ struct AddFileLibraryView: View {
     private func validate() async {
         isWorking = true; error = nil; verification = nil
         defer { isWorking = false }
-        if !keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            app.tmdb.setAPIKey(keyInput)
-            keyInput = ""
-        }
-        guard let key = app.tmdb.rawAPIKey else { error = "请先填写 TMDB 凭据"; return }
-        let revision = app.fileLibraryCredentialRevision
+        let entered = keyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidateKey = entered.isEmpty ? app.tmdb.rawAPIKey : entered
+        guard let candidateKey, !candidateKey.isEmpty else { error = "请先填写 TMDB 凭据"; return }
         let apiBase = app.fileLibraryAPIBase
+        let candidateRevision = FileLibraryCoordinator.credentialRevision(key: candidateKey, apiBase: apiBase)
         do {
-            let receipt = try await app.fileLibrary.validate(key: key, apiBase: apiBase, draftID: draft.id, language: app.tmdb.language)
-            guard revision == app.fileLibraryCredentialRevision else { throw OcpCoreError(message: "TMDB 配置已变更，请重新验证") }
-            verification = receipt; verifiedRevision = revision
+            // 先验证再持久化全局 Key，避免输错 Key 或取消向导时破坏原有已保存凭据。
+            let receipt = try await app.fileLibrary.validate(key: candidateKey, apiBase: apiBase, draftID: draft.id, language: app.tmdb.language)
+            if !entered.isEmpty {
+                app.tmdb.setAPIKey(entered)
+                keyInput = ""
+            }
+            let effectiveRevision = app.fileLibraryCredentialRevision
+            guard effectiveRevision == candidateRevision else {
+                throw OcpCoreError(message: "TMDB 配置已变更，请重新验证")
+            }
+            verification = receipt
+            verifiedRevision = effectiveRevision
             expiresAt = Date().addingTimeInterval(Double(receipt.expiresInSeconds))
         } catch { self.error = "TMDB 验证失败：\(error.localizedDescription)" }
     }
@@ -738,7 +750,6 @@ struct AddFileLibraryView: View {
             let mergedCategories = Self.coalescePendingCategories(pendingCategories)
             var activeSource = source
             var finalSourceID = source?.sourceId
-            var newCategoryIndex = 0
 
             for category in mergedCategories {
                 let categoryName = category.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -764,14 +775,14 @@ struct AddFileLibraryView: View {
                         }
                     }
                     finalSourceID = currentSource.sourceId
+                    pendingCategories.removeAll { $0.targetLibraryID == existingLibraryID }
                     continue
                 }
 
                 guard let verification, let revision = verifiedRevision else {
                     throw OcpCoreError(message: "请先验证 TMDB 凭据")
                 }
-                let batchDraftID = "\(draft.id):\(newCategoryIndex)"
-                newCategoryIndex += 1
+                let batchDraftID = "\(draft.id):\(category.id)"
 
                 if kind == "smb" {
                     guard let access = remoteAccess, let first = category.remoteFolders.first else { continue }
@@ -855,11 +866,20 @@ struct AddFileLibraryView: View {
                         )
                     }
                 }
+                pendingCategories.removeAll {
+                    $0.id == category.id ||
+                    ($0.targetLibraryID == nil && $0.type == category.type &&
+                     $0.name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(categoryName) == .orderedSame)
+                }
             }
 
             dismiss()
             if let finalSourceID {
-                await app.activateFileSource(finalSourceID)
+                if app.activeFileSourceID == finalSourceID {
+                    await app.handleFileLibraryCatalogChanged(sourceID: finalSourceID)
+                } else {
+                    await app.activateFileSource(finalSourceID)
+                }
             }
         } catch {
             self.error = error.localizedDescription
@@ -907,13 +927,7 @@ struct AddFileLibraryView: View {
     }
 
     private static func normalizedLocalPath(_ url: URL) -> String {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        if let resolved = realpath(url.path, nil) {
-            defer { free(resolved) }
-            return String(cString: resolved)
-        }
-        return url.standardizedFileURL.path
+        url.standardizedFileURL.resolvingSymlinksInPath().path
     }
 
     private static func pathsOverlap(_ a: String, _ b: String, isLocal: Bool) -> Bool {

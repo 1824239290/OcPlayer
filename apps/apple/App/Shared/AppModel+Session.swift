@@ -238,8 +238,10 @@ extension AppModel {
     func stopPlaybackForSessionChange() {
         cancelPlaybackOpen()
         retryPlaybackItem = nil
+        retryPlaybackAssetID = nil
         _ = finishReporting()
         playback?.stopPlayback()
+        playback?.clearLastRequest()
     }
 
     /// 清空随旧会话走的浏览数据与会话任务（媒体库 / 首页 / 导航栈 / 快照 / 氛围）。

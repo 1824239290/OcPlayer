@@ -40,6 +40,7 @@ extension AppModel {
         sourceFailoverCount = 0
         sourceFailoverAttempts = []
         retryPlaybackItem = item
+        retryPlaybackAssetID = assetID
         playbackPreparation = .loading(title: item.name)
         AppDiagnostics.logInfo("play() 进入加载态", fields: ["title": .string(item.name)])
         let generation = playbackOpenGeneration
@@ -531,6 +532,7 @@ extension AppModel {
         if phase == .onboarding { phase = .ready }
         cancelPlaybackOpen()
         retryPlaybackItem = nil
+        retryPlaybackAssetID = nil
         finishReporting()
         let request = PlaybackRequest(
             title: url.lastPathComponent,
@@ -551,6 +553,7 @@ extension AppModel {
         if phase == .onboarding { phase = .ready }
         cancelPlaybackOpen()
         retryPlaybackItem = nil
+        retryPlaybackAssetID = nil
         finishReporting()
         playbackPreparation = .loading(title: request.title)
         playback?.prepareForPresentation(request)
@@ -666,6 +669,7 @@ extension AppModel {
     func dismissPlayer() {
         cancelPlaybackOpen()
         retryPlaybackItem = nil
+        retryPlaybackAssetID = nil
         let stopped = finishReporting()   // 退出播放器 → Stopped,服务器记下续播位置
         // 引擎可能还在跑(loading 取消、自然播完自动关闭这两条路没停过引擎):
         // 兜底停掉,避免音频残留。正常关闭路径(closePlayer)已先 stopPlayback,
@@ -673,6 +677,7 @@ extension AppModel {
         if playback?.engineIsActive == true {
             playback?.stopPlayback()
         }
+        playback?.clearLastRequest()
         presentedPlayer = nil
         // 等 Stopped 上报落库后刷新首页与详情页,让「继续观看」和打开中的详情页立刻反映刚退出的进度。
         // 挂到 dismissFollowUpTask：快速退出/重进播放时 cancelPlaybackOpen 会取消旧收尾，
@@ -829,7 +834,7 @@ extension AppModel {
             "resume_s": .double(resumeSeconds ?? -1),
         ])
         if plan.action == .reprepare, let item {
-            play(item, resumeSeconds: resumeSeconds)
+            play(item, resumeSeconds: resumeSeconds, assetID: request.fileLibraryIdentity?.assetID ?? retryPlaybackAssetID)
             return
         }
         // 本地 / 直连：盖 loading 层——重建期间不能让旧请求的错误徽章露着。
@@ -877,7 +882,7 @@ extension AppModel {
             restartDanmakuForCurrentPlayback()
         case .reprepare:
             guard let item else { return }
-            play(item, resumeSeconds: plan.resumeSeconds)
+            play(item, resumeSeconds: plan.resumeSeconds, assetID: presentedPlayer?.fileLibraryIdentity?.assetID ?? retryPlaybackAssetID)
         }
     }
 

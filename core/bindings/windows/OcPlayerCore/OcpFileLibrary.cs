@@ -39,7 +39,10 @@ public sealed record FileLibraryQuery(string SourceId, string? LibraryId = null,
 public sealed record FileLibraryCreate(string DraftId, string VerificationId, string CredentialRevision, string ApiBase,
     string AccessId, string SourceName, string RootPath, string Name, string Type, string? SourceId = null, string Kind = "localFolder");
 
-public sealed record FileLibraryWebDavCredential(string Type, string? Username = null, string? Password = null, string? Token = null);
+public sealed record FileLibraryWebDavCredential(string Type, string? Username = null, string? Password = null, string? Token = null)
+{
+    public override string ToString() => "WebDAV credentials (redacted)";
+}
 public sealed record FileLibrarySmbCredential(string Type, string? Username = null, string? Password = null,
     string? Domain = null, bool? RequireSigning = null, bool? RequireEncryption = null)
 {
@@ -127,6 +130,8 @@ public sealed class OcpFileLibrary(OcpCoreClient client)
         => Invoke<FileLibraryPlayback>("library.playback.prepare", new { sourceId, itemId, assetId }, cancellation);
     public async Task<bool> RecordProgressAsync(FileLibraryProgress progress, CancellationToken cancellation = default)
         => (await Invoke<ProgressResult>("library.progress.record", progress, cancellation).ConfigureAwait(false)).Accepted;
+    public async Task<FileLibraryProgress?> ProgressAsync(string sourceId, string itemId, CancellationToken cancellation = default)
+        => (await Invoke<ProgressGetResult>("library.progress.get", new { sourceId, itemId }, cancellation).ConfigureAwait(false)).Progress;
     public async Task<FileLibraryProgress> MarkPlayedAsync(string sourceId, string itemId, bool played, double? recordedAt = null, CancellationToken cancellation = default)
         => (await Invoke<MarkPlayedResult>(played ? "library.progress.markPlayed" : "library.progress.markUnplayed",
             new { sourceId, itemId, recordedAt }, cancellation).ConfigureAwait(false)).Progress;
@@ -148,5 +153,6 @@ public sealed class OcpFileLibrary(OcpCoreClient client)
     private sealed record ScrapeRuns([property: System.Text.Json.Serialization.JsonPropertyName("runs")] FileLibraryScrapeRun[] Values);
     private sealed record BindResult(bool Bound, FileLibraryItem Item);
     private sealed record ProgressResult(bool Accepted, FileLibraryProgress? Progress);
+    private sealed record ProgressGetResult(FileLibraryProgress? Progress);
     private sealed record MarkPlayedResult(FileLibraryProgress Progress);
 }

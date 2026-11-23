@@ -482,12 +482,25 @@ impl Core {
                 .expect("validated object")
                 .remove("requestId");
             let result = (|| -> Result<Value, CommandError> {
-                let request = self
-                    .library
+                let directory = self
+                    .state
                     .lock()
-                    .map_err(|_| CommandError::invalid("library service unavailable"))?
-                    .prepare_match(&arguments, method == "library.match.bind")
-                    .map_err(CommandError::from)?;
+                    .map_err(|_| CommandError::invalid("state unavailable"))?
+                    .config
+                    .data_directory
+                    .clone();
+                let request = {
+                    let mut runtime = self
+                        .library
+                        .lock()
+                        .map_err(|_| CommandError::invalid("library service unavailable"))?;
+                    runtime
+                        .call("library.sources.list", json!({}), directory.as_deref())
+                        .map_err(CommandError::from)?;
+                    runtime
+                        .prepare_match(&arguments, method == "library.match.bind")
+                        .map_err(CommandError::from)?
+                };
                 let service = self.network().map_err(|e| CommandError(1500, false, e))?;
                 let credentials = request.credentials.clone();
                 let client = ocp_tmdb::TmdbClient::with_http(

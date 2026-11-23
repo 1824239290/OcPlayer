@@ -15,6 +15,7 @@ struct TMDbSettingsView: View {
     @State private var isClearing = false
     @State private var cleared = false
     @State private var confirmClear = false
+    @State private var confirmRemoveKey = false
 
     private var tmdb: TMDbCoordinator { app.tmdb }
 
@@ -61,8 +62,7 @@ struct TMDbSettingsView: View {
                 if tmdb.isConfigured {
                     SettingsGlassDivider()
                     SettingsActionRow("移除 TMDB 凭据", role: .destructive) {
-                        tmdb.setAPIKey(nil)
-                        keyInput = ""
+                        confirmRemoveKey = true
                     }
                     SettingsNote("移除后不能新建文件媒体库，已有文件索引和观看进度会保留。Jellyfin / Emby 的服务器元数据照常使用。")
                 }
@@ -90,10 +90,32 @@ struct TMDbSettingsView: View {
                         ForEach(TMDbLanguageOption.allCases) { option in Text(option.displayName).tag(option.rawValue) }
                     }
                     SettingsNote("修改语言后可在「管理文件媒体库」中刷新元数据；已有内容保留到刷新成功。")
+                    SettingsGlassDivider()
+                    Toggle("显示未入库剧集占位", isOn: Binding(
+                        get: { tmdb.showPlaceholders },
+                        set: { tmdb.setShowPlaceholders($0) }))
+                    .neutralSwitch()
+                    SettingsNote(tmdb.showPlaceholders
+                         ? "剧集详情页的选集条会把本地尚未入库的集画成占位卡。"
+                         : "选集条只显示本地已有的集。")
                 }
             } else {
                 serverSettings
             }
+        }
+        .navigationTitle("TMDB")
+        .confirmationDialog(
+            "移除 TMDB 凭据？",
+            isPresented: $confirmRemoveKey,
+            titleVisibility: .visible
+        ) {
+            Button("移除凭据", role: .destructive) {
+                tmdb.setAPIKey(nil)
+                keyInput = ""
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("移除后将暂停在线刮削且无法新建文件媒体库，已保存的文件索引、元数据快照和观看进度都会保留。")
         }
         // 「已补全条目」与错误提示进页面时取一次——原先没有任何地方调它，
         // 于是那一行**恒显示 0**（看着像功能没生效）。

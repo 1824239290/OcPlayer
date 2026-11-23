@@ -222,12 +222,13 @@ struct FileLibraryManagementView: View {
 
     private func permissionCard(_ message: String) -> some View {
         let missingRoots = app.fileLibrary.permissionErrorRoots[sourceID] ?? []
+        let isRemote = source?.kind != "localFolder"
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("目录权限需要重新授权")
+                    Text(isRemote ? "远程连接需要更新凭据" : "目录权限需要重新授权")
                         .font(.callout.weight(.semibold))
                     Text(message)
                         .font(.caption)
@@ -235,7 +236,12 @@ struct FileLibraryManagementView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if missingRoots.isEmpty {
+            if isRemote {
+                Button("更新连接凭据") {
+                    app.addFileLibraryDraft = FileLibraryDraft(sourceID: sourceID, connectionOnly: true)
+                }
+                .buttonStyle(ManagementChipButtonStyle(prominent: true))
+            } else if missingRoots.isEmpty {
                 Button("前往媒体来源重新授权") {
                     app.mediaLibrarySheet = .sources
                 }
@@ -702,7 +708,7 @@ struct FileLibraryManagementView: View {
             scrapes = result.2
             var unmatched: [OcpFileLibrary.Item] = []
             for lib in result.0 {
-                if let page = try? await app.fileLibrary.page(.init(
+                if let items = try? await app.fileLibrary.allPages(.init(
                     sourceId: sourceID,
                     libraryId: lib.libraryId,
                     parentId: nil,
@@ -713,7 +719,7 @@ struct FileLibraryManagementView: View {
                     sortAscending: true
                 )) {
                     guard !Task.isCancelled, generation == reloadGeneration else { return }
-                    unmatched.append(contentsOf: page.items.filter {
+                    unmatched.append(contentsOf: items.filter {
                         ($0.kind == .movie || $0.kind == .series) && $0.matchStatus != "matched"
                     })
                 }
@@ -784,6 +790,8 @@ struct FileLibraryManagementView: View {
     }
 
     private func scan(_ library: OcpFileLibrary.Library) async {
+        working = true
+        defer { working = false }
         do {
             try await app.fileLibrary.scan(sourceID: sourceID, libraryID: library.libraryId)
             error = nil
@@ -794,6 +802,8 @@ struct FileLibraryManagementView: View {
     }
 
     private func control(_ job: OcpFileLibrary.Job, _ action: OcpFileLibrary.ScanAction) async {
+        working = true
+        defer { working = false }
         do {
             try await app.fileLibrary.control(job, action: action)
             error = nil
@@ -870,8 +880,15 @@ struct FileLibraryStatusBanner: View {
         app.fileLibrary.unmatchedCountBySource[sourceID] ?? 0
     }
 
+    private var isRemoteSource: Bool {
+        app.fileLibrary.sources.first(where: { $0.sourceId == sourceID })?.kind != "localFolder"
+    }
+
     private var message: (icon: String, tint: Color, text: String, actionTitle: String, isWorking: Bool)? {
         if let permissionError {
+            if isRemoteSource {
+                return ("network.badge.shield.half.filled", .orange, permissionError, "更新凭据", false)
+            }
             return ("folder.badge.questionmark", .orange, permissionError, "重新授权", false)
         }
         if let job = activeJob {
@@ -894,7 +911,12 @@ struct FileLibraryStatusBanner: View {
         if let info = message {
             Button {
                 if permissionError != nil {
-                    app.isMediaSourcesPresented = true
+                    if isRemoteSource {
+                        app.addFileLibraryDraft = FileLibraryDraft(sourceID: sourceID, connectionOnly: true)
+                    } else {
+                        // 管理页支持按具体失效的根目录逐个重新授权。
+                        app.openFileLibraryManagement()
+                    }
                 } else {
                     app.openFileLibraryManagement()
                 }

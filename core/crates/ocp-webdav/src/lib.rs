@@ -302,6 +302,7 @@ impl Provider {
         start: u64,
         end: u64,
         total: Option<u64>,
+        expected_etag: Option<&str>,
     ) -> Result<Response, Error> {
         let response = self
             .request(
@@ -314,8 +315,12 @@ impl Provider {
         if response.status().as_u16() != 206
             || response
                 .headers()
-                .get(header::CONTENT_ENCODING)
-                .is_some_and(|v| v != "identity")
+                .get_all(header::CONTENT_ENCODING)
+                .iter()
+                .any(|v| {
+                    !v.to_str()
+                        .is_ok_and(|s| s.trim().eq_ignore_ascii_case("identity"))
+                })
         {
             return Err(Error::Range);
         }
@@ -334,12 +339,31 @@ impl Provider {
         {
             return Err(Error::Range);
         }
+        if let Some(expected) = expected_etag {
+            if let Some(actual) = response
+                .headers()
+                .get(header::ETAG)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if actual != expected {
+                    return Err(Error::Range);
+                }
+            }
+        }
         // Probe consumes its body at the call site, not here; this remains streaming.
         Ok(response)
     }
 
-    pub async fn probe(&self, relative: &str) -> Result<u64, Error> {
-        let mut response = self.range(relative, 0, 0, None).await?;
+    pub async fn probe(&self, relative: &str) -> Result<(u64, Option<String>), Error> {
+        let mut response = self.range(relative, 0, 0, None, None).await?;
+        let etag = response
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
         let (_, _, size) = content_range(
             response
                 .headers()
@@ -357,7 +381,7 @@ impl Provider {
         if count != 1 {
             return Err(Error::Range);
         }
-        Ok(size)
+        Ok((size, etag))
     }
 }
 
@@ -405,6 +429,8 @@ pub fn parse_listing(root: &Url, requested: &Url, xml: &str) -> Result<Vec<Entry
     {
         let href = child(response, "href")
             .and_then(|n| n.text())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .ok_or(Error::Listing)?;
         reject_segments(href).map_err(|_| Error::Listing)?;
         let url = requested.join(href).map_err(|_| Error::Listing)?;
@@ -448,7 +474,7 @@ pub fn parse_listing(root: &Url, requested: &Url, xml: &str) -> Result<Vec<Entry
                 size = Some(value.trim().parse::<i64>().map_err(|_| Error::Listing)?);
             }
             if let Some(value) = child(prop, "getlastmodified").and_then(|n| n.text()) {
-                modified = chrono::DateTime::parse_from_rfc2822(value)
+                modified = chrono::DateTime::parse_from_rfc2822(value.trim())
                     .map(|d| d.timestamp() as f64)
                     .unwrap_or(0.0);
             }

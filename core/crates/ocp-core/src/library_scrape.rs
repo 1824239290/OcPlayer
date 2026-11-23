@@ -200,6 +200,11 @@ pub(crate) fn run(
             // Initial metadata work starts after enumeration finishes, so all
             // local seasons are known and a paused scan remains resumable.
             if store.scan_in_progress(&run)? {
+                if store.scan_waiting_for_intervention(&run)? {
+                    // Release this global scraper slot while the scan is paused/waiting.
+                    store.set_scrape_status(&run.run_id, "queued")?;
+                    return Ok(());
+                }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 continue;
             }
@@ -236,7 +241,33 @@ pub(crate) fn run(
                 continue;
             }
             match outcome.unwrap() {
-                Ok(Some(payload)) => { store.commit_scrape(&run,&target,&payload)?; }
+                Ok(Some(payload)) => {
+                    if let Err(err) = store.commit_scrape(&run, &target, &payload) {
+                        match err {
+                            ocp_library::Error::Invalid(msg) => {
+                                let _ = store.finish_target_checked(
+                                    &run,
+                                    &target,
+                                    "failed",
+                                    Some("response"),
+                                    Some(&msg),
+                                    None,
+                                );
+                            }
+                            ocp_library::Error::NotFound => {
+                                let _ = store.finish_target_checked(
+                                    &run,
+                                    &target,
+                                    "completed",
+                                    None,
+                                    None,
+                                    None,
+                                );
+                            }
+                            other => return Err(other),
+                        }
+                    }
+                }
                 Ok(None) => store.finish_target_checked(&run,&target,"unmatched",Some("match"),Some("候选置信度不足或存在歧义，请手动匹配"),None)?,
                 Err(error) => {
                     let (kind,message,retry) = failure(&error,target.attempts);

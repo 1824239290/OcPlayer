@@ -94,7 +94,7 @@ struct FileLibraryMatchSheet: View {
         do {
             try await app.fileLibrary.bind(item: item, inputVersion: version, tmdbID: candidate.id)
             dismiss()
-        } catch { self.error = error.localizedDescription; results = nil }
+        } catch { self.error = error.localizedDescription }
     }
 
     private func unbind() async {

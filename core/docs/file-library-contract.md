@@ -1,6 +1,6 @@
-# File-library Core contract, schema 4
+# File-library Core contract, schema 5
 
-The Core implements permanent storage, local enumeration, explicit movie/TV structure, authenticated creation receipts, durable TMDB scraping and native SDK projections from `docs/MEDIA-LIBRARY-IMPLEMENTATION-V3.md`. The macOS host connects source selection, folder/bookmark UI, classified browsing, TMDB artwork, manual matching and the existing player. WebDAV and SMB add authenticated remote directory browsing, checkpointed scanning and leased loopback Range playback. Subtitles and offline artwork retention remain subsequent slices. `library.capabilities` reports `schemaVersion: 4`, `tmdbScraping: true`, `remoteProviders: true`, and `sourceKinds: ["localFolder", "webdav", "smb"]`; the existing server APIs keep their original behavior.
+The Core implements permanent storage, local enumeration, multi-root categories (`library_root`), explicit movie/TV structure, authenticated creation receipts, durable TMDB scraping and native SDK projections from `docs/MEDIA-LIBRARY-IMPLEMENTATION-V3.md`. The Apple hosts connect source selection, folder/bookmark UI, classified browsing, TMDB artwork, manual matching, AppShell unification and the existing player. WebDAV and SMB add authenticated remote directory browsing, checkpointed scanning and leased loopback Range playback. Subtitles and offline artwork retention remain subsequent slices. `library.capabilities` reports `schemaVersion: 5`, `tmdbScraping: true`, `remoteProviders: true`, and `sourceKinds: ["localFolder", "webdav", "smb"]`; the existing server APIs keep their original behavior.
 
 All commands use the existing `ocp_call` JSON response envelope and request cancellation ownership. No command requires `OCP_CORE_ENABLED`. Swift uses `OcpFileLibrary`; C# uses `OcpFileLibrary`. The host must detect capabilities from the actual bundled Core before exposing features.
 
@@ -27,11 +27,17 @@ At most two scans run per Core handle. Another new creation keeps its draft outs
 | `tmdb.access.validate` | Credential, endpoint, revision, draft | Authenticated creation receipt |
 | `tmdb.access.invalidate` | none | Revokes all creation receipts |
 | `library.create` | Valid receipts and explicit type | Source/library registration and initial scan job |
+| `library.rename` | `sourceId`, `libraryId`, `name` | Renamed classified library |
+| `library.delete` | `sourceId`, `libraryId` | Stops workers and deletes category index/progress |
+| `library.root.add` | `sourceId`, `libraryId`, `accessId`, `kind`, `rootPath` | Appends a non-overlapping folder/root to an existing category and restarts scan |
+| `library.root.remove` | `sourceId`, `libraryId`, `rootId` | Removes one root from a multi-root category (rejects removing the last root) |
+| `library.source.delete` | `sourceId` | Stops workers, revokes playback leases and removes the source |
 | `library.sources.list` | none | Saved file-source profiles; host combines profiles with saved media servers in its source selector |
-| `library.libraries.list` | `sourceId` | Only that source's classified libraries |
-| `library.query.page` | `sourceId`, optional `libraryId`, `type`, `parentId`, `search`, `startIndex`, `limit` | Scoped page and consistent total count; limit 1...500 |
+| `library.libraries.list` | `sourceId` | Only that source's classified libraries (including multi-root `roots`) |
+| `library.query.page` | `sourceId`, optional `libraryId`, `type`, `parentId`, `search`, `sortBy`, `sortAscending`, `watchState`, `startIndex`, `limit` | Scoped page and consistent total count; limit 1...500 |
 | `library.query.detail` | `sourceId`, `itemId` | Item, its assets and saved progress |
 | `library.query.resume` | `sourceId`, optional `limit` (1...100, default 20) | Playable movie/episode leaves with positive progress, unplayed and incomplete, sorted by recordedAt descending |
+| `library.query.nextUp` | `sourceId`, optional `limit` (1...100, default 20) | Next unwatched episode per started TV series (merged across equivalent TMDB IDs) |
 | `library.scan.start` | `sourceId`, `libraryId` | New job or existing resumable job |
 | `library.scan.pause/resume/cancel` | `sourceId`, `jobId` | Job snapshot; active pause/cancel takes effect at the next checkpoint |
 | `library.jobs.snapshot` | `sourceId` | Latest 100 jobs for that source |
@@ -51,6 +57,7 @@ At most two scans run per Core handle. Another new creation keeps its draft outs
 | `library.playback.release` | `leaseId` | Idempotently release the runtime resource after all native readers retire |
 | `library.progress.get` | `sourceId`, `itemId` | Permanent progress or null |
 | `library.progress.record` | Leaf identities, position, optional duration, explicit played/completed flags, recordedAt | Whether the event was accepted and current progress |
+| `library.progress.markPlayed` / `markUnplayed` | `sourceId`, `itemId`, optional `recordedAt` | Explicitly marks a leaf (and TMDB-equivalent siblings) played or unplayed |
 
 Unknown records return code 1604, database/IO errors return 1602, malformed arguments return 1002, cancellation retains 1003. TMDB transport errors retain existing domain error classification. A query cannot resolve a foreign library, item or asset by a bare ID.
 

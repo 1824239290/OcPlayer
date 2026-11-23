@@ -64,6 +64,8 @@ struct Access {
 }
 
 struct Worker {
+    source_id: String,
+    library_id: String,
     control: Arc<AtomicU8>,
     handle: JoinHandle<()>,
     credential_generation: Option<u64>,
@@ -84,7 +86,7 @@ pub(crate) struct Runtime {
     access_generation: u64,
     remote: HashMap<String, ocp_resource::Provider>,
     remote_epochs: HashMap<String, u64>,
-    resources: HashMap<String, ocp_resource::bridge::Lease>,
+    resources: HashMap<String, (String, ocp_resource::bridge::Lease)>,
 }
 
 impl Drop for Runtime {
@@ -278,6 +280,22 @@ impl Runtime {
                 let source = string(&args, "sourceId")?.to_owned();
                 let library = string(&args, "libraryId")?.to_owned();
                 let root_id = string(&args, "rootId")?.to_owned();
+                // Validate target library, root existence, and >1 roots before stopping active workers.
+                let existing = self
+                    .db()?
+                    .libraries(&source)?
+                    .into_iter()
+                    .find(|l| l.library_id == library)
+                    .ok_or(Error::NotFound)?;
+                if !existing.roots.iter().any(|r| r.root_id == root_id) {
+                    return Err(Error::NotFound);
+                }
+                if existing.roots.len() <= 1 {
+                    return Err(Error::Invalid(
+                        "cannot remove the last folder of a category; delete the category instead"
+                            .into(),
+                    ));
+                }
                 self.stop_library_workers(&source, &library)?;
                 let updated = self
                     .db()?
@@ -287,6 +305,7 @@ impl Runtime {
             "library.source.delete" => {
                 let source = string(&args, "sourceId")?.to_owned();
                 self.stop_source_workers(&source)?;
+                self.resources.retain(|_, (sid, _)| sid != &source);
                 self.remote.remove(&source);
                 self.remote_epochs.remove(&source);
                 self.db()?.delete_source(&source)?;
@@ -398,7 +417,12 @@ impl Runtime {
             "library.scrape.pause" | "library.scrape.cancel" => {
                 let source = string(&args, "sourceId")?;
                 let id = string(&args, "runId")?;
-                self.db()?.scrape_run(source, id)?;
+                let run = self.db()?.scrape_run(source, id)?;
+                let target_status = if method == "library.scrape.cancel" {
+                    "cancelled"
+                } else {
+                    "paused"
+                };
                 if let Some(worker) = self.scrapers.get(id) {
                     worker.control.store(
                         if method == "library.scrape.cancel" {
@@ -409,14 +433,12 @@ impl Runtime {
                         Ordering::Release,
                     );
                 }
-                self.db()?.set_scrape_status(
-                    id,
-                    if method == "library.scrape.cancel" {
-                        "cancelled"
-                    } else {
-                        "paused"
-                    },
-                )?;
+                if !matches!(
+                    run.status.as_str(),
+                    "completed" | "needsMatch" | "partialFailure" | "cancelled" | "failed"
+                ) {
+                    self.db()?.set_scrape_status(id, target_status)?;
+                }
                 Ok(json!({"run":self.db()?.scrape_run(source,id)?}))
             }
             "library.scrape.resume" | "library.scrape.retry" => {
@@ -659,7 +681,9 @@ impl Runtime {
             .filter(|a| a.expires > Instant::now())
             .ok_or_else(|| Error::Invalid("directory access lease has expired".into()))?;
         let provider = access.remote.clone();
-        let (library, added) = if input.kind != SourceKind::LocalFolder {
+        let access_root = access.root.clone();
+        let access_ref = access.access_ref.clone();
+        let verified_remote_root = if input.kind != SourceKind::LocalFolder {
             let provider = provider
                 .as_ref()
                 .filter(|p| p.kind() == input.kind.as_str())
@@ -672,38 +696,60 @@ impl Runtime {
                     "open the selected remote directory before adding it".into(),
                 ));
             }
+            Some(root.root().to_owned())
+        } else {
+            if provider.is_some() {
+                return Err(Error::Invalid("access belongs to a remote source".into()));
+            }
+            None
+        };
+        let verified_local_root = if input.kind == SourceKind::LocalFolder {
+            let root = std::fs::canonicalize(&input.root_path)?;
+            if !root.is_dir() || !root.starts_with(&access_root) {
+                return Err(Error::Invalid(
+                    "selected directory is outside the authorized root".into(),
+                ));
+            }
+            Some(root)
+        } else {
+            None
+        };
+        if !self
+            .db()?
+            .libraries(&input.source_id)?
+            .iter()
+            .any(|l| l.library_id == input.library_id)
+        {
+            return Err(Error::NotFound);
+        }
+        // Stop active workers for this library so the restarted scan snapshots the new root list.
+        self.stop_library_workers(&input.source_id, &input.library_id)?;
+        let (library, added) = if let Some(remote_root) = verified_remote_root {
+            let provider = provider.as_ref().expect("validated remote provider");
             if input.kind == SourceKind::Smb {
                 self.db()?.add_smb_root(
                     &input.source_id,
                     &input.library_id,
                     provider.root(),
-                    access.access_ref.as_deref(),
-                    root.root(),
+                    access_ref.as_deref(),
+                    &remote_root,
                 )?
             } else {
                 self.db()?.add_webdav_root(
                     &input.source_id,
                     &input.library_id,
                     provider.root(),
-                    access.access_ref.as_deref(),
-                    root.root(),
+                    access_ref.as_deref(),
+                    &remote_root,
                 )?
             }
         } else {
-            if provider.is_some() {
-                return Err(Error::Invalid("access belongs to a remote source".into()));
-            }
-            let root = std::fs::canonicalize(&input.root_path)?;
-            if !root.is_dir() || !root.starts_with(&access.root) {
-                return Err(Error::Invalid(
-                    "selected directory is outside the authorized root".into(),
-                ));
-            }
+            let root = verified_local_root.expect("validated local root");
             self.db()?.add_local_root(
                 &input.source_id,
                 &input.library_id,
-                &access.root,
-                access.access_ref.as_deref(),
+                &access_root,
+                access_ref.as_deref(),
                 &root,
             )?
         };
@@ -719,6 +765,11 @@ impl Runtime {
                     .or_default();
                 *epoch = epoch.wrapping_add(1);
                 self.remote.insert(library.source_id.clone(), provider);
+                for worker in self.workers.values() {
+                    if worker.source_id == library.source_id {
+                        worker.control.store(scan::PAUSE, Ordering::Release);
+                    }
+                }
             }
         }
         let job = self
@@ -733,11 +784,10 @@ impl Runtime {
 
     fn stop_library_workers(&mut self, source_id: &str, library_id: &str) -> Result<(), Error> {
         let job_ids: Vec<String> = self
-            .db()?
-            .jobs(source_id)?
-            .into_iter()
-            .filter(|j| j.library_id == library_id)
-            .map(|j| j.job_id)
+            .workers
+            .iter()
+            .filter(|(_, w)| w.source_id == source_id && w.library_id == library_id)
+            .map(|(id, _)| id.clone())
             .collect();
         for id in &job_ids {
             if let Some(worker) = self.workers.get(id) {
@@ -750,11 +800,10 @@ impl Runtime {
             }
         }
         let run_ids: Vec<String> = self
-            .db()?
-            .scrape_runs(source_id)?
-            .into_iter()
-            .filter(|r| r.library_id == library_id)
-            .map(|r| r.run_id)
+            .scrapers
+            .iter()
+            .filter(|(_, w)| w.source_id == source_id && w.library_id == library_id)
+            .map(|(id, _)| id.clone())
             .collect();
         for id in &run_ids {
             if let Some(worker) = self.scrapers.get(id) {
@@ -770,9 +819,37 @@ impl Runtime {
     }
 
     fn stop_source_workers(&mut self, source_id: &str) -> Result<(), Error> {
-        let libraries = self.db()?.libraries(source_id)?;
-        for lib in libraries {
-            self.stop_library_workers(source_id, &lib.library_id)?;
+        let job_ids: Vec<String> = self
+            .workers
+            .iter()
+            .filter(|(_, w)| w.source_id == source_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &job_ids {
+            if let Some(worker) = self.workers.get(id) {
+                worker.control.store(scan::CANCEL, Ordering::Release);
+            }
+        }
+        for id in job_ids {
+            if let Some(worker) = self.workers.remove(&id) {
+                let _ = worker.handle.join();
+            }
+        }
+        let run_ids: Vec<String> = self
+            .scrapers
+            .iter()
+            .filter(|(_, w)| w.source_id == source_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &run_ids {
+            if let Some(worker) = self.scrapers.get(id) {
+                worker.control.store(scan::CANCEL, Ordering::Release);
+            }
+        }
+        for id in run_ids {
+            if let Some(worker) = self.scrapers.remove(&id) {
+                let _ = worker.handle.join();
+            }
         }
         Ok(())
     }
@@ -800,6 +877,8 @@ impl Runtime {
         } else {
             None
         };
+        let worker_source_id = job.source_id.clone();
+        let worker_library_id = job.library_id.clone();
         let job = job.clone();
         let id = job.job_id.clone();
         let control = Arc::new(AtomicU8::new(scan::RUN));
@@ -824,6 +903,8 @@ impl Runtime {
         self.workers.insert(
             id,
             Worker {
+                source_id: worker_source_id,
+                library_id: worker_library_id,
                 control,
                 handle,
                 credential_generation: None,
@@ -868,20 +949,30 @@ impl Runtime {
                 let _ = worker.handle.join();
             }
         }
-        if self.require_online().is_ok() && self.scrapers.len() < 2 {
-            let queued = self.db().and_then(|store| {
-                let sources = store.sources()?;
-                sources
-                    .iter()
-                    .map(|s| store.scrape_runs(&s.source_id))
-                    .collect::<Result<Vec<_>, _>>()
-            });
-            if let Ok(runs) = queued {
-                for run in runs.into_iter().flatten().filter(|r| r.status == "queued") {
-                    if self.scrapers.len() >= 2 {
-                        break;
+        if let Ok(credentials) = self.require_online() {
+            if self.scrapers.len() < 2 {
+                let queued = self.db().and_then(|store| {
+                    let sources = store.sources()?;
+                    sources
+                        .iter()
+                        .map(|s| store.scrape_runs(&s.source_id))
+                        .collect::<Result<Vec<_>, _>>()
+                });
+                if let Ok(runs) = queued {
+                    for mut run in runs.into_iter().flatten().filter(|r| r.status == "queued") {
+                        if self.scrapers.len() >= 2 {
+                            break;
+                        }
+                        if run.language != credentials.language {
+                            if let Ok(store) = self.db() {
+                                let _ = store.change_scrape_language(&run, &credentials.language);
+                                if let Ok(updated) = store.scrape_run(&run.source_id, &run.run_id) {
+                                    run = updated;
+                                }
+                            }
+                        }
+                        let _ = self.spawn_scraper(&run);
                     }
-                    let _ = self.spawn_scraper(&run);
                 }
             }
         }
@@ -918,10 +1009,15 @@ impl Runtime {
             .as_ref()
             .map(|c| c.language.as_str())
             .unwrap_or("zh-CN");
-        let run = self
+        let mut run = self
             .db()?
             .start_scrape(source, library, language, refresh)?;
-        // An automatic rescan cannot undo the user's explicit pause.
+        // An automatic rescan cannot undo the user's explicit pause, but valid
+        // credentials can wake a waitingCredentials run.
+        if run.status == "waitingCredentials" && self.require_online().is_ok() {
+            self.db()?.set_scrape_status(&run.run_id, "queued")?;
+            run = self.db()?.scrape_run(source, &run.run_id)?;
+        }
         if ["queued", "running"].contains(&run.status.as_str()) {
             if self.require_online().is_ok() && self.scrapers.len() < 2 {
                 self.spawn_scraper(&run)?;
@@ -943,6 +1039,8 @@ impl Runtime {
         let credentials = self.require_online()?;
         let credential_generation = Some(credentials.generation);
         let store = Store::open_path(self.db()?.path())?;
+        let worker_source_id = run.source_id.clone();
+        let worker_library_id = run.library_id.clone();
         let run = run.clone();
         let id = run.run_id.clone();
         let gate = self.gate.clone();
@@ -963,6 +1061,8 @@ impl Runtime {
         self.scrapers.insert(
             id,
             Worker {
+                source_id: worker_source_id,
+                library_id: worker_library_id,
                 control,
                 handle,
                 credential_generation,
@@ -1394,7 +1494,7 @@ impl Runtime {
                 )
                 .map_err(remote_error)?;
                 let result = json!({"sourceId":source,"itemId":item,"assetId":asset,"uri":lease.uri,"headers":{},"leaseId":lease.id,"progress":self.db()?.progress(&source,&item)?});
-                self.resources.insert(lease.id.clone(), lease);
+                self.resources.insert(lease.id.clone(), (source, lease));
                 Ok(result)
             }
         }

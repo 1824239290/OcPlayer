@@ -58,6 +58,10 @@ impl Store {
         self.library(source, library)?;
         let existing: Option<String> = self.db.query_row("SELECT run_id FROM scrape_run WHERE source_id=?1 AND library_id=?2 AND status IN ('queued','running','paused','interrupted','waitingCredentials','waitingNetwork') ORDER BY created_at DESC LIMIT 1", params![source,library], |r| r.get(0)).optional()?;
         if let Some(id) = existing {
+            let run = self.scrape_run(source, &id)?;
+            if run.status != "running" && (refresh || run.language != language) {
+                self.change_scrape_language(&run, language)?;
+            }
             return self.scrape_run(source, &id);
         }
         let id = crate::id();
@@ -127,7 +131,13 @@ impl Store {
     }
 
     pub fn scan_in_progress(&self, run: &ScrapeRun) -> Result<bool, Error> {
-        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM job WHERE source_id=?1 AND library_id=?2 AND status IN ('queued','running','enumerating','paused','interrupted','waitingPermission'))", params![run.source_id,run.library_id], |r| r.get(0))?)
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM job WHERE source_id=?1 AND library_id=?2 AND status IN ('queued','running','enumerating','paused','interrupted','waitingPermission','waitingCredentials','waitingNetwork'))", params![run.source_id,run.library_id], |r| r.get(0))?)
+    }
+
+    /// True when a scan for this library is paused or waiting for user/network intervention
+    /// (not actively enumerating), so the scraper should release its global worker slot.
+    pub fn scan_waiting_for_intervention(&self, run: &ScrapeRun) -> Result<bool, Error> {
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM job WHERE source_id=?1 AND library_id=?2 AND status IN ('paused','interrupted','waitingPermission','waitingCredentials','waitingNetwork')) AND NOT EXISTS(SELECT 1 FROM job WHERE source_id=?1 AND library_id=?2 AND status IN ('queued','running','enumerating'))", params![run.source_id,run.library_id], |r| r.get(0))?)
     }
 
     pub fn seed_scrape(&self, run: &ScrapeRun) -> Result<(), Error> {
@@ -158,15 +168,16 @@ impl Store {
             .filter(|_| item.kind == ItemKind::Season)
             .unwrap_or(item_id);
         let matched: Option<(i64,bool,String,f64,i64)> = self.db.query_row("SELECT m.tmdb_id,m.manual_lock,m.language,m.fetched_at,c.match_revision FROM item_match m JOIN catalog_item c ON c.source_id=m.source_id AND c.item_id=m.item_id WHERE m.source_id=?1 AND m.item_id=?2", params![source,work_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?;
-        let mut q = self.db.prepare("SELECT e.relative_path,e.size,e.mtime,e.available,e.etag FROM entry e JOIN item_asset a ON a.source_id=e.source_id AND a.asset_id=e.asset_id JOIN catalog_item c ON c.source_id=a.source_id AND c.item_id=a.item_id WHERE e.source_id=?1 AND (c.item_id=?2 OR c.series_id=?2 OR c.parent_id=?2) ORDER BY e.relative_path")?;
+        let mut q = self.db.prepare("SELECT e.root_id,e.relative_path,e.size,e.mtime,e.available,e.etag FROM entry e JOIN item_asset a ON a.source_id=e.source_id AND a.asset_id=e.asset_id JOIN catalog_item c ON c.source_id=a.source_id AND c.item_id=a.item_id WHERE e.source_id=?1 AND (c.item_id=?2 OR c.series_id=?2 OR c.parent_id=?2) ORDER BY e.root_id,e.relative_path")?;
         let assets = q
             .query_map(params![source, item_id], |r| {
                 Ok(json!([
                     r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, f64>(2)?,
-                    r.get::<_, bool>(3)?,
-                    r.get::<_, Option<String>>(4)?
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, f64>(3)?,
+                    r.get::<_, bool>(4)?,
+                    r.get::<_, Option<String>>(5)?
                 ]))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -367,10 +378,24 @@ impl Store {
         {
             return Err(Error::Invalid("TMDB identity mismatch".into()));
         }
-        tx.execute("INSERT INTO item_match VALUES(?1,?2,?3,?4,?5,?6,1,?7) ON CONFLICT(source_id,item_id) DO UPDATE SET tmdb_id=excluded.tmdb_id,language=excluded.language,metadata=excluded.metadata,manual_lock=1,fetched_at=excluded.fetched_at",params![item.source_id,item.item_id,if item.kind==ItemKind::Movie {"movie"} else {"tv"},id,language,payload.to_string(),crate::now()])?;
-        tx.execute("UPDATE catalog_item SET match_revision=match_revision+1 WHERE source_id=?1 AND item_id=?2",params![item.source_id,item.item_id])?;
-        tx.execute("DELETE FROM item_metadata WHERE source_id=?1 AND item_id IN (SELECT item_id FROM catalog_item WHERE source_id=?1 AND series_id=?2)",params![item.source_id,item.item_id])?;
-        tx.execute("UPDATE scrape_target SET status='completed',error_kind=NULL,last_error=NULL,next_retry_at=NULL WHERE item_id=?2 AND run_id IN (SELECT run_id FROM scrape_run WHERE source_id=?1) AND status!='running'",params![item.source_id,item.item_id])?;
+        let targets = self.equivalent_item_ids(&item.source_id, &item.item_id)?;
+        let media_type = if item.kind == ItemKind::Movie {
+            "movie"
+        } else {
+            "tv"
+        };
+        let payload_json = payload.to_string();
+        let fetched_at = crate::now();
+        for target_id in &targets {
+            tx.execute("INSERT INTO item_match VALUES(?1,?2,?3,?4,?5,?6,1,?7) ON CONFLICT(source_id,item_id) DO UPDATE SET tmdb_id=excluded.tmdb_id,language=excluded.language,metadata=excluded.metadata,manual_lock=1,fetched_at=excluded.fetched_at",params![item.source_id,target_id,media_type,id,language,payload_json,fetched_at])?;
+            tx.execute("UPDATE catalog_item SET match_revision=match_revision+1 WHERE source_id=?1 AND item_id=?2",params![item.source_id,target_id])?;
+            tx.execute("DELETE FROM item_metadata WHERE source_id=?1 AND item_id IN (SELECT item_id FROM catalog_item WHERE source_id=?1 AND series_id=?2)",params![item.source_id,target_id])?;
+            tx.execute("UPDATE scrape_target SET status='completed',error_kind=NULL,last_error=NULL,next_retry_at=NULL WHERE item_id=?2 AND run_id IN (SELECT run_id FROM scrape_run WHERE source_id=?1) AND status!='running'",params![item.source_id,target_id])?;
+            if item.kind == ItemKind::Series {
+                // Re-queue completed season targets so the newly bound series' season metadata downloads.
+                tx.execute("UPDATE scrape_target SET status='queued',attempts=0,error_kind=NULL,last_error=NULL,next_retry_at=NULL WHERE item_id IN (SELECT item_id FROM catalog_item WHERE source_id=?1 AND series_id=?2 AND kind='season') AND run_id IN (SELECT run_id FROM scrape_run WHERE source_id=?1) AND status!='running'",params![item.source_id,target_id])?;
+            }
+        }
         tx.commit()?;
         Ok(())
     }

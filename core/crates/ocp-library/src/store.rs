@@ -840,6 +840,18 @@ impl Store {
         Ok(())
     }
 
+    fn primary_root_id(&self, source_id: &str, library_id: &str) -> Result<String, Error> {
+        let found: Option<String> = self
+            .db
+            .query_row(
+                "SELECT root_id FROM library_root WHERE source_id=?1 AND library_id=?2 ORDER BY created_at, root_id LIMIT 1",
+                params![source_id, library_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.unwrap_or_else(|| library_id.to_owned()))
+    }
+
     pub fn ingest(
         &self,
         job: &Job,
@@ -848,7 +860,8 @@ impl Store {
         mtime: f64,
         parsed: &Parsed,
     ) -> Result<(), Error> {
-        self.ingest_remote_for_root(job, &job.library_id, relative, size, mtime, None, parsed)
+        let root_id = self.primary_root_id(&job.source_id, &job.library_id)?;
+        self.ingest_remote_for_root(job, &root_id, relative, size, mtime, None, parsed)
     }
 
     pub fn ingest_for_root(
@@ -872,7 +885,8 @@ impl Store {
         etag: Option<&str>,
         parsed: &Parsed,
     ) -> Result<(), Error> {
-        self.ingest_remote_for_root(job, &job.library_id, relative, size, mtime, etag, parsed)
+        let root_id = self.primary_root_id(&job.source_id, &job.library_id)?;
+        self.ingest_remote_for_root(job, &root_id, relative, size, mtime, etag, parsed)
     }
 
     pub fn ingest_remote_for_root(
@@ -1122,7 +1136,7 @@ impl Store {
         if !(1..=100).contains(&limit) {
             return Err(Error::Invalid("resume limit must be in 1...100".into()));
         }
-        let sql = format!("{ITEM_SELECT} WHERE c.source_id=?1 AND ws.position_seconds>0 AND ws.played=0 AND ws.completed=0 AND EXISTS(SELECT 1 FROM item_asset a JOIN entry e ON e.source_id=a.source_id AND e.asset_id=a.asset_id WHERE a.source_id=c.source_id AND a.item_id=c.item_id AND e.available=1) ORDER BY ws.recorded_at DESC,c.item_id");
+        let sql = format!("{ITEM_SELECT} WHERE c.source_id=?1 AND ws.position_seconds>0 AND ws.played=0 AND ws.completed=0 ORDER BY ws.recorded_at DESC,c.item_id");
         let mut q = self.db.prepare(&sql)?;
         let raw = q
             .query_map(params![source_id], read_item)?
@@ -1135,8 +1149,35 @@ impl Store {
                 break;
             }
             let key = self.canonical_leaf_key(source_id, &item)?;
-            if seen.insert(key) {
-                out.push(item);
+            if !seen.insert(key) {
+                continue;
+            }
+            // Evaluate latest progress & availability across all TMDB-equivalent siblings.
+            let group = self.equivalent_item_ids(source_id, &item.item_id)?;
+            let Some(latest) = self.latest_progress_for_group(source_id, &item.item_id, &group)?
+            else {
+                continue;
+            };
+            if latest.played || latest.completed || latest.position_seconds <= 0.0 {
+                continue;
+            }
+            let playable_item = if item.playable {
+                Some(item)
+            } else {
+                let mut found = None;
+                for sibling_id in &group {
+                    if let Ok(sibling) = self.item(source_id, sibling_id) {
+                        if sibling.playable {
+                            found = Some(sibling);
+                            break;
+                        }
+                    }
+                }
+                found
+            };
+            if let Some(mut playable) = playable_item {
+                playable.progress = Some(latest);
+                out.push(playable);
             }
         }
         Ok(out)
@@ -1179,7 +1220,19 @@ impl Store {
                     .collect::<Result<Vec<_>, _>>()?;
                 raw_episodes.extend(rows);
             }
-            let episodes = self.merge_child_items(source_id, raw_episodes)?;
+            let mut episodes = self.merge_child_items(source_id, raw_episodes)?;
+            episodes.sort_by(|a, b| {
+                (
+                    a.season_number.unwrap_or(i64::MAX),
+                    a.episode_number.unwrap_or(i64::MAX),
+                    &a.item_id,
+                )
+                    .cmp(&(
+                        b.season_number.unwrap_or(i64::MAX),
+                        b.episode_number.unwrap_or(i64::MAX),
+                        &b.item_id,
+                    ))
+            });
             if episodes.iter().any(|ep| {
                 ep.progress
                     .as_ref()
@@ -1224,19 +1277,19 @@ impl Store {
         if !recorded_at.is_finite() {
             return Err(Error::Invalid("invalid recorded timestamp".into()));
         }
-        let group = self.equivalent_item_ids(source_id, item_id)?;
-        let existing = self.progress(source_id, item_id)?;
-        let duration_seconds = existing.as_ref().and_then(|p| p.duration_seconds);
-        let effective_at = existing
-            .as_ref()
-            .map_or(recorded_at, |p| recorded_at.max(p.recorded_at + 0.001));
         let tx = rusqlite::Transaction::new_unchecked(
             &self.db,
             rusqlite::TransactionBehavior::Immediate,
         )?;
+        let group = self.equivalent_item_ids(source_id, item_id)?;
+        let existing = self.latest_progress_for_group(source_id, item_id, &group)?;
+        let duration_seconds = existing.as_ref().and_then(|p| p.duration_seconds);
+        let effective_at = existing
+            .as_ref()
+            .map_or(recorded_at, |p| recorded_at.max(p.recorded_at + 0.001));
         for target_id in &group {
             tx.execute(
-                "INSERT INTO watch_state VALUES(?1,?2,0.0,?3,?4,?5,?6) ON CONFLICT(source_id,item_id) DO UPDATE SET position_seconds=0.0,duration_seconds=excluded.duration_seconds,played=excluded.played,completed=excluded.completed,recorded_at=excluded.recorded_at",
+                "INSERT INTO watch_state VALUES(?1,?2,0.0,?3,?4,?5,?6) ON CONFLICT(source_id,item_id) DO UPDATE SET position_seconds=0.0,duration_seconds=excluded.duration_seconds,played=excluded.played,completed=excluded.completed,recorded_at=excluded.recorded_at WHERE excluded.recorded_at>watch_state.recorded_at",
                 params![
                     source_id,
                     target_id,
@@ -1382,11 +1435,17 @@ impl Store {
         {
             return Err(Error::Invalid("invalid progress time or duration".into()));
         }
-        let group = self.equivalent_item_ids(&p.source_id, &p.item_id)?;
         let tx = rusqlite::Transaction::new_unchecked(
             &self.db,
             rusqlite::TransactionBehavior::Immediate,
         )?;
+        let group = self.equivalent_item_ids(&p.source_id, &p.item_id)?;
+        if let Some(latest) = self.latest_progress_for_group(&p.source_id, &p.item_id, &group)? {
+            if p.recorded_at <= latest.recorded_at {
+                tx.commit()?;
+                return Ok(false);
+            }
+        }
         let mut changed = 0usize;
         for target_id in &group {
             changed += tx.execute(

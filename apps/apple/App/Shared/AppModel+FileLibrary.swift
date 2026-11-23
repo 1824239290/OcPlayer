@@ -65,8 +65,12 @@ extension AppModel {
         let generation = sessionGeneration
         do {
             try await fileLibrary.setup()
-            guard generation == sessionGeneration,
-                  fileLibrary.sources.contains(where: { $0.sourceId == sourceID }) else { return }
+            guard generation == sessionGeneration else { return }
+            guard fileLibrary.sources.contains(where: { $0.sourceId == sourceID }) else {
+                onboardingError = "所选文件媒体库已不存在，请重新选择媒体来源。"
+                phase = .onboarding
+                return
+            }
             activeFileSourceID = sourceID
             preferences.set("file:\(sourceID)", forKey: Self.activeMediaSourceKey)
             phase = .ready
@@ -173,10 +177,11 @@ extension AppModel {
         }
     }
 
-    /// 当后台扫描 / TMDB 刮削或分类增删改产出新变化时，增量刷新首页并使旧分页缓存失效。
+    /// 当后台扫描 / TMDB 刮削或分类增删改产出新变化时，增量刷新首页；
+    /// 已缓存的分类页由 `LibraryPage.fileLibraryRevision` 判定陈旧并在原地静默覆盖，
+    /// 避免并发清空 `libraryPages` 造成库页闪烁或将新加载结果抹空。
     func handleFileLibraryCatalogChanged(sourceID: String) async {
         guard activeFileSourceID == sourceID else { return }
-        libraryPages = [:]
         // 仅清理不足 4 张封面的分类记账，避免刮削期间把已有封面瞬间清空成灰块。
         libraryCoverAttempted = libraryCoverAttempted.filter { (libraryCoverArt[$0]?.count ?? 0) >= 4 }
         await loadFileLibraryHome(sourceID: sourceID, generation: sessionGeneration)
@@ -184,10 +189,13 @@ extension AppModel {
 
     func deleteFileSource(_ sourceID: String) async throws {
         let wasActive = activeFileSourceID == sourceID
+        if wasActive {
+            // 先结束在播会话并写完进度，再删除底层来源，避免退出上报落到已删来源上报错。
+            stopPlaybackForSessionChange()
+            resetBrowseState()
+        }
         try await fileLibrary.deleteSource(sourceID: sourceID)
         guard wasActive else { return }
-        stopPlaybackForSessionChange()
-        resetBrowseState()
         preferences.removeObject(forKey: Self.activeMediaSourceKey)
         if let nextFile = fileLibrary.sources.first {
             await activateFileSource(nextFile.sourceId)
@@ -253,11 +261,12 @@ extension AppModel {
                         playbackPreparation = .failed(title: item.name, error: Self.noPlayableContentMessage(for: item))
                         return
                     }
-                    let episodesPage = try await fileLibrary.page(.init(sourceId: sourceID, parentId: seasonID, limit: 500))
+                    let rawEpisodes = try await fileLibrary.allPages(.init(sourceId: sourceID, parentId: seasonID, limit: 500))
                     guard !Task.isCancelled, playbackOpenGeneration == generation,
                           fileLibrarySessionIsCurrent(session, sourceID: sourceID) else { return }
-                    let projectedEpisodes = episodesPage.items.map { FileLibraryProjection.mediaItem($0) }
+                    let projectedEpisodes = rawEpisodes.map { FileLibraryProjection.mediaItem($0) }
                     guard let chosen = preferredEpisodeID(in: projectedEpisodes, seriesID: item.id)
+                        ?? rawEpisodes.first(where: { $0.playable })?.itemId
                         ?? projectedEpisodes.first?.id else {
                         playbackPreparation = .failed(title: item.name, error: Self.noPlayableContentMessage(for: item))
                         return
@@ -307,22 +316,28 @@ extension AppModel {
     ) async throws {
         guard activeFileSourceID == item.sourceId else { return }
         let generation = sessionGeneration
+        let openGeneration = playbackOpenGeneration
         // Finish the previous item before reading this leaf's permanent resume
         // state, including when the user immediately reopens the same movie.
         await finishReporting()?.value
+        guard !Task.isCancelled, generation == sessionGeneration,
+              openGeneration == playbackOpenGeneration,
+              activeFileSourceID == item.sourceId else { return }
         let prepared = try await fileLibrary.preparePlayback(item: item, asset: asset)
         let lifetime = fileLibrary.retainPlayback(prepared)
-        guard generation == sessionGeneration, activeFileSourceID == item.sourceId else { return }
+        guard !Task.isCancelled, generation == sessionGeneration,
+              openGeneration == playbackOpenGeneration,
+              activeFileSourceID == item.sourceId else { return }
         guard let url = URL(string: prepared.uri), (url.isFileURL || (url.scheme == "http" && url.host == "127.0.0.1" && prepared.leaseId != nil)) else {
             throw OcpCoreError(message: "无法解析文件媒体库播放资源")
         }
         let resume: Double?
         if fromStart {
             resume = nil
-        } else if let explicitResumeSeconds, explicitResumeSeconds > 0 {
-            resume = explicitResumeSeconds
         } else if prepared.progress?.completed == true || prepared.progress?.played == true {
             resume = nil
+        } else if let explicitResumeSeconds, explicitResumeSeconds > 0 {
+            resume = explicitResumeSeconds
         } else {
             resume = prepared.progress?.positionSeconds
         }
@@ -346,6 +361,7 @@ extension AppModel {
         presentedPlayer = request
         schedulePreparationDismiss(for: request)
         retryPlaybackItem = item
+        retryPlaybackAssetID = request.fileLibraryIdentity?.assetID
         nowPlayingItem = item
         let identity = ActivePlaybackIdentity(
             sessionGeneration: sessionGeneration,
@@ -372,8 +388,8 @@ extension AppModel {
                     .sorted { ($0.seasonNumber ?? 0) < ($1.seasonNumber ?? 0) }
                 var allEpisodes: [OcpFileLibrary.Item] = []
                 for season in seasons {
-                    let epPage = try await self.fileLibrary.page(.init(sourceId: sourceID, parentId: season.itemId, limit: 500))
-                    allEpisodes.append(contentsOf: epPage.items.filter(\.playable))
+                    let episodes = try await self.fileLibrary.allPages(.init(sourceId: sourceID, parentId: season.itemId, limit: 500))
+                    allEpisodes.append(contentsOf: episodes.filter(\.playable))
                 }
                 guard !Task.isCancelled, self.activePlaybackIdentity == identity else { return }
                 let ordered = allEpisodes.sorted { lhs, rhs in
@@ -409,7 +425,7 @@ extension AppModel {
                     let duration = Double(playback.state.duration.microseconds) / 1_000_000
                     if playback.state.state == .playing { sawPlaying = true }
                     let completed = sawPlaying && Self.fileLibraryReachedEnd(
-                        stopped: playback.state.state == .stopped, failed: playback.setupError != nil,
+                        stopped: playback.state.state == .stopped, failed: playback.failedRequestID == request.id,
                         position: position, duration: duration)
                     if completed {
                         self.fileLibraryPlaybackCompleted = true
@@ -442,10 +458,11 @@ extension AppModel {
     }
 
     @discardableResult
-    func checkpointFileLibraryProgress() -> Task<Void, Never>? {
+    func checkpointFileLibraryProgress(allowStopped: Bool = false) -> Task<Void, Never>? {
         guard let identity = fileLibraryPlaybackIdentity,
               let request = presentedPlayer, request.fileLibraryIdentity == identity,
-              let playback, playback.hasLoadedSource, playback.reportableRequestID == request.id,
+              let playback, playback.reportableRequestID == request.id,
+              playback.hasLoadedSource || (allowStopped && playback.lastLoadedRequestID == request.id),
               playback.failedRequestID != request.id,
               ![.idle, .opening, .error, .closed].contains(playback.state.state) else { return nil }
         let position = Double(playback.state.position.microseconds) / 1_000_000
@@ -461,7 +478,7 @@ extension AppModel {
     func finishFileLibraryProgress() -> Task<Void, Never>? {
         fileLibraryProgressTask?.cancel()
         fileLibraryProgressTask = nil
-        let write = checkpointFileLibraryProgress()
+        let write = checkpointFileLibraryProgress(allowStopped: true)
         fileLibraryPlaybackIdentity = nil
         fileLibraryPlaybackCompleted = false
         return write

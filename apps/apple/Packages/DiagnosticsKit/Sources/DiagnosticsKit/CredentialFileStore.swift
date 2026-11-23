@@ -129,30 +129,44 @@ public final class CredentialFileStore: @unchecked Sendable {
                 return
             }
             let data = try JSONEncoder().encode(store)
-            try data.write(to: fileURL, options: [.atomic])
-            applyFileHardening()
+            let tempURL = directory.appendingPathComponent(".\(fileURL.lastPathComponent).tmp-\(UUID().uuidString)")
+            var attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o600]
+            #if os(iOS)
+            attributes[.protectionKey] = FileProtectionType.completeUntilFirstUserAuthentication
+            #endif
+            guard FileManager.default.createFile(atPath: tempURL.path, contents: data, attributes: attributes) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            applyFileHardening(to: tempURL)
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: tempURL)
+            } else {
+                try FileManager.default.moveItem(at: tempURL, to: fileURL)
+            }
+            applyFileHardening(to: fileURL)
         } catch {
             // 刻意不用 App 日志（本类型在 DiagnosticsKit 内，且凭据路径不该进日志正文）。
             // 失败只影响「下次启动还记得吗」，不影响本次会话。
         }
     }
 
-    private func applyFileHardening() {
+    private func applyFileHardening(to targetURL: URL) {
         let manager = FileManager.default
         // 0600：只有本用户可读写（与 UserDefaults plist 同档，不回退）。
-        try? manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        try? manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetURL.path)
         // 排除备份：这是相对 UserDefaults 的**实质改进**——凭据不再随
         // iCloud / iTunes 备份离开设备。
         var resource = URLResourceValues()
         resource.isExcludedFromBackup = true
-        var mutableURL = fileURL
+        var mutableURL = targetURL
         try? mutableURL.setResourceValues(resource)
         #if os(iOS)
         // 保持 iOS 默认档（首次解锁后可读）：App 要做后台播放上报，锁屏时也得能读，
         // 不能用更严的 .complete。
         try? manager.setAttributes(
             [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-            ofItemAtPath: fileURL.path)
+            ofItemAtPath: targetURL.path)
         #endif
     }
 }

@@ -238,9 +238,18 @@ struct RootView: View {
             case let .manage(sourceID): FileLibraryManagementView(sourceID: sourceID)
             }
         }
-        .onChange(of: tmdbMirrorEnabled) { _, _ in app.fileLibrary.credentialsChanged() }
+        .onChange(of: tmdbMirrorEnabled) { _, _ in
+            app.fileLibrary.credentialsChanged()
+            app.libraryCoverArt = [:]
+            app.libraryCoverAttempted = []
+            app.fileLibrary.metadataDidChange()
+        }
         .onChange(of: tmdbMirrorAPIBase) { _, _ in app.fileLibrary.credentialsChanged() }
-        .onChange(of: tmdbMirrorImageBase) { _, _ in app.fileLibrary.metadataDidChange() }
+        .onChange(of: tmdbMirrorImageBase) { _, _ in
+            app.libraryCoverArt = [:]
+            app.libraryCoverAttempted = []
+            app.fileLibrary.metadataDidChange()
+        }
         .sheet(isPresented: Binding(
             get: { app.isDirectLinkSheetPresented },
             set: { app.isDirectLinkSheetPresented = $0 }

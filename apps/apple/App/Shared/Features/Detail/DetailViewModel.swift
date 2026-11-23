@@ -717,13 +717,13 @@ final class DetailViewModel {
                 initialSeasonID = app.preferredSeasonID(in: projectedSeasons, seriesID: projected.id)
                     ?? projectedSeasons.first?.id
                 if let seasonID = initialSeasonID {
-                    let episodesPage = try await app.fileLibrary.page(.init(
+                    let episodes = try await app.fileLibrary.allPages(.init(
                         sourceId: sourceID,
                         parentId: seasonID,
                         limit: 500
                     ))
                     guard !Task.isCancelled, app.fileLibrarySessionIsCurrent(generation, sourceID: sourceID) else { return }
-                    initialEpisodes = episodesPage.items.map { FileLibraryProjection.mediaItem($0) }
+                    initialEpisodes = episodes.map { FileLibraryProjection.mediaItem($0) }
                 }
             }
 
@@ -817,14 +817,14 @@ final class DetailViewModel {
                 }
             }
             do {
-                let page = try await app.fileLibrary.page(.init(
+                let items = try await app.fileLibrary.allPages(.init(
                     sourceId: sourceID,
                     parentId: seasonID,
                     limit: 500
                 ))
                 guard !Task.isCancelled, selectedSeasonID == seasonID,
                       app.activeFileSourceID == sourceID else { return }
-                let loaded = page.items.map { FileLibraryProjection.mediaItem($0) }
+                let loaded = items.map { FileLibraryProjection.mediaItem($0) }
                 episodesBySeason[seasonID] = loaded
                 episodes = loaded
                 let preferred = app.preferredEpisodeID(in: loaded, seriesID: shown.id)
@@ -952,15 +952,21 @@ final class DetailViewModel {
     func reloadAfterPlayback() async {
         guard let app else { return }
         if let sourceID = app.activeFileSourceID {
+            let generation = app.sessionGeneration
             if let fetched = try? await app.fileLibrary.detail(sourceID: sourceID, itemID: item.id) {
+                guard !Task.isCancelled, app.fileLibrarySessionIsCurrent(generation, sourceID: sourceID) else { return }
                 fileLibraryItem = fetched.item
                 detail = FileLibraryProjection.mediaItem(fetched.item, progressOverride: fetched.progress)
                 tmdbOverlay = FileLibraryProjection.tmdbOverlay(for: fetched.item)
             }
             if shown.kind == .series, let seasonID = selectedSeasonID,
-               let page = try? await app.fileLibrary.page(.init(sourceId: sourceID, parentId: seasonID, limit: 500)) {
-                let loaded = page.items.map { FileLibraryProjection.mediaItem($0) }
-                episodesBySeason[seasonID] = loaded
+               let items = try? await app.fileLibrary.allPages(.init(sourceId: sourceID, parentId: seasonID, limit: 500)) {
+                guard !Task.isCancelled,
+                      app.fileLibrarySessionIsCurrent(generation, sourceID: sourceID),
+                      selectedSeasonID == seasonID else { return }
+                let loaded = items.map { FileLibraryProjection.mediaItem($0) }
+                // 清空其他季的旧缓存，避免跨季连播后切回别的季仍展示旧进度。
+                episodesBySeason = [seasonID: loaded]
                 episodes = loaded
                 if let currentID = selectedEpisodeID,
                    loaded.contains(where: { $0.id == currentID }) {

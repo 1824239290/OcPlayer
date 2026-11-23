@@ -36,13 +36,34 @@ struct MediaSourcesView: View {
                                     dismiss()
                                     Task { await app.activateFileSource(local.sourceId) }
                                 }
+                                .buttonStyle(.borderless)
                             }
+                            #if os(iOS)
+                            Menu {
+                                Button("管理分类", systemImage: "folder.badge.gearshape") {
+                                    app.mediaLibrarySheet = .manage(sourceID: local.sourceId)
+                                }
+                                if app.fileLibrary.permissionErrors[local.sourceId] != nil {
+                                    Button("授权目录", systemImage: "lock.open") {
+                                        reauthorizing = local
+                                        importing = true
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("管理本地媒体库")
+                            #else
                             Button("管理分类") {
                                 app.mediaLibrarySheet = .manage(sourceID: local.sourceId)
                             }
+                            .buttonStyle(.borderless)
                             if app.fileLibrary.permissionErrors[local.sourceId] != nil {
                                 Button("授权目录") { reauthorizing = local; importing = true }
+                                    .buttonStyle(.borderless)
                             }
+                            #endif
                         }
 
                         // 若升级前残留了多余的本地媒体库来源，仅允许清理移除，不再允许继续新建。
@@ -60,10 +81,12 @@ struct MediaSourcesView: View {
                                         dismiss()
                                         Task { await app.activateFileSource(extra.sourceId) }
                                     }
+                                    .buttonStyle(.borderless)
                                 }
                                 Button("移除", role: .destructive) {
                                     pendingDeleteSource = extra
                                 }
+                                .buttonStyle(.borderless)
                             }
                         }
                     } else {
@@ -101,13 +124,33 @@ struct MediaSourcesView: View {
                                     dismiss()
                                     Task { await app.activateFileSource(source.sourceId) }
                                 }
+                                .buttonStyle(.borderless)
                             }
+                            #if os(iOS)
+                            Menu {
+                                Button("管理分类", systemImage: "folder.badge.gearshape") {
+                                    app.mediaLibrarySheet = .manage(sourceID: source.sourceId)
+                                }
+                                Button("更新连接", systemImage: "key") {
+                                    app.addFileLibraryDraft = FileLibraryDraft(sourceID: source.sourceId, connectionOnly: true)
+                                }
+                                Button("删除来源", systemImage: "trash", role: .destructive) {
+                                    pendingDeleteSource = source
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("管理远程来源")
+                            #else
                             Button("管理") {
                                 app.mediaLibrarySheet = .manage(sourceID: source.sourceId)
                             }
+                            .buttonStyle(.borderless)
                             Button("更新连接") {
                                 app.addFileLibraryDraft = FileLibraryDraft(sourceID: source.sourceId, connectionOnly: true)
                             }
+                            .buttonStyle(.borderless)
                             Button(role: .destructive) {
                                 pendingDeleteSource = source
                             } label: {
@@ -115,6 +158,7 @@ struct MediaSourcesView: View {
                             }
                             .buttonStyle(.borderless)
                             .help("删除此远程来源")
+                            #endif
                         }
                     }
                     if app.fileLibrary.capabilities?.sourceKinds.contains(where: { $0 == "webdav" || $0 == "smb" }) == true {

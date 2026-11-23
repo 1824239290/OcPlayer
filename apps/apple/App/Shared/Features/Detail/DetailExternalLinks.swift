@@ -289,6 +289,12 @@ struct DetailExternalLinksView: View {
     }
 }
 
+struct FileLibraryMatchTarget: Identifiable, Hashable {
+    let sourceID: String
+    let itemID: String
+    var id: String { "\(sourceID)#\(itemID)" }
+}
+
 struct FileLibraryDetailMatchHost: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -311,8 +317,15 @@ struct FileLibraryDetailMatchHost: View {
                         }
                 }
             } else {
-                ProgressView("正在读取条目信息…")
-                    .frame(minWidth: 360, minHeight: 220)
+                NavigationStack {
+                    ProgressView("正在读取条目信息…")
+                        .frame(minWidth: 360, minHeight: 220)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("取消") { dismiss() }
+                            }
+                        }
+                }
             }
         }
         .task {

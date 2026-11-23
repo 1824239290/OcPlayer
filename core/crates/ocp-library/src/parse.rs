@@ -148,7 +148,14 @@ pub fn parse(relative: &Path, library_type: LibraryType) -> Parsed {
         episode = stem.trim().parse::<i64>().ok();
     }
     // Until interval/absolute numbering is mapped explicitly, keep these assets unresolved.
-    if regex(&MULTI, r"(?i)(?:e\d{1,4}(?:e\d|[- ]e?\d)|\d+x\d+[- ]\d+)").is_match(&stem) {
+    // Match explicit multi-episode spans (S01E01E02, S01E01-E02, S01E01-02, 1x01-02)
+    // without mistaking space-separated resolutions/years (S01E01 1080p, S01E01 2024) for ranges.
+    if regex(
+        &MULTI,
+        r"(?i)(?:^|[^a-z0-9])(?:(?:s\d{1,3})?e\d{1,4}(?:e\d{1,4}|[- _.]e\d{1,4}|-\d{1,3}(?:$|[^a-z0-9]))|\d{1,3}x\d{1,4}-\d{1,3}(?:$|[^a-z0-9]))",
+    )
+    .is_match(&stem)
+    {
         episode = None;
     }
     let raw_series = series_dir.map(String::as_str).or(prefix

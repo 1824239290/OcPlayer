@@ -42,6 +42,7 @@ final class FileLibraryCoordinator {
     @ObservationIgnored private var lastCredentialRevision: String?
     @ObservationIgnored private let remoteCredentials: CredentialFileStore
     @ObservationIgnored private var restoredRemoteSources: Set<String> = []
+    @ObservationIgnored private var remoteRestoreTasks: [String: Task<Void, Error>] = [:]
 
     init(directory: URL = OcPlayerStorage.defaultRoot) {
         self.directory = directory
@@ -65,6 +66,7 @@ final class FileLibraryCoordinator {
                 for source in sources { await restoreAccess(for: source) }
                 availabilityError = nil
             } catch {
+                setupTask = nil
                 if let coreError = error as? OcpCoreError,
                    coreError.message.contains("library") || coreError.message.contains("ABI") {
                     availabilityError = "此版本尚未提供可用的文件媒体库，请更新到支持此功能的版本。"
@@ -148,9 +150,28 @@ final class FileLibraryCoordinator {
         unmatchedCountBySource[sourceID] = count
     }
 
+    /// 拉取满足条件的全部条目（自动跨 Core 的单页 500 上限翻页），供超长剧集与全量未匹配统计使用。
+    func allPages(_ baseQuery: OcpFileLibrary.Query) async throws -> [OcpFileLibrary.Item] {
+        let pageLimit = min(max(baseQuery.limit, 1), 500)
+        var startIndex = baseQuery.startIndex
+        var collected: [OcpFileLibrary.Item] = []
+        while true {
+            var q = baseQuery
+            q.startIndex = startIndex
+            q.limit = pageLimit
+            let current = try await page(q)
+            collected.append(contentsOf: current.items)
+            if current.items.isEmpty || collected.count >= current.totalCount || current.items.count < pageLimit {
+                break
+            }
+            startIndex += Int64(current.items.count)
+        }
+        return collected
+    }
+
     func refreshUnmatchedCount(sourceID: String) async {
-        guard let page = try? await page(.init(sourceId: sourceID, limit: 500)) else { return }
-        let count = page.items.filter { ($0.kind == .movie || $0.kind == .series) && $0.matchStatus != "matched" }.count
+        guard let all = try? await allPages(.init(sourceId: sourceID, limit: 500)) else { return }
+        let count = all.filter { ($0.kind == .movie || $0.kind == .series) && $0.matchStatus != "matched" }.count
         unmatchedCountBySource[sourceID] = count
     }
 
@@ -205,9 +226,9 @@ final class FileLibraryCoordinator {
     }
     func bind(item: OcpFileLibrary.Item, inputVersion: String, tmdbID: Int64) async throws {
         _ = try await withSDK { try await $0.bind(sourceId: item.sourceId, itemId: item.itemId, inputVersion: inputVersion, tmdbId: tmdbID) }
-        // Download only seasons already present in this category.
-        _ = try await withSDK { try await $0.scrape(sourceId: item.sourceId, libraryId: item.libraryId) }
         metadataDidChange()
+        // Download only seasons already present in this category; binding is already committed.
+        _ = try? await withSDK { try await $0.scrape(sourceId: item.sourceId, libraryId: item.libraryId) }
     }
     func unbind(item: OcpFileLibrary.Item) async throws {
         try await withSDK { try await $0.unbind(sourceId: item.sourceId, itemId: item.itemId) }
@@ -332,12 +353,24 @@ final class FileLibraryCoordinator {
     }
 
     func deleteSource(sourceID: String) async throws {
+        let deletedSource = sources.first(where: { $0.sourceId == sourceID })
+        let deletedLibraries = (try? await libraries(sourceID: sourceID)) ?? []
         try await withSDK {
             try await $0.deleteSource(sourceId: sourceID)
+        }
+        if let deletedSource {
+            if deletedSource.kind == "localFolder" {
+                var refs = Set(deletedLibraries.flatMap(\.allRoots).compactMap(\.accessRef))
+                refs.insert(deletedSource.accessRef ?? deletedSource.sourceId)
+                for ref in refs { runtime?.release(ref: ref) }
+            } else {
+                remoteCredentials.removeValue(forKey: deletedSource.accessRef ?? deletedSource.sourceId)
+            }
         }
         restoredRemoteSources.remove(sourceID)
         jobsBySource[sourceID] = nil
         scrapesBySource[sourceID] = nil
+        unmatchedCountBySource[sourceID] = nil
         permissionErrors[sourceID] = nil
         permissionErrorRoots[sourceID] = nil
         try await refreshSources()
@@ -352,33 +385,54 @@ final class FileLibraryCoordinator {
             let scoped = root.startAccessingSecurityScopedResource()
             let canonicalPath = try? runtime.canonicalPath(of: root)
             if scoped { root.stopAccessingSecurityScopedResource() }
-            if let canonicalPath,
-               let matched = missing.first(where: {
-                   $0.rootPath == canonicalPath || $0.rootPath.hasPrefix(canonicalPath + "/")
-               }) {
-                let ref = matched.accessRef ?? source.accessRef ?? source.sourceId
-                _ = try runtime.authorize(root, ref: ref, expectedRoot: nil)
-                let remaining = missing.filter {
-                    !($0.rootPath == canonicalPath || $0.rootPath.hasPrefix(canonicalPath + "/"))
+            if let canonicalPath {
+                let matchedRoots = missing.filter {
+                    $0.rootPath == canonicalPath || $0.rootPath.hasPrefix(canonicalPath + "/")
                 }
-                permissionErrorRoots[source.sourceId] = remaining.isEmpty ? nil : remaining
-                if remaining.isEmpty {
-                    permissionErrors[source.sourceId] = nil
-                } else {
-                    permissionErrors[source.sourceId] = "还有 \(remaining.count) 个目录需要重新授权：\(remaining[0].rootPath)"
+                if !matchedRoots.isEmpty {
+                    let uniqueRefs = Set(matchedRoots.map { $0.accessRef ?? source.accessRef ?? source.sourceId })
+                    for ref in uniqueRefs {
+                        _ = try runtime.authorize(root, ref: ref, expectedRoot: nil)
+                    }
+                    let remaining = missing.filter {
+                        !($0.rootPath == canonicalPath || $0.rootPath.hasPrefix(canonicalPath + "/"))
+                    }
+                    permissionErrorRoots[source.sourceId] = remaining.isEmpty ? nil : remaining
+                    if remaining.isEmpty {
+                        permissionErrors[source.sourceId] = nil
+                    } else {
+                        permissionErrors[source.sourceId] = "还有 \(remaining.count) 个目录需要重新授权：\(remaining[0].rootPath)"
+                    }
+                    return
                 }
-                return
             }
         }
         _ = try runtime.authorize(root, ref: source.accessRef ?? source.sourceId, expectedRoot: source.rootPath)
-        permissionErrorRoots[source.sourceId] = nil
-        permissionErrors[source.sourceId] = nil
+        let remaining = missing.filter {
+            !($0.rootPath == source.rootPath || $0.rootPath.hasPrefix(source.rootPath + "/"))
+        }
+        permissionErrorRoots[source.sourceId] = remaining.isEmpty ? nil : remaining
+        permissionErrors[source.sourceId] = remaining.isEmpty ? nil : "还有 \(remaining.count) 个目录需要重新授权：\(remaining[0].rootPath)"
     }
 
     func authorizeRoot(source: OcpFileLibrary.Source, libraryRoot: OcpFileLibrary.LibraryRoot, url: URL) throws {
         guard let runtime else { throw OcpCoreError(message: "文件媒体库未就绪") }
         let ref = libraryRoot.accessRef ?? source.accessRef ?? source.sourceId
-        let expected = libraryRoot.accessRef == nil ? source.rootPath : libraryRoot.rootPath
+        let sharesSourceRef = libraryRoot.accessRef == nil || libraryRoot.accessRef == source.accessRef
+        let scoped = url.startAccessingSecurityScopedResource()
+        let canonicalPath = try? runtime.canonicalPath(of: url)
+        if scoped { url.stopAccessingSecurityScopedResource() }
+        if sharesSourceRef, let canonicalPath,
+           libraryRoot.rootPath == canonicalPath || libraryRoot.rootPath.hasPrefix(canonicalPath + "/") {
+            _ = try runtime.authorize(url, ref: ref, expectedRoot: nil)
+            let remaining = (permissionErrorRoots[source.sourceId] ?? []).filter {
+                !($0.rootId == libraryRoot.rootId || $0.rootPath == canonicalPath || $0.rootPath.hasPrefix(canonicalPath + "/"))
+            }
+            permissionErrorRoots[source.sourceId] = remaining.isEmpty ? nil : remaining
+            permissionErrors[source.sourceId] = remaining.isEmpty ? nil : "还有 \(remaining.count) 个目录需要重新授权：\(remaining[0].rootPath)"
+            return
+        }
+        let expected = sharesSourceRef ? source.rootPath : libraryRoot.rootPath
         _ = try runtime.authorize(url, ref: ref, expectedRoot: expected)
         let remaining = (permissionErrorRoots[source.sourceId] ?? []).filter { $0.rootId != libraryRoot.rootId }
         permissionErrorRoots[source.sourceId] = remaining.isEmpty ? nil : remaining
@@ -398,6 +452,7 @@ final class FileLibraryCoordinator {
             do {
                 let restored = try runtime.restore(ref: source.accessRef ?? source.sourceId)
                 guard restored.path == source.rootPath else {
+                    runtime.releaseLeaseOnly(ref: source.accessRef ?? source.sourceId)
                     throw OcpCoreError(message: "目录位置已变更，请重新选择原目录")
                 }
                 permissionErrors[source.sourceId] = nil
@@ -424,6 +479,7 @@ final class FileLibraryCoordinator {
             case let .success(restored):
                 let matches = restored.path == root.rootPath || root.rootPath.hasPrefix(restored.path + "/")
                 if !matches {
+                    runtime.releaseLeaseOnly(ref: ref)
                     failedRoots.append(root)
                     if firstMessage == nil {
                         firstMessage = "目录位置已变更，请重新选择：\(root.rootPath)"
@@ -524,18 +580,27 @@ final class FileLibraryCoordinator {
     private func ensureRemoteAccess(_ sourceID: String) async throws {
         guard let source = sources.first(where: { $0.sourceId == sourceID }), source.kind != "localFolder",
               !restoredRemoteSources.contains(sourceID) else { return }
-        do {
-            if source.kind == "smb" {
-                guard let credential = storedSMBCredential(for: source) else { throw OcpCoreError(message: "请在媒体来源中更新 SMB 凭据") }
-                try await restoreSMB(source: source, credential: credential)
-            } else {
-                guard let credential = storedWebDAVCredential(for: source) else { throw OcpCoreError(message: "请在媒体来源中更新 WebDAV 凭据") }
-                try await restoreWebDAV(source: source, credential: credential)
-            }
-        } catch {
-            permissionErrors[sourceID] = "远程连接未就绪：\(error.localizedDescription)"
-            throw error
+        if let existing = remoteRestoreTasks[sourceID] {
+            try await existing.value
+            return
         }
+        let task = Task { @MainActor in
+            defer { remoteRestoreTasks[sourceID] = nil }
+            do {
+                if source.kind == "smb" {
+                    guard let credential = storedSMBCredential(for: source) else { throw OcpCoreError(message: "请在媒体来源中更新 SMB 凭据") }
+                    try await restoreSMB(source: source, credential: credential)
+                } else {
+                    guard let credential = storedWebDAVCredential(for: source) else { throw OcpCoreError(message: "请在媒体来源中更新 WebDAV 凭据") }
+                    try await restoreWebDAV(source: source, credential: credential)
+                }
+            } catch {
+                permissionErrors[sourceID] = "远程连接未就绪：\(error.localizedDescription)"
+                throw error
+            }
+        }
+        remoteRestoreTasks[sourceID] = task
+        try await task.value
     }
     func storedSMBCredential(for source: OcpFileLibrary.Source) -> OcpFileLibrary.SMBCredential? {
         guard let data = remoteCredentials.data(forKey: source.accessRef ?? source.sourceId) else { return nil }
@@ -618,6 +683,18 @@ private final class FileLibraryRuntime: @unchecked Sendable {
     deinit {
         core = nil
         for lease in leases.values where lease.scoped { lease.url.stopAccessingSecurityScopedResource() }
+    }
+
+    func releaseLeaseOnly(ref: String) {
+        if let lease = leases.removeValue(forKey: ref), lease.scoped {
+            lease.url.stopAccessingSecurityScopedResource()
+        }
+    }
+
+    func release(ref: String) {
+        releaseLeaseOnly(ref: ref)
+        guard bookmarks.removeValue(forKey: ref) != nil else { return }
+        try? JSONEncoder().encode(bookmarks).write(to: bookmarkFile, options: .atomic)
     }
 
     func authorize(_ url: URL, ref: String, expectedRoot: String? = nil) throws -> URL {

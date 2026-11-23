@@ -11,6 +11,7 @@ struct MyViewingSection: View {
     let isLoading: Bool
     let error: String?
     let sourceName: String
+    var isFileLibrary: Bool = false
     let retry: () -> Void
     let showAll: () -> Void
     let openItem: (MediaItem) -> Void
@@ -75,7 +76,9 @@ struct MyViewingSection: View {
                     .padding(18).liquidGlassCard()
                 }
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("App 实播按实际播放时间记录，未看完也计入时长。暂停、缓冲和跳转不计时；同一条目同一天优先采用 App 实播时间。电影／剧集数量按服务器已看状态统计。")
+                    Text(isFileLibrary
+                         ? "App 实播按实际播放时间记录，未看完也计入时长。暂停、缓冲和跳转不计时；同一条目同一天合并累计。"
+                         : "App 实播按实际播放时间记录，未看完也计入时长。暂停、缓冲和跳转不计时；同一条目同一天优先采用 App 实播时间。电影／剧集数量按服务器已看状态统计。")
                     if let syncedAt = history.syncedAt {
                         Text("服务器记录按片长估算 · 从 \(history.recordedFrom.formatted(date: .numeric, time: .omitted)) 起同步 · 更新于 \(syncedAt.formatted(date: .omitted, time: .shortened))")
                     }
@@ -91,7 +94,9 @@ struct MyViewingSection: View {
                 }
                 HStack(spacing: 10) {
                     Image(systemName: "clock.arrow.circlepath")
-                    Text(isLoading ? "正在同步服务器观看记录…" : "服务器观看记录尚未同步")
+                    Text(isFileLibrary
+                         ? "暂无本地媒体库观看记录"
+                         : (isLoading ? "正在同步服务器观看记录…" : "服务器观看记录尚未同步"))
                 }
                 .font(.subheadline).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -118,7 +123,7 @@ struct MyViewingSection: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if totals.movies + totals.episodes == 0 && totals.seconds == 0 {
-                Text("当天没有已同步的观看记录")
+                Text(isFileLibrary ? "当天没有观看记录" : "当天没有已同步的观看记录")
                     .font(.caption).foregroundStyle(.secondary)
             } else if totals.unknownRuntime > 0 {
                 Text("\(totals.unknownRuntime) 条缺少片长，未计入时长")

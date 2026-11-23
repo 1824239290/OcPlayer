@@ -30,7 +30,11 @@ struct JellyfinSettingsView: View {
                     SettingsGlassDivider()
                     KeyValueRow(label: "类型", value: FileLibraryProjection.sourceKindLabel(source.kind))
                     SettingsGlassDivider()
-                    KeyValueRow(label: "路径", value: source.rootPath)
+                    if source.kind == "localFolder" {
+                        KeyValueRow(label: "目录", value: "本地多目录（共 \(app.libraries.count) 个分类）")
+                    } else {
+                        KeyValueRow(label: "地址", value: source.rootPath)
+                    }
                     SettingsGlassDivider()
                     SettingsActionRow("管理分类、扫描与刮削…", systemImage: "slider.horizontal.3") {
                         app.openFileLibraryManagement()
@@ -60,7 +64,7 @@ struct JellyfinSettingsView: View {
                 }
             }
 
-            if !app.store.profiles.isEmpty {
+            if !app.store.profiles.isEmpty && !app.isFileLibraryActive {
                 SettingsGlassSection("启动") {
                     SettingsPickerRow("启动时默认服务器", selection: defaultServerBinding) {
                         Text("上次使用的服务器").tag(String?.none)

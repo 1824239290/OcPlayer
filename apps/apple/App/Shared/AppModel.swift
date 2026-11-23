@@ -178,6 +178,9 @@ final class AppModel {
         var totalCount: Int?
         var nextStartIndex = 0
         var lastPageWasFull = false
+        /// 写入此缓存时的文件媒体库目录修订号；后台扫描/刮削/标记已看推进修订号后，
+        /// 下次进入或原地静默刷新据此覆盖，无需并发清空 `libraryPages`。
+        var fileLibraryRevision: Int?
     }
 
     var libraryPages: [LibraryPageKey: LibraryPage] = [:]
@@ -617,7 +620,8 @@ final class AppModel {
             sessionGeneration: sessionGeneration,
             poolIsEmpty: ambiencePool.isEmpty,
             hasHomeFallback: homeHasAmbienceFallback,
-            endpoint: serverEndpointURL?.absoluteString)
+            endpoint: serverEndpointURL?.absoluteString,
+            emptyRetryRevision: isFileLibraryActive ? fileLibrary.metadataRevision : 0)
     }
 
     // MARK: - 自动化深链（Debug-only，见 AppModel+LaunchRoute）
@@ -677,6 +681,8 @@ final class AppModel {
     var playbackPreparation: PlaybackPreparation?
     /// 保留 Jellyfin 条目，重试请求期间 finishReporting 清掉 nowPlayingItem 后仍可安全重试。
     var retryPlaybackItem: MediaItem?
+    /// 文件媒体库显式选中的多版本资产 ID，出错重试与后台恢复时保持原版本。
+    var retryPlaybackAssetID: String?
     struct ActivePlaybackIdentity: Equatable {
         let sessionGeneration: Int
         let itemID: MediaItem.ID

@@ -22,11 +22,13 @@ pub struct Lease {
     pub id: String,
     pub uri: String,
     stop: Arc<AtomicBool>,
+    wake: Arc<tokio::sync::Notify>,
     handle: Option<JoinHandle<()>>,
 }
 impl Drop for Lease {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        self.wake.notify_one();
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -46,6 +48,8 @@ impl Lease {
         let uri = format!("http://{address}{path}");
         let stop = Arc::new(AtomicBool::new(false));
         let control = stop.clone();
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let waiter = wake.clone();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -57,7 +61,7 @@ impl Lease {
                 loop {
                     if control.load(Ordering::Acquire) { break; }
                     tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_millis(20)) => {},
+                        _ = waiter.notified() => {},
                         _ = tasks.join_next(), if !tasks.is_empty() => {},
                         accepted = listener.accept() => {
                             let Ok((socket, _)) = accepted else { break; };
@@ -75,6 +79,7 @@ impl Lease {
             id,
             uri,
             stop,
+            wake,
             handle: Some(handle),
         })
     }
@@ -173,10 +178,36 @@ async fn serve(
         let Some((name, value)) = line.split_once(':') else {
             return reject(&mut socket, "400 Bad Request").await;
         };
-        if request_headers
-            .insert(name.to_ascii_lowercase(), value.trim())
-            .is_some()
+        if name.is_empty()
+            || !name.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(
+                        b,
+                        b'!' | b'#'
+                            | b'$'
+                            | b'%'
+                            | b'&'
+                            | b'\''
+                            | b'*'
+                            | b'+'
+                            | b'-'
+                            | b'.'
+                            | b'^'
+                            | b'_'
+                            | b'`'
+                            | b'|'
+                            | b'~'
+                    )
+            })
         {
+            return reject(&mut socket, "400 Bad Request").await;
+        }
+        let lower = name.to_ascii_lowercase();
+        let singleton = matches!(
+            lower.as_str(),
+            "host" | "range" | "content-length" | "transfer-encoding" | "origin"
+        );
+        if request_headers.insert(lower, value.trim()).is_some() && singleton {
             return reject(&mut socket, "400 Bad Request").await;
         }
     }

@@ -379,7 +379,11 @@ impl Provider {
             if matches!(name, "." | "..") {
                 continue;
             }
-            valid_segment(name).map_err(|_| Error::Listing)?;
+            // Skip non-Windows-safe sibling entries (e.g. macOS Icon\r or colon names)
+            // instead of aborting enumeration of the entire directory.
+            if valid_segment(name).is_err() {
+                continue;
+            }
             if !names.insert(name.to_owned()) || entries.len() >= 50000 || st.size > i64::MAX as u64
             {
                 return Err(Error::Listing);

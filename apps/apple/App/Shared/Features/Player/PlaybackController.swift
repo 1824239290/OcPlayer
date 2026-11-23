@@ -402,6 +402,10 @@ final class PlaybackController: DanmakuPlaybackHosting {
     var activeRequest: PlaybackRequest?
     private var activeSecurityScopeLease: PlaybackSecurityScopeLease?
     var hasLoadedSource = false
+    /// 最近一次实际完成 open 的请求 ID。与 `state.position` / `reportableRequestID`
+    /// 一样跨 `stopPlayback()` 保留，供 `PlayerScreen.closePlayer()` 的
+    /// `stopPlayback() → dismissPlayer()` 路径写出文件媒体库最终进度。
+    var lastLoadedRequestID: PlaybackRequest.ID?
     /// 引擎是否还在运行(open 成功置 true,stopPlayback/open 失败置 false)。
     /// 供关闭播放器的多条收口路径共用:引擎已被停掉的不再重复 stop。
     var engineIsActive = false
@@ -611,6 +615,7 @@ final class PlaybackController: DanmakuPlaybackHosting {
         sourceGeneration &+= 1
         expectedRequestID = request.id
         failedRequestID = nil
+        lastLoadedRequestID = nil
         danmakuTracks = []
         danmakuGlobalOffsetSeconds = 0
         resumeTask?.cancel()
@@ -721,6 +726,7 @@ final class PlaybackController: DanmakuPlaybackHosting {
         lastRequest = request
         activeRequest = nil
         failedRequestID = nil
+        lastLoadedRequestID = nil
         PlaybackLog.info("PlaybackController open(request) title=\(request.title) hasLoadedSource=\(hasLoadedSource)")
         openStartedAt = Date()
         var headers = request.headers
@@ -1027,6 +1033,7 @@ final class PlaybackController: DanmakuPlaybackHosting {
             return
         }
         hasLoadedSource = true
+        lastLoadedRequestID = request.id
         activeRequest = request
         // open 在飞期间音量/倍速可能又变了（让位路径会丢弃引擎侧设置），按当前值重同步。
         try? engine.setVolume(muted ? 0 : volume)
@@ -1280,6 +1287,12 @@ final class PlaybackController: DanmakuPlaybackHosting {
         // 2s / 25s 两拍 pressure relief（第二拍等内核 demux 线程尾巴退出）。
         MallocPressureRelief.scheduleAfterStop()
         PlaybackLog.info("stopPlayback() 完成 hasLoadedSource=\(hasLoadedSource)")
+    }
+
+    /// 退出播放页或切换媒体来源时释放 `lastRequest`（及其持有的 WebDAV/SMB Core 播放租约）。
+    /// 播放错误覆盖层仍需要 `lastRequest` 支持“重试”，因此仅在离开播放页时清空。
+    func clearLastRequest() {
+        lastRequest = nil
     }
 
     func playbackReportSnapshot(for requestID: PlaybackRequest.ID) -> PlaybackReportSnapshot? {

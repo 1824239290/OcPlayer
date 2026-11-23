@@ -202,11 +202,13 @@ public final class OcpFileLibrary: @unchecked Sendable {
         var args = ["rootPath": root.path]; if let accessRef { args["accessRef"] = accessRef }
         return try await invoke("library.access.prepare", args)
     }
-    public struct WebDAVCredential: Codable, Sendable, Equatable {
+    public struct WebDAVCredential: Codable, Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible {
         public let type: String
         public let username: String?
         public let password: String?
         public let token: String?
+        public var description: String { "WebDAVCredential(type: \(type), redacted)" }
+        public var debugDescription: String { description }
         public static var none: Self { .init(type: "none", username: nil, password: nil, token: nil) }
         public static func basic(username: String, password: String) -> Self { .init(type: "basic", username: username, password: password, token: nil) }
         public static func bearer(token: String) -> Self { .init(type: "bearer", username: nil, password: nil, token: token) }
@@ -240,13 +242,15 @@ public final class OcpFileLibrary: @unchecked Sendable {
         struct Result: Decodable { let released: Bool }
         let _: Result = try await invoke("library.playback.release", ["leaseId": leaseId])
     }
-    public struct SMBCredential: Codable, Sendable, Equatable {
+    public struct SMBCredential: Codable, Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible {
         public let type: String
         public let username: String?
         public let password: String?
         public let domain: String?
         public let requireSigning: Bool?
         public let requireEncryption: Bool?
+        public var description: String { "SMBCredential(type: \(type), redacted)" }
+        public var debugDescription: String { description }
         public static var guest: Self { .init(type: "guest", username: nil, password: nil, domain: nil, requireSigning: nil, requireEncryption: nil) }
         public static func password(username: String, password: String, domain: String = "", requireSigning: Bool = true, requireEncryption: Bool = false) -> Self {
             .init(type: "password", username: username, password: password, domain: domain, requireSigning: requireSigning, requireEncryption: requireEncryption)
@@ -360,6 +364,11 @@ public final class OcpFileLibrary: @unchecked Sendable {
     }
     public func preparePlayback(sourceId: String, itemId: String, assetId: String) async throws -> Playback {
         try await invoke("library.playback.prepare", ["sourceId": sourceId, "itemId": itemId, "assetId": assetId])
+    }
+    public func progress(sourceId: String, itemId: String) async throws -> Progress? {
+        struct Result: Decodable { let progress: Progress? }
+        let result: Result = try await invoke("library.progress.get", ["sourceId": sourceId, "itemId": itemId])
+        return result.progress
     }
     public func recordProgress(_ progress: Progress) async throws -> Bool {
         struct Result: Decodable { let accepted: Bool; let progress: Progress? }

@@ -38,14 +38,23 @@ struct DetailMediaInfoSection: View {
 
     var body: some View {
         if let item {
+            let isKnownEmpty = emptyIDs.contains(item.id)
+                && (fileAssets?.isEmpty ?? true)
+                && info == nil
+                && !isLoading
+                && errorMessage(for: item) == nil
             VStack(alignment: .leading, spacing: 0) {
-                header
-                    .padding(.top, 26)
-                    .padding(.bottom, 12)
-                sectionBody(for: item)
+                if !isKnownEmpty {
+                    header
+                        .padding(.top, 26)
+                        .padding(.bottom, 12)
+                    sectionBody(for: item)
+                }
             }
             .padding(.horizontal, horizontalInset)
-            .task(id: item.id) { await load(item) }
+            .task(id: "\(item.id)#\(app.isFileLibraryActive ? app.fileLibrary.catalogRevision : 0)") {
+                await load(item, force: app.isFileLibraryActive && fileAssetsCache[item.id] != nil)
+            }
         }
     }
 
@@ -147,12 +156,24 @@ struct DetailMediaInfoSection: View {
         .liquidGlassCard()
     }
 
+    private struct InfoRowEntry: Identifiable {
+        let id: String
+        let label: String
+        let value: String
+    }
+
+    private struct InfoGroupEntry: Identifiable {
+        let title: String
+        let rows: [InfoRowEntry]
+        var id: String { title }
+    }
+
     private func content(_ info: MediaFileInfo) -> some View {
         let groups = mediaGroups(info)
         return VStack(alignment: .leading, spacing: 14) {
-            ForEach(groups.indices, id: \.self) { index in
+            ForEach(Array(groups.enumerated()), id: \.element.id) { index, entry in
                 if index > 0 { Divider() }
-                group(groups[index])
+                group(entry)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -163,32 +184,41 @@ struct DetailMediaInfoSection: View {
         .liquidGlassCard()
     }
 
-    private func mediaGroups(_ info: MediaFileInfo) -> [(title: String, rows: [(label: String, value: String)])] {
-        var groups: [(title: String, rows: [(label: String, value: String)])] = []
+    private func makeRows(_ title: String, _ pairs: [(label: String, value: String)]) -> [InfoRowEntry] {
+        var counts: [String: Int] = [:]
+        return pairs.map { pair in
+            let n = counts[pair.label, default: 0]
+            counts[pair.label] = n + 1
+            return InfoRowEntry(id: "\(title)#\(pair.label)#\(n)", label: pair.label, value: pair.value)
+        }
+    }
+
+    private func mediaGroups(_ info: MediaFileInfo) -> [InfoGroupEntry] {
+        var groups: [InfoGroupEntry] = []
         if let video = info.video {
             let rows = videoRows(video)
-            if !rows.isEmpty { groups.append(("视频", rows)) }
+            if !rows.isEmpty { groups.append(.init(title: "视频", rows: makeRows("视频", rows))) }
         }
         if !info.audioTracks.isEmpty {
-            groups.append(("音频", audioRows(info.audioTracks)))
+            groups.append(.init(title: "音频", rows: makeRows("音频", audioRows(info.audioTracks))))
         }
         if !info.subtitleTracks.isEmpty {
-            groups.append(("字幕", subtitleRows(info.subtitleTracks)))
+            groups.append(.init(title: "字幕", rows: makeRows("字幕", subtitleRows(info.subtitleTracks))))
         }
         let fileRows = fileRows(info)
-        if !fileRows.isEmpty { groups.append(("文件", fileRows)) }
+        if !fileRows.isEmpty { groups.append(.init(title: "文件", rows: makeRows("文件", fileRows))) }
         return groups
     }
 
     /// 一组「标签 + 值」行：组名 + 宽屏两列（同行等高）/ 紧凑单列的网格。
-    private func group(_ group: (title: String, rows: [(label: String, value: String)])) -> some View {
+    private func group(_ group: InfoGroupEntry) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(group.title)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.secondary)
             EqualRowHeightGrid(minColumnWidth: 280, horizontalSpacing: 8, verticalSpacing: 8) {
-                ForEach(group.rows.indices, id: \.self) { index in
-                    infoRow(group.rows[index].label, group.rows[index].value)
+                ForEach(group.rows) { row in
+                    infoRow(row.label, row.value)
                 }
             }
         }
@@ -318,8 +348,10 @@ struct DetailMediaInfoSection: View {
                 let detail = try await app.fileLibrary.detail(sourceID: sourceID, itemID: target.id)
                 guard !Task.isCancelled, loadingID == target.id, app.activeFileSourceID == sourceID else { return }
                 if detail.assets.isEmpty {
+                    fileAssetsCache[target.id] = nil
                     emptyIDs.insert(target.id)
                 } else {
+                    emptyIDs.remove(target.id)
                     fileAssetsCache[target.id] = detail.assets
                 }
             } catch is CancellationError {

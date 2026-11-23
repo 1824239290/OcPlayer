@@ -31,7 +31,8 @@ struct HomeView: View {
     @State private var renamingLibrary: MediaLibrary?
     @State private var renameLibraryInput = ""
     @State private var deletingLibrary: MediaLibrary?
-    @State private var matchingFileItemID: String?
+    @State private var matchingFileTarget: FileLibraryMatchTarget?
+    @State private var fileLibraryActionError: String?
 
     private var isSearching: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -79,7 +80,11 @@ struct HomeView: View {
                 renamingLibrary = nil
                 guard !newName.isEmpty, let sourceID = app.activeFileSourceID else { return }
                 Task {
-                    try? await app.fileLibrary.renameLibrary(sourceID: sourceID, libraryID: target.id, name: newName)
+                    do {
+                        _ = try await app.fileLibrary.renameLibrary(sourceID: sourceID, libraryID: target.id, name: newName)
+                    } catch {
+                        fileLibraryActionError = error.localizedDescription
+                    }
                 }
             }
         } message: { target in
@@ -98,21 +103,29 @@ struct HomeView: View {
                 deletingLibrary = nil
                 guard let sourceID = app.activeFileSourceID else { return }
                 Task {
-                    try? await app.fileLibrary.deleteLibrary(sourceID: sourceID, libraryID: target.id)
+                    do {
+                        try await app.fileLibrary.deleteLibrary(sourceID: sourceID, libraryID: target.id)
+                    } catch {
+                        fileLibraryActionError = error.localizedDescription
+                    }
                 }
             }
         } message: { target in
             Text("将从媒体库移除「\(target.name)」及其索引和观看记录，不会删除你的视频文件。")
         }
-        .sheet(
+        .alert(
+            "操作失败",
             isPresented: Binding(
-                get: { matchingFileItemID != nil },
-                set: { if !$0 { matchingFileItemID = nil } }
+                get: { fileLibraryActionError != nil },
+                set: { if !$0 { fileLibraryActionError = nil } }
             )
         ) {
-            if let sourceID = app.activeFileSourceID, let itemID = matchingFileItemID {
-                FileLibraryDetailMatchHost(sourceID: sourceID, itemID: itemID)
-            }
+            Button("好", role: .cancel) { fileLibraryActionError = nil }
+        } message: {
+            Text(fileLibraryActionError ?? "")
+        }
+        .sheet(item: $matchingFileTarget) { target in
+            FileLibraryDetailMatchHost(sourceID: target.sourceID, itemID: target.itemID)
         }
         #if os(macOS)
         .navigationSubtitle(app.hasActiveMediaSource ? app.activeSourceLabel : "未连接")
@@ -345,7 +358,9 @@ struct HomeView: View {
                            app.tmdb.isConfigured,
                            app.fileLibrary.capabilities?.tmdbScraping == true {
                             Button {
-                                matchingFileItemID = item.id
+                                if let sourceID = app.activeFileSourceID {
+                                    matchingFileTarget = FileLibraryMatchTarget(sourceID: sourceID, itemID: item.id)
+                                }
                             } label: {
                                 Label(item.tmdbID == nil ? "手动匹配 TMDB…" : "重新匹配 TMDB…", systemImage: "magnifyingglass")
                             }
@@ -542,7 +557,7 @@ struct HomeSearchContent: View {
 
     var body: some View {
         searchContent
-            .task(id: query) { await queryChanged() }
+            .task(id: "\(app.sessionGeneration)#\(query)") { await queryChanged() }
     }
 
     /// 词变了：作废旧请求的落账资格（防抖 cancel 管不到已经 await 出去的

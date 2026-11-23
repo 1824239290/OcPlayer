@@ -16,6 +16,9 @@ struct BackdropCarouselTrigger: Hashable {
     let session: Int
     /// 是否值得再试一次。
     let shouldRetry: Bool
+    /// 池子仍为空时的文件媒体库修订号：新建文件库刚扫完尚无背景图，待 TMDB 刮削产出
+    /// 背景图后修订号推进，触发重装氛围池；池子装好后固定为 0，避免打断轮播。
+    let emptyRetryRevision: Int
     /// 当前生效的服务器地址。地址换了（局域网 → Tailscale）时池子里的图片 URL
     /// 全部指着刚失效的那条，必须重拉一遍 —— 服务器地址是运行时决议的，视图不重建
     /// 就发现不了（`MediaServer` 的 `profile.baseURL` 不是可观察状态）。
@@ -25,7 +28,8 @@ struct BackdropCarouselTrigger: Hashable {
         sessionGeneration: Int,
         poolIsEmpty: Bool,
         hasHomeFallback: Bool,
-        endpoint: String? = nil
+        endpoint: String? = nil,
+        emptyRetryRevision: Int = 0
     ) {
         self.session = sessionGeneration
         self.endpoint = endpoint
@@ -33,6 +37,7 @@ struct BackdropCarouselTrigger: Hashable {
         // 池子装好后 `shouldRetry` 恒为 false，触发键稳定在 session 上，
         // 不会因为首页后续刷新（isLoading 翻转等）反复重启换片循环。
         self.shouldRetry = poolIsEmpty && hasHomeFallback
+        self.emptyRetryRevision = poolIsEmpty ? emptyRetryRevision : 0
     }
 }
 

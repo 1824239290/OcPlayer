@@ -7,12 +7,36 @@
 #include <time.h>
 #ifdef _WIN32
 #include <winsock2.h>
+#include <windows.h>
+extern BOOLEAN WINAPI SystemFunction036(PVOID RandomBuffer, ULONG RandomBufferLength);
 #else
 #include <poll.h>
+#include <unistd.h>
 #endif
 #include "smb2/smb2.h"
 #include "smb2/libsmb2.h"
 #include "libsmb2-private.h"
+
+void ocp_smb_random_bytes(uint8_t *buf, size_t len) {
+#if defined(__APPLE__)
+    arc4random_buf(buf, len);
+#elif defined(_WIN32)
+    if (!SystemFunction036(buf, (ULONG)len)) {
+        abort();
+    }
+#else
+    size_t done = 0;
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0) abort();
+    while (done < len) {
+        ssize_t n = read(fd, buf + done, len - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { close(fd); abort(); }
+        done += (size_t)n;
+    }
+    close(fd);
+#endif
+}
 
 // One operation and one owned context per reader. Callbacks remain valid until
 // destroy_context has aborted all outstanding PDUs, including cancellation.
@@ -63,7 +87,8 @@ int ocp_smb_step(struct ocp_smb *s) {
 #ifdef _WIN32
     int polled = WSAPoll(&pfd, 1, 0);
 #else
-    int polled = poll(&pfd, 1, 0);
+    int polled;
+    do { polled = poll(&pfd, 1, 0); } while (polled < 0 && errno == EINTR);
 #endif
     if (polled < 0 || smb2_service(s->context, pfd.revents) < 0) return -1;
     if (!s->done && s->context->hdr.command == SMB2_SESSION_SETUP &&

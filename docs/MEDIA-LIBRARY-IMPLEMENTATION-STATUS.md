@@ -63,7 +63,17 @@
 | SMB 完善 | 真实 NAS 的 SMB3 加密／权限／断网重开、长路径、DFS／Kerberos、自动发现共享及完整管理 |
 | 发行／平台验收 | macOS 自动嵌入与 iOS 自动静态链接已接通；iOS 设备版 Release 构建通过，仍需真机运行／目录权限、Windows 宿主与真实视频／NAS 验证 |
 
-能力接口明确返回 `schemaVersion: 4`、`tmdbScraping: true`、`remoteProviders: true`，来源放行 `localFolder`、`webdav` 与 `smb`，聚合为 false。应用接入阶段依据真实能力判断可用范围；首版最终仍只做来源切换，不做多来源聚合。
+能力接口明确返回 `schemaVersion: 5`、`tmdbScraping: true`、`remoteProviders: true`，来源放行 `localFolder`、`webdav` 与 `smb`，聚合为 false。应用接入阶段依据真实能力判断可用范围；首版最终仍只做来源切换，不做多来源聚合。
+
+## M5 AppShell 融合、多根管理与 Review 加固（2026-11-23）
+
+- `Library.sqlite` 升级到 schema 5，引入 `library_root` 多根表及分类重命名/删除、根增删、来源删除、`nextUp` 和 `markPlayed`/`markUnplayed` 接口；支持同一分类跨磁盘/目录合并以及按 TMDB ID 可逆合并。
+- 文件媒体库直接融入主 `AppShell`（首页、媒体库、详情页、搜索、观影、弹幕与设置），替代独立 `FileLibraryShellView`，提供统一 `FileLibraryManagementView`。
+- Review 加固修复：
+  - SMB `libsmb2` 构建副本修补 `fstat_cb_1` 取消/超时空指针、`smb2-cmd-query-directory.c` 双重释放、读/创建/包长越界分配、`requireSigning`/`requireEncryption` 强制校验、禁用 `NTLM_USER_FILE`、`TREE_CONNECT` 剥离 `:port`/IPv6 方括号、Windows 非阻塞 socket 与 OS CSPRNG 随机数、目录扫描跳过无关非法文件名。
+  - Core 与传输层修复：`parse.rs` 空格分隔剧集正则、`add_root` 扫描重建、`next_up` 跨目录排序、`bind_match_checked` 同步等价条目、`stop_library_workers` 内存直查、`scan_in_progress` 远程等待态与槽位释放、删源即时撤销播放租约、WebDAV XML 空白与 `ETag` 分窗变更校验、合并条目进度单调性与 `resume` 等价判断。
+  - Apple 端修复：正常关闭播放器保留最终进度、已完播条目重播从头起播、`.flip` 详情页外链与手动匹配入口、iOS `MediaSourcesView` 多按钮误触、macOS `.sheet(item:)` 空白弹窗、`metadataRevision` 静默刷新消除闪烁、`lastRequest` 租约释放、书签移动重授权死锁与删源清理、多版本重试 `assetID`、超 500 条分页、观影统计文案与 `CredentialFileStore` 原子 `0600` 写入。
+  - CI 与打包补齐 macOS/packaging Rust 工具链、内嵌 `libocp_ffi.dylib` 签名以及 `OcPlayerCore`/`libsmb2` 第三方许可证声明。
 
 ## 已执行的验证
 

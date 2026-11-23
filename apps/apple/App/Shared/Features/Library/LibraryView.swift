@@ -49,7 +49,7 @@ struct LibraryView: View {
     @State private var isRenameAlertPresented = false
     @State private var renameInput = ""
     @State private var isDeleteAlertPresented = false
-    @State private var matchingFileItemID: String?
+    @State private var matchingFileTarget: FileLibraryMatchTarget?
 
     /// 每库独立记忆的排序字段与方向（key 带库 id，各库互不干扰）。
     /// 动态 key 的 @AppStorage 只能在 init 里注入，存 rawValue 字符串。
@@ -189,7 +189,11 @@ struct LibraryView: View {
                 let newName = renameInput.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !newName.isEmpty, let sourceID = app.activeFileSourceID else { return }
                 Task {
-                    try? await app.fileLibrary.renameLibrary(sourceID: sourceID, libraryID: library.id, name: newName)
+                    do {
+                        _ = try await app.fileLibrary.renameLibrary(sourceID: sourceID, libraryID: library.id, name: newName)
+                    } catch {
+                        loadError = error.localizedDescription
+                    }
                 }
             }
         } message: {
@@ -211,19 +215,17 @@ struct LibraryView: View {
         } message: {
             Text("将从媒体库移除「\(resolvedLibraryName)」及其索引和观看记录，不会删除你的视频文件。")
         }
-        .sheet(
-            isPresented: Binding(
-                get: { matchingFileItemID != nil },
-                set: { if !$0 { matchingFileItemID = nil } }
-            )
-        ) {
-            if let sourceID = app.activeFileSourceID, let itemID = matchingFileItemID {
-                FileLibraryDetailMatchHost(sourceID: sourceID, itemID: itemID)
-            }
+        .sheet(item: $matchingFileTarget) { target in
+            FileLibraryDetailMatchHost(sourceID: target.sourceID, itemID: target.itemID)
         }
         .onChange(of: app.fileLibrary.metadataRevision) { _, _ in
             guard app.isFileLibraryActive else { return }
-            Task { await load(reset: true) }
+            Task { await load(reset: true, silent: !items.isEmpty) }
+        }
+        .onChange(of: app.libraries) { _, newLibraries in
+            if app.isFileLibraryActive && !newLibraries.contains(where: { $0.id == library.id }) {
+                dismiss()
+            }
         }
         .task(id: library.id) {
             // 视图实例跨库复用，上一库的搜索词不能带进新库（清空会经 onChange
@@ -315,7 +317,9 @@ struct LibraryView: View {
                                app.tmdb.isConfigured,
                                app.fileLibrary.capabilities?.tmdbScraping == true {
                                 Button {
-                                    matchingFileItemID = item.id
+                                    if let sourceID = app.activeFileSourceID {
+                                        matchingFileTarget = FileLibraryMatchTarget(sourceID: sourceID, itemID: item.id)
+                                    }
                                 } label: {
                                     Label(item.tmdbID == nil ? "手动匹配 TMDB…" : "重新匹配 TMDB…", systemImage: "magnifyingglass")
                                 }
@@ -397,7 +401,10 @@ struct LibraryView: View {
     }
 
     private var sortOptions: [MediaItemsSortField] {
-        MediaItemsSortField.options(for: library.collectionType)
+        let base = MediaItemsSortField.options(for: library.collectionType)
+        guard app.isFileLibraryActive else { return base }
+        // Core 文件媒体库仅支持 name / dateAdded / year / rating，隐藏不支持的时长与随机排序。
+        return base.filter { $0 != .runtime && $0 != .random }
     }
 
     /// 当前生效的观看状态筛选（all = 不过滤）。
@@ -455,7 +462,11 @@ struct LibraryView: View {
             if let sourceID = app.activeFileSourceID {
                 Button {
                     Task {
-                        try? await app.fileLibrary.scan(sourceID: sourceID, libraryID: library.id)
+                        do {
+                            try await app.fileLibrary.scan(sourceID: sourceID, libraryID: library.id)
+                        } catch {
+                            loadError = error.localizedDescription
+                        }
                     }
                 } label: {
                     Label("扫描本分类", systemImage: "arrow.triangle.2.circlepath")
@@ -463,14 +474,18 @@ struct LibraryView: View {
                 Button {
                     guard let key = app.tmdb.rawAPIKey else { return }
                     Task {
-                        try? await app.fileLibrary.scrape(
-                            sourceID: sourceID,
-                            libraryID: library.id,
-                            key: key,
-                            apiBase: app.fileLibraryAPIBase,
-                            language: app.tmdb.language,
-                            refresh: true
-                        )
+                        do {
+                            try await app.fileLibrary.scrape(
+                                sourceID: sourceID,
+                                libraryID: library.id,
+                                key: key,
+                                apiBase: app.fileLibraryAPIBase,
+                                language: app.tmdb.language,
+                                refresh: true
+                            )
+                        } catch {
+                            loadError = error.localizedDescription
+                        }
                     }
                 } label: {
                     Label("刮削 / 刷新元数据", systemImage: "sparkles")
@@ -591,12 +606,14 @@ struct LibraryView: View {
     /// 所以这里要顺手把上一个库残留的加载/错误态清掉。
     private func loadIfNeeded() async {
         loadError = nil
-        guard items.isEmpty else {
+        let isFileLibraryStale = app.isFileLibraryActive
+            && currentPage?.fileLibraryRevision != app.fileLibrary.catalogRevision
+        guard items.isEmpty || isFileLibraryStale else {
             isLoading = false
             isLoadingMore = false
             return
         }
-        await load(reset: true)
+        await load(reset: true, silent: !items.isEmpty)
     }
 
     private func reload() async {
@@ -608,7 +625,7 @@ struct LibraryView: View {
         await load(reset: false)
     }
 
-    private func load(reset: Bool) async {
+    private func load(reset: Bool, silent: Bool = false) async {
         guard app.hasActiveMediaSource else {
             isLoading = false
             isLoadingMore = false
@@ -626,8 +643,10 @@ struct LibraryView: View {
         let startIndex = reset ? 0 : nextStartIndex
 
         if reset {
-            isLoading = true
-            loadError = nil
+            if !silent {
+                isLoading = true
+                loadError = nil
+            }
         } else {
             isLoadingMore = true
             loadError = nil
@@ -648,6 +667,10 @@ struct LibraryView: View {
 
         do {
             if let sourceID = app.activeFileSourceID {
+                let snapshotRevision = app.fileLibrary.catalogRevision
+                let requestLimit = (reset && silent)
+                    ? min(max(Self.pageSize, items.count), 500)
+                    : Self.pageSize
                 let page = try await app.loadFileLibraryPage(
                     sourceID: sourceID,
                     libraryID: libraryID,
@@ -655,9 +678,11 @@ struct LibraryView: View {
                     sort: MediaItemsSort(field: sortField, ascending: sortAscending),
                     watchState: watchState,
                     startIndex: startIndex,
-                    limit: Self.pageSize
+                    limit: requestLimit
                 )
-                guard !Task.isCancelled, activeLoadID == loadID, app.activeFileSourceID == sourceID else { return }
+                guard !Task.isCancelled, activeLoadID == loadID,
+                      app.activeFileSourceID == sourceID,
+                      term == currentPageSearchTerm else { return }
                 var cached = AppModel.LibraryPage()
                 if reset {
                     cached.items = page.items
@@ -669,7 +694,8 @@ struct LibraryView: View {
                 }
                 cached.totalCount = page.totalRecordCount
                 cached.nextStartIndex = startIndex + page.items.count
-                cached.lastPageWasFull = page.items.count >= Self.pageSize
+                cached.lastPageWasFull = page.items.count >= requestLimit
+                cached.fileLibraryRevision = snapshotRevision
                 app.cacheLibraryPage(cached, for: libraryID, searchTerm: term)
                 loadError = nil
                 return

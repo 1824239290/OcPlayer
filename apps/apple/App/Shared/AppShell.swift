@@ -119,7 +119,8 @@ struct AppShellView: View {
                         return
                     } catch {
                         app.fileLibrary.taskObservationFailed(error)
-                        return
+                        do { try await Task.sleep(for: .seconds(5)) }
+                        catch { return }
                     }
                 }
             }
@@ -630,9 +631,17 @@ private struct RegularBackChrome: ViewModifier {
     @Environment(AppModel.self) private var app
     @Environment(\.horizontalSizeClass) private var sizeClass
     let title: String?
+    var libraryID: MediaLibrary.ID? = nil
     /// 非 nil 表示本页由 `navigationDestination(isPresented:)` 呈现：返回键改走
     /// `popPresented`，并由本层补挂离场淡出（路由页的淡出在 `appRouteView`）。
     let presented: Binding<Bool>?
+
+    private var resolvedTitle: String? {
+        if let libraryID, let live = app.libraries.first(where: { $0.id == libraryID }) {
+            return live.name
+        }
+        return title
+    }
 
     func body(content: Content) -> some View {
         Group {
@@ -689,8 +698,8 @@ private struct RegularBackChrome: ViewModifier {
         ToolbarItem(placement: .navigation) {
             HStack(spacing: 10) {
                 AppShellBackButton(presented: presented)
-                if let title, !title.isEmpty {
-                    Text(title)
+                if let displayTitle = resolvedTitle, !displayTitle.isEmpty {
+                    Text(displayTitle)
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(.primary)
                 }
@@ -703,8 +712,8 @@ private struct RegularBackChrome: ViewModifier {
 
 extension View {
     /// push 页返回键 + 可选顶栏标题（常规布局自绘，compact 原样）。
-    func appShellBackChrome(title: String? = nil) -> some View {
-        modifier(RegularBackChrome(title: title, presented: nil))
+    func appShellBackChrome(title: String? = nil, libraryID: MediaLibrary.ID? = nil) -> some View {
+        modifier(RegularBackChrome(title: title, libraryID: libraryID, presented: nil))
     }
 
     /// 呈现式页面（`navigationDestination(isPresented:)`）的返回键 + 标题。
@@ -769,7 +778,7 @@ extension View {
                     .appShellBackChrome(title: item.name)
             case .library(let library):
                 LibraryView(library: library)
-                    .appShellBackChrome(title: library.name)
+                    .appShellBackChrome(title: library.name, libraryID: library.id)
             case .bangumiProgress:
                 BangumiHomeView()
                     .appShellBackChrome(title: "Bangumi 章节管理")

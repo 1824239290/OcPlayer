@@ -30,13 +30,13 @@ pub enum Provider {
     Smb(ocp_smb::Provider),
 }
 pub enum Snapshot {
-    Webdav(u64),
+    Webdav { size: u64, etag: Option<String> },
     Smb(ocp_smb::Snapshot),
 }
 impl Snapshot {
     pub fn size(&self) -> u64 {
         match self {
-            Self::Webdav(size) => *size,
+            Self::Webdav { size, .. } => *size,
             Self::Smb(st) => st.size,
         }
     }
@@ -112,7 +112,10 @@ impl Provider {
     }
     pub async fn probe(&self, relative: &str) -> Result<Snapshot, Error> {
         Ok(match self {
-            Self::Webdav(p) => Snapshot::Webdav(p.probe(relative).await?),
+            Self::Webdav(p) => {
+                let (size, etag) = p.probe(relative).await?;
+                Snapshot::Webdav { size, etag }
+            }
             Self::Smb(p) => Snapshot::Smb(p.probe(relative).await?),
         })
     }
@@ -122,8 +125,8 @@ impl Provider {
         snapshot: &Snapshot,
     ) -> Result<Reader, Error> {
         Ok(match (self, snapshot) {
-            (Self::Webdav(p), Snapshot::Webdav(size)) => {
-                Reader::Webdav(p.clone(), relative.to_owned(), *size)
+            (Self::Webdav(p), Snapshot::Webdav { size, etag }) => {
+                Reader::Webdav(p.clone(), relative.to_owned(), *size, etag.clone())
             }
             (Self::Smb(p), Snapshot::Smb(st)) => Reader::Smb(p.open(relative, Some(st)).await?),
             _ => return Err(Error::Range),
@@ -131,7 +134,7 @@ impl Provider {
     }
 }
 pub(crate) enum Reader {
-    Webdav(ocp_webdav::Provider, String, u64),
+    Webdav(ocp_webdav::Provider, String, u64, Option<String>),
     Smb(ocp_smb::Reader),
 }
 pub(crate) enum Body {
@@ -141,9 +144,10 @@ pub(crate) enum Body {
 impl Reader {
     pub async fn range(&mut self, start: u64, end: u64) -> Result<Body, Error> {
         Ok(match self {
-            Self::Webdav(p, path, size) => {
-                Body::Webdav(p.range(path, start, end, Some(*size)).await?)
-            }
+            Self::Webdav(p, path, size, etag) => Body::Webdav(
+                p.range(path, start, end, Some(*size), etag.as_deref())
+                    .await?,
+            ),
             Self::Smb(reader) => Body::Smb(Some(
                 reader
                     .read_at(

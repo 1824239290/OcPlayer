@@ -537,6 +537,82 @@ final class FileLibraryIntegrationTests: XCTestCase {
         XCTAssertTrue(reopened.extraLocalSources.isEmpty)
     }
 
+    func testNormalClosePreservesFinalProgressAndCompletedItemReplaysFromStart() async throws {
+        let tmdb = try LibraryTMDBFixture()
+        defer { tmdb.stop() }
+        let (directory, _, library, app) = try fixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let root = directory.appendingPathComponent("Media")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Movies"), withIntermediateDirectories: true)
+        let movieFile = root.appendingPathComponent("Movies/1917 (2019).mkv")
+        try Data("video".utf8).write(to: movieFile)
+
+        try await library.setup()
+        let revision = FileLibraryCoordinator.credentialRevision(key: "test-valid", apiBase: tmdb.apiBase)
+        let receipt = try await library.validate(key: "test-valid", apiBase: tmdb.apiBase, draftID: "p0-progress")
+        let created = try await library.create(
+            draftID: "p0-progress", verificationID: receipt.verificationId, credentialRevision: revision,
+            apiBase: tmdb.apiBase, source: nil, root: root, subdirectory: "Movies",
+            sourceName: "本地盘", name: "电影", type: .movies
+        )
+        try await waitForScan(library, sourceID: created.library.sourceId)
+        let page = try await library.page(.init(sourceId: created.library.sourceId, libraryId: created.library.libraryId))
+        let item = try XCTUnwrap(page.items.first)
+        let detail = try await library.detail(sourceID: item.sourceId, itemID: item.itemId)
+        let asset = try XCTUnwrap(detail.assets.first)
+
+        await app.activateFileSource(item.sourceId)
+        let previousEngine = PlaybackEngineRegistry.storedSelectionID
+        let engine = FileLibraryTestEngine()
+        PlaybackEngineRegistry.resetForTesting()
+        PlaybackEngineRegistry.register(FileLibraryTestEngine.descriptor) { engine }
+        PlaybackEngineRegistry.select(FileLibraryTestEngine.descriptor.id)
+        let controller = PlaybackController()
+        app.playback = controller
+        defer {
+            app.finishReporting()
+            controller.stopPlayback()
+            PlaybackEngineRegistry.resetForTesting()
+            if let previousEngine { PlaybackEngineRegistry.select(previousEngine) }
+            else { PlaybackEngineRegistry.clearSelection() }
+            PlaybackEngineAssembly.registerAll()
+        }
+
+        // 1. P0-1: Simulate PlayerScreen.closePlayer() order: stopPlayback() BEFORE dismissPlayer().
+        try await app.playFileLibraryItem(item, asset: asset, fromStart: false)
+        let request = try XCTUnwrap(app.presentedPlayer)
+        controller.openIfNeeded(request)
+        engine.continuation.yield(.durationChanged(.seconds(120)))
+        engine.continuation.yield(.stateChanged(.playing))
+        engine.continuation.yield(.positionChanged(.seconds(42)))
+        for _ in 0..<100 {
+            if controller.hasLoadedSource && controller.state.position == .seconds(42) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(controller.hasLoadedSource)
+
+        controller.stopPlayback()
+        XCTAssertFalse(controller.hasLoadedSource)
+        app.dismissPlayer()
+        await app.dismissFollowUpTask?.value
+
+        let savedAfterClose = try await library.detail(sourceID: item.sourceId, itemID: item.itemId).progress
+        XCTAssertEqual(try XCTUnwrap(savedAfterClose?.positionSeconds), 42, accuracy: 0.5)
+        XCTAssertEqual(savedAfterClose?.completed, false)
+
+        // 2. P0-2: Completed item replayed with explicitResumeSeconds (~duration) must restart from 0.
+        await library.record(.init(
+            sourceId: item.sourceId, itemId: item.itemId,
+            positionSeconds: 119.8, durationSeconds: 120,
+            played: true, completed: true,
+            recordedAt: Date().timeIntervalSince1970 + 10
+        )).value
+        let completedItem = try await library.detail(sourceID: item.sourceId, itemID: item.itemId).item
+        try await app.playFileLibraryItem(completedItem, asset: asset, fromStart: false, explicitResumeSeconds: 119.8)
+        let replayRequest = try XCTUnwrap(app.presentedPlayer)
+        XCTAssertNil(replayRequest.resumeSeconds)
+    }
+
     func testSMBCreationCredentialRecoveryAndErikaRangePlayback() async throws {
         let began = Date()
         func stage(_ label: String) { XCTContext.runActivity(named: "SMB \(label): \(Date().timeIntervalSince(began))s") { _ in } }
@@ -773,8 +849,25 @@ private final class LibrarySMBFixture: @unchecked Sendable {
     http.serve_forever()
     """#
     // END GENERATED SMB FIXTURE
+    private var stopped = false
     func stop() {
-        if process.isRunning { process.terminate(); process.waitUntilExit() }
+        guard !stopped else { return }
+        stopped = true
+        if process.isRunning {
+            let pid = process.processIdentifier
+            process.terminate()
+            let termDeadline = Date().addingTimeInterval(0.2)
+            while process.isRunning, Date() < termDeadline {
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            if process.isRunning, pid > 0 {
+                kill(pid, SIGKILL)
+                let killDeadline = Date().addingTimeInterval(0.2)
+                while process.isRunning, Date() < killDeadline {
+                    Thread.sleep(forTimeInterval: 0.01)
+                }
+            }
+        }
         try? FileManager.default.removeItem(atPath: directory)
     }
     deinit { stop() }

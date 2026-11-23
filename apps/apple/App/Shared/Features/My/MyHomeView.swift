@@ -177,7 +177,7 @@ struct MyHomeView: View {
                 .appShellBackChrome(title: "下载管理", presented: $showDownloads)
         }
         .navigationDestination(isPresented: $showHistory) {
-            MyViewingHistoryList(history: history, localRecords: localHistory) { app.openDetail($0) }
+            MyViewingHistoryList(history: history, localRecords: localHistory) { app.openSeriesDetail(for: $0) }
                 .appShellBackChrome(title: "观看记录", presented: $showHistory)
         }
         .coveredByPresented($showDownloads)
@@ -224,9 +224,10 @@ struct MyHomeView: View {
                 isLoading: model.history.isLoading || model.localHistory.isLoading,
                 error: model.localHistory.error ?? (model.history.scope == historyScope ? model.history.error : nil),
                 sourceName: isPreview ? "Jellyfin · 示例数据" : app.server?.profile.kind.displayName ?? app.activeFileSource.map { FileLibraryProjection.sourceKindLabel($0.kind) } ?? "本机播放",
+                isFileLibrary: app.isFileLibraryActive,
                 retry: { Task { await loadHistory() } },
                 showAll: { app.pushPresented { showHistory = true } },
-                openItem: { app.openDetail($0) }
+                openItem: { app.openSeriesDetail(for: $0) }
             )
             .id(activeCatalogScope)
         } else {
@@ -332,7 +333,7 @@ struct MyHomeView: View {
             sectionHeading("继续观看", detail: "媒体库") { app.switchSection(.home) }
             VStack(spacing: 14) {
                 ForEach(Array(app.home.resume.prefix(4))) { item in
-                    Button { app.openDetail(item) } label: {
+                    Button { app.openSeriesDetail(for: item) } label: {
                         HStack(spacing: 12) {
                             MyViewingPoster(item: item)
                             VStack(alignment: .leading, spacing: 6) {
@@ -492,7 +493,18 @@ struct MyHomeView: View {
                     parentId: nil,
                     limit: 200
                 ))
-                library = page.items.map { FileLibraryProjection.mediaItem($0) }
+                var projected = page.items.map { FileLibraryProjection.mediaItem($0) }
+                // 季级 Bangumi 绑定挂在 season.id 上，一并拉取各剧的子季供追番日历匹配。
+                for series in page.items where series.kind == .series {
+                    if let seasons = try? await app.fileLibrary.page(.init(
+                        sourceId: sourceID,
+                        parentId: series.itemId,
+                        limit: 100
+                    )) {
+                        projected.append(contentsOf: seasons.items.map { FileLibraryProjection.mediaItem($0) })
+                    }
+                }
+                library = projected
             } else {
                 library = []
             }
