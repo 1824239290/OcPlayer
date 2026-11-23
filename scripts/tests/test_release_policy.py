@@ -13,6 +13,13 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertEqual(workflow.count("ref: ${{ needs.tests.outputs.commit }}"), 2)
         self.assertNotIn('git checkout "$RELEASE_TAG"', workflow)
 
+    def test_apple_release_tests_supply_the_real_core_fixture(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("dtolnay/rust-toolchain@stable", workflow)
+        self.assertIn("targets: aarch64-apple-ios-sim,x86_64-apple-ios", workflow)
+        self.assertIn("../../scripts/test-apple-app.sh macos", workflow)
+        self.assertIn("../../scripts/test-apple-app.sh ios-simulator", workflow)
+
     def test_windows_releases_keep_apple_latest_unchanged(self):
         workflow = (ROOT / ".github/workflows/windows-release.yml").read_text(encoding="utf-8")
         commands = re.findall(r'^\s*gh release (?:create|edit) .+$', workflow, re.MULTILINE)

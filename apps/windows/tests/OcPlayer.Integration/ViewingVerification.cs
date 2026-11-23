@@ -50,6 +50,13 @@ internal static partial class Program
         for (var tick = 1; tick <= 60; tick++) sparse.Sample(tick / 60d, tick == 60 ? 1 : 0, true, 1, now.AddSeconds(tick / 60d));
         sparse.Flush();
         Assert(Math.Abs(history.Read("sparse", true).Records.Sum(x => x.Seconds) - 1) < .001, "60 Hz rendering counts full wall time when decoder positions arrive once per second");
+        var asyncFlush = new ViewingRecorder(history, "async-flush", media);
+        asyncFlush.Sample(0, 0, true, 1, now);
+        asyncFlush.Sample(1, 1, true, 1, now.AddSeconds(1));
+        asyncFlush.FlushAsync();
+        asyncFlush.Flush();
+        var reloaded = new ViewingHistory(Path.Combine(data, "viewing")).Read("async-flush", true);
+        Assert(Math.Abs(reloaded.Records.Sum(x => x.Seconds) - 1) < .001, "synchronous flush still persists the latest duration after an async flush");
         var offsets = new List<int>();
         var paged = await ViewingIntegrations.Pages(offset => { offsets.Add(offset); return Task.FromResult(JsonSerializer.SerializeToElement(new { total = 101, data = Enumerable.Range(offset, offset == 0 ? 100 : 1).Select(x => new { id = x }) })); }, default);
         Assert(paged.Length == 101 && offsets.SequenceEqual(new[] { 0, 100 }), "Bangumi collection pagination loads beyond the first hundred items");

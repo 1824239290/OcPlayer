@@ -115,6 +115,7 @@ public sealed partial class PlayerView
 
     private void RebuildDanmakuOverlay()
     {
+        _overlaySchedule.Clear();
         RecycleVisibleOverlay();
         _pendingResizeWidth = _pendingResizeHeight = _pendingResizeAt = -1;
         if (_useKernelDanmaku || _danmakuCanvas is null) return;

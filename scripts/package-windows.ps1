@@ -2,6 +2,7 @@
 param(
     [ValidateSet('x64', 'ARM64')][string]$Platform = 'x64',
     [string]$Version,
+    [int]$BuildNumber = 0,
     [string]$CoreRoot,
     [string]$VcRuntimeDirectory,
     [string]$OutputDirectory,

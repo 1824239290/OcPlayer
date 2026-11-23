@@ -194,6 +194,7 @@ internal sealed class ViewingRecorder(ViewingHistory history, string source, Dem
     private bool _playing;
     private double _savedAt;
     private readonly Dictionary<DateTime, double> _saved = [];
+    private readonly Dictionary<DateTime, double> _queued = [];
     public void ResetClock() { _time = _position = null; _playing = false; }
     public void Sample(double time, double position, bool playing, double rate, DateTimeOffset now)
     {
@@ -226,15 +227,19 @@ internal sealed class ViewingRecorder(ViewingHistory history, string source, Dem
         foreach (var (day, record) in _days)
         {
             if (_saved.GetValueOrDefault(day) == record.ActualSeconds) continue;
-            history.SaveActual(record); _saved[day] = record.ActualSeconds ?? 0;
+            history.SaveActual(record);
+            var seconds = record.ActualSeconds ?? 0;
+            _saved[day] = seconds;
+            _queued[day] = seconds;
         }
     }
     public void FlushAsync()
     {
         foreach (var (day, record) in _days)
         {
-            if (_saved.GetValueOrDefault(day) == record.ActualSeconds) continue;
-            history.SaveActualAsync(record); _saved[day] = record.ActualSeconds ?? 0;
+            if (_queued.GetValueOrDefault(day) == record.ActualSeconds) continue;
+            history.SaveActualAsync(record);
+            _queued[day] = record.ActualSeconds ?? 0;
         }
     }
 }

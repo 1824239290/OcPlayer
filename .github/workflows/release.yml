@@ -69,6 +69,10 @@ jobs:
           echo "commit=$release_commit" >> "$GITHUB_OUTPUT"
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim,x86_64-apple-ios
+
       - name: Resolve Erika version
         id: erika-version
         shell: bash
@@ -104,13 +108,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          xcodebuild \
-            -project OcPlayer.xcodeproj \
-            -scheme OcPlayer-macOS \
-            -configuration Debug \
-            -destination 'platform=macOS' \
-            -derivedDataPath .local-build/ci-release-test \
-            test
+          ../../scripts/test-apple-app.sh macos 'platform=macOS' .local-build/ci-release-test
 
       # 与 test.yml 对齐：发版门禁此前只跑 macOS，iOS 测试 target 在
       # workflow_dispatch（直接打 tag 发版）这条路径上**从未跑过**——于是发版门禁
@@ -120,20 +118,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          device="$(xcrun simctl list devices available -j \
+          udid="$(xcrun simctl list devices available -j \
+            | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')"
+          name="$(xcrun simctl list devices available -j \
             | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].name')"
-          if [[ -z "$device" || "$device" == "null" ]]; then
+          if [[ -z "$udid" || "$udid" == "null" ]]; then
             echo "No iPhone simulator available on this runner" >&2
             exit 1
           fi
-          echo "==> iOS simulator: $device"
-          xcodebuild \
-            -project OcPlayer.xcodeproj \
-            -scheme OcPlayer-iOS \
-            -configuration Debug \
-            -destination "platform=iOS Simulator,name=$device" \
-            -derivedDataPath .local-build/ci-release-test-ios \
-            test
+          echo "==> iOS simulator: $name ($udid)"
+          xcrun simctl boot "$udid" 2>/dev/null || true
+          xcrun simctl bootstatus "$udid" -b
+          ../../scripts/test-apple-app.sh ios-simulator \
+            "platform=iOS Simulator,id=$udid" .local-build/ci-release-test-ios
 
       - name: Run SwiftPM package tests
         shell: bash

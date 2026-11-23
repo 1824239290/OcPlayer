@@ -40,7 +40,8 @@ internal sealed partial class ViewingPageVerification
             for (var i = 0; i < 200 && !condition(); i++) await Task.Delay(30);
             root.UpdateLayout(); if (!condition()) throw new Exception(error);
         }
-        Button Chapter(long subject, int sort) => Descendants(root).OfType<Button>().Single(x => x.Tag is JsonElement episode && Json.Number(episode, "id") == subject * 100 + sort);
+        Button? TryChapter(long subject, int sort) => Descendants(root).OfType<Button>().SingleOrDefault(x => x.Tag is JsonElement episode && Json.Number(episode, "id") == subject * 100 + sort);
+        Button Chapter(long subject, int sort) => TryChapter(subject, sort) ?? throw new InvalidOperationException($"Chapter {subject}:{sort} not found");
         Button[] Posters() => Descendants(root).OfType<Button>().Where(x => AutomationProperties.GetName(x).StartsWith("Bangumi 条目 ")).ToArray();
         bool HasText(string value) => Descendants(root).OfType<TextBlock>().Any(x => x.Text == value);
         ContentDialog[] Dialogs() => VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot).SelectMany(x => Descendants(x.Child).Prepend(x.Child)).OfType<ContentDialog>().ToArray();
@@ -76,15 +77,16 @@ internal sealed partial class ViewingPageVerification
         try
         {
             var watching = await Mount("viewing:bangumi:3");
+            await Wait(() => Descendants(root).OfType<DropDownButton>().Count(x => AutomationProperties.GetName(x).StartsWith("Bangumi 收藏状态 ")) == 8
+                && TryChapter(1, 1) is not null && TryChapter(1, 2) is not null, "Watching page collections or chapters did not finish syncing");
             if (Descendants(root).OfType<ComboBox>().Any() || !HasText("Bangumi 章节管理")) throw new Exception("Watching page retains the old form or has no toolbar title");
-            if (Descendants(root).OfType<DropDownButton>().Count(x => AutomationProperties.GetName(x).StartsWith("Bangumi 收藏状态 ")) != 8) throw new Exception("Watching page lost collection rows");
             var first = Chapter(1, 1); var second = Chapter(1, 2);
             var firstBounds = first.TransformToVisual(root).TransformPoint(new(0, 0)); var secondBounds = second.TransformToVisual(root).TransformPoint(new(0, 0));
             await capture("bangumi-watching-initial");
             if (Math.Abs(firstBounds.Y - secondBounds.Y) > 1 || secondBounds.X <= firstBounds.X || Math.Abs(first.ActualWidth - first.ActualHeight) > 1 || first.ActualWidth != 48) throw new Exception($"Watching chapters are not rounded square tiles: first={firstBounds}, second={secondBounds}, size={first.ActualWidth}x{first.ActualHeight}");
-            Invoke(first); await Wait(() => AutomationProperties.GetName(Chapter(1, 1)).EndsWith("未看"), "Watched chapter click did not undo watched state");
-            Invoke(Chapter(1, 1)); await Wait(() => AutomationProperties.GetName(Chapter(1, 1)).EndsWith("看过"), "Unwatched chapter click did not mark watched");
-            Invoke(Named("Bangumi 看完下一集 1")); await Wait(() => AutomationProperties.GetName(Chapter(1, 7)).EndsWith("看过"), "Quick next action did not mark the next chapter");
+            Invoke(first); await Wait(() => TryChapter(1, 1) is { } button && AutomationProperties.GetName(button).EndsWith("未看"), "Watched chapter click did not undo watched state");
+            Invoke(Chapter(1, 1)); await Wait(() => TryChapter(1, 1) is { } button && AutomationProperties.GetName(button).EndsWith("看过"), "Unwatched chapter click did not mark watched");
+            Invoke(Named("Bangumi 看完下一集 1")); await Wait(() => TryChapter(1, 7) is { } button && AutomationProperties.GetName(button).EndsWith("看过"), "Quick next action did not mark the next chapter");
             if (Chapter(1, 8).IsEnabled || Named("Bangumi 看完下一集 1").IsEnabled) throw new Exception("Unaired next chapter became actionable");
             assertions.Add("Watching chapter click toggles watched state, next action advances progress and unaired chapters remain disabled");
             await Themes(watching, "bangumi-watching");
@@ -120,6 +122,7 @@ internal sealed partial class ViewingPageVerification
             assertions.Add("Bangumi remote search loads results and exposes all six search types");
 
             var detail = await Mount("viewing:subject:1");
+            await Wait(() => TryChapter(1, 7) is not null && TryChapter(1, 8) is not null, "Subject chapters did not finish loading");
             if ((int)Menu("Bangumi 收藏状态 1").Tag != 2 || (int)Menu("Bangumi 我的评分 1").Tag != 8) throw new Exception("Subject menus do not reflect the fetched account state");
             if (!HasText("英文：A longer alternate title that wraps over several lines")) throw new Exception("Subject infobox array values were not decoded");
             var cells = Descendants(root).OfType<Border>().Where(x => x.Tag is JsonElement field && Json.Text(field, "key").Length > 0).ToArray();
@@ -130,7 +133,7 @@ internal sealed partial class ViewingPageVerification
             Select((MenuFlyout)Menu("Bangumi 我的评分 1").Flyout, "未评分"); await Wait(() => (int)Menu("Bangumi 我的评分 1").Tag == 0, "Rating could not be withdrawn");
             Select((MenuFlyout)Menu("Bangumi 收藏状态 1").Flyout, "想看"); await Wait(() => (int)Menu("Bangumi 收藏状态 1").Tag == 1, "Subject collection selection did not persist");
             Invoke(Named("刷新 Bangumi 详情与章节")); await Wait(() => (int)Menu("Bangumi 我的评分 1").Tag == 0 && (int)Menu("Bangumi 收藏状态 1").Tag == 1, "Refresh reset the saved collection or withdrawn score");
-            Select((MenuFlyout)Chapter(1, 7).ContextFlyout, "看到此集"); await Wait(() => AutomationProperties.GetName(Chapter(1, 7)).EndsWith("看过"), "Subject batch chapter action did not refresh");
+            Select((MenuFlyout)Chapter(1, 7).ContextFlyout, "看到此集"); await Wait(() => TryChapter(1, 7) is { } button && AutomationProperties.GetName(button).EndsWith("看过"), "Subject batch chapter action did not refresh");
             Invoke(Named("MoviePilot 下载 Bangumi 条目 1")); if (!routes.Last().StartsWith("viewing:resources:")) throw new Exception("Subject MoviePilot download route is missing");
             assertions.Add("Subject reflects fetched collection and score; rating withdrawal, collection changes, refresh, chapter context actions and MoviePilot navigation work");
             await Themes(detail, "bangumi-subject");
