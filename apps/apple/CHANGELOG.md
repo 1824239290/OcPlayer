@@ -5,9 +5,11 @@
 ## [Unreleased]
 
 
-## [0.4.0] · 2026-11-22 · 共享 Rust Core 正式启用、liberika v0.3.8、弹幕内核描边与投影、观影空间
+## [0.4.0] · 2026-11-25 · 共享 Rust Core 正式启用、liberika v0.3.8 音频修复版、弹幕内核描边与投影、观影空间
 
 ### 改动
+
+- **切换 liberika 内核至自有仓库 `1824239290/Erika` `v0.3.8`（`ca9732f`，修复短帧音频卡顿/断音）**（2026-11-25）。包含上游 #276 音频泵送修复：presenter 音频泵送与 worker 预填充均改为按解码 PCM 时长限流，解决 Dolby TrueHD 等短帧音频在 60Hz 刷新、倍速切换及跳转下的欠载与断音问题；Apple `Config/Erika.version` 统一管理 `ERIKA_REPO` 与 `ERIKA_VERSION`，同步更新 `erika-v0.3.8.sha256`、CI 缓存键与 Windows `Kernel.version.json`。
 
 - **Apple 正式包（macOS / iOS）启用共享 Rust Core**（2026-11-22）。macOS 打包嵌入 `libocp_ffi.dylib` 并自底向上严格签名，iOS 打包静态链接 `OcPlayerCore.xcframework`（`aarch64-apple-ios`），两端 `Info.plist` 统一开启 `OcpCoreEnabled = true`。Rust Core HTTP 层新增系统根证书支持（`rustls-tls-native-roots` + `webpki-roots`）与 macOS 系统代理（`system-proxy`）；C FFI 全部 12 个导出入口补齐 `catch_unwind` 与 NUL 字节错误返回保护；配置备份同步补齐弹幕 `outlineWidth` 与 `shadowStyle` 并兼容旧版备份文件。
 

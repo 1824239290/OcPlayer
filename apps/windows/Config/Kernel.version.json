@@ -1,7 +1,7 @@
 {
-  "repository": "https://github.com/AimesSoft/liberika.git",
+  "repository": "https://github.com/1824239290/Erika.git",
   "tag": "v0.3.8",
   "version": "0.3.8",
-  "commit": "b9881a72dc6cb822865c74858c45ce2d4c8d4960",
-  "windowsX64ReleaseSha256": "541aef337b78c54230fd84ed709e58b253a13b91686fe8c8272df470e5d8f05c"
+  "commit": "ca9732f746d85d9820cce7a79d829396c627ef75",
+  "windowsX64ReleaseSha256": "7a4be11761901de0099bf484afd5ea311e445a2f0ef50cb477fc5d5cb2decc9f"
 }

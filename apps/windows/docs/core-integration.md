@@ -15,8 +15,8 @@ OcPlayer/core/
 OcPlayer/apps/windows/
 ```
 
-内核版本固定在 `Config/Kernel.version.json`：官方 `AimesSoft/liberika` 的 **v0.3.8**，
-提交 `b9881a72dc6cb822865c74858c45ce2d4c8d4960`。准备 Windows LGPL 原生依赖：
+内核版本固定在 `Config/Kernel.version.json`：自有 fork `1824239290/Erika` 的 **v0.3.8**，
+提交 `ca9732f746d85d9820cce7a79d829396c627ef75`（基于上游 `AimesSoft/liberika` `main`，含短帧音频泵送修复 #276）。准备 Windows LGPL 原生依赖：
 
 ```powershell
 .\Scripts\prepare-kernel.ps1 `

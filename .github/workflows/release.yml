@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Apple release tag, for example v0.3.1 (Windows uses its separate workflow)"
+        description: "Unified release tag (macOS + iOS + Windows), for example v0.4.0"
         required: true
 
 permissions:
@@ -33,6 +33,7 @@ jobs:
     outputs:
       commit: ${{ steps.release-source.outputs.commit }}
       tag: ${{ steps.release-source.outputs.tag }}
+      windows_version: ${{ steps.release-source.outputs.windows_version }}
     env:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
@@ -57,7 +58,8 @@ jobs:
         working-directory: .
         run: |
           set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.-]+)?$ ]] || { echo 'Invalid Apple release tag' >&2; exit 2; }
+          [[ "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)([-+][A-Za-z0-9.-]+)?$ ]] || { echo 'Invalid release tag' >&2; exit 2; }
+          windows_version="${BASH_REMATCH[1]}"
           git fetch --tags --force origin
           if ! git rev-parse -q --verify "refs/tags/$RELEASE_TAG" >/dev/null; then
             echo "Tag $RELEASE_TAG does not exist; push it first or create it on the commit to release" >&2
@@ -68,6 +70,7 @@ jobs:
           test -d apps/apple || { echo 'Use the historical tag workflow for pre-monorepo releases' >&2; exit 2; }
           echo "commit=$release_commit" >> "$GITHUB_OUTPUT"
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "windows_version=$windows_version" >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@stable
         id: rust
@@ -419,3 +422,41 @@ jobs:
         run: |
           set -euo pipefail
           gh release upload "$RELEASE_TAG" dist/* --clobber
+
+  windows-build:
+    name: Build Windows x64
+    needs: tests
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      ref: ${{ needs.tests.outputs.commit }}
+      version: ${{ needs.tests.outputs.windows_version }}
+      artifact-name: OcPlayer-${{ needs.tests.outputs.tag }}-Windows-x64
+
+  windows-publish:
+    name: Upload Windows x64 to Release
+    # 排在 macOS 之后：Release 由 macOS job 创建，这里只上传，避免并发建 release 竞态。
+    needs: [tests, macos, windows-build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.tests.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: OcPlayer-${{ env.RELEASE_TAG }}-Windows-x64
+          path: artifacts
+      - name: Upload Windows installer to GitHub Release
+        shell: bash
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mapfile -t installers < <(find artifacts -name '*-Setup.exe' -type f)
+          [[ "${#installers[@]}" == 1 ]] || { echo 'Expected one verified Windows installer' >&2; exit 1; }
+          installer="${installers[0]}"
+          checksum_file="$(dirname "$installer")/SHA256SUMS-windows.txt"
+          (cd "$(dirname "$installer")" && sha256sum "$(basename "$installer")" > "$(basename "$checksum_file")")
+          gh release upload "$RELEASE_TAG" "$installer" "$checksum_file" --clobber

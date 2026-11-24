@@ -10,10 +10,13 @@ class ReleasePolicyTests(unittest.TestCase):
     def test_apple_packaging_uses_the_tested_commit(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("commit: ${{ steps.release-source.outputs.commit }}", workflow)
-        self.assertEqual(workflow.count("ref: ${{ needs.tests.outputs.commit }}"), 2)
+        self.assertEqual(workflow.count("ref: ${{ needs.tests.outputs.commit }}"), 3)
         self.assertNotIn('git checkout "$RELEASE_TAG"', workflow)
         self.assertIn('--target "${{ needs.tests.outputs.commit }}" --verify-tag', workflow)
         self.assertNotIn('--target "$GITHUB_SHA"', workflow)
+        self.assertIn("uses: ./.github/workflows/windows-build.yml", workflow)
+        self.assertIn("needs: [tests, macos, windows-build]", workflow)
+        self.assertIn("SHA256SUMS-windows.txt", workflow)
 
     def test_apple_release_gate_exercises_rust_core_and_preserves_erika_cache(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")

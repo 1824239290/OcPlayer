@@ -29,7 +29,7 @@ runs:
           apps/apple/Vendor/downloads
           apps/apple/Vendor/extracted
           apps/apple/Packages/ErikaKit/Vendor/Erika.xcframework
-        key: monorepo-erika-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.erika.outputs.version }}
+        key: monorepo-erika-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.erika.outputs.version }}-${{ hashFiles('apps/apple/Config/Erika.version', 'apps/apple/Scripts/erika-*.sha256') }}
 
     - name: Fetch Erika kernel
       shell: bash

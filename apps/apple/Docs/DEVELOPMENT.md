@@ -64,7 +64,7 @@ CI（`.github/workflows/test.yml`）在 push / PR 上跑测试门禁——macOS 
 
 ## liberika 内核（原 Erika）
 
-内核取自上游 [AimesSoft/liberika](https://github.com/AimesSoft/liberika)（2026-10-25 起 0.3.0 更名 liberika，C ABI 仍为 `erika_*`）官方 release（钉点唯一事实源是 `Config/Erika.version`）。当前钉 **[v0.3.8](https://github.com/AimesSoft/liberika/releases/tag/v0.3.8)**。官方 macOS/iOS 资产 SHA-256 固定在 `Scripts/erika-v0.3.8.sha256`，C 头与生成的 Swift 版本同步更新。
+内核默认取自自有 fork [1824239290/Erika](https://github.com/1824239290/Erika)（基于上游 [AimesSoft/liberika](https://github.com/AimesSoft/liberika)，2026-10-25 起 0.3.0 更名 liberika，C ABI 仍为 `erika_*`；仓库与版本钉点唯一事实源是 `Config/Erika.version`）。当前钉 **[v0.3.8](https://github.com/1824239290/Erika/releases/tag/v0.3.8)**（commit `ca9732f`，含短帧音频泵送修复 `AimesSoft/liberika#276`）。macOS/iOS 资产 SHA-256 固定在 `Scripts/erika-v0.3.8.sha256`，C 头与生成的 Swift 版本同步更新。
 
 `ErikaOpenOptions.start_position_micros` 占用旧保留槽位，结构仍为 48 字节；当前 App 显式传 0，继续通过现有 ready 后 seek 流程续播。上采样现在可异步构建管线，渲染回归使用持续有效的片源并等待 `building` 完成，然后验证实际上采样帧数。密集字幕与双端验收见 `Docs/reviews/2026-11-06-kernel-upgrade/UPGRADE_REPORT.md`。
 
