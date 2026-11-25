@@ -24,19 +24,47 @@ struct JellyfinSettingsView: View {
         // 2026-10-22（B 方案）：设置页整体脱离 `Form`，改成 `ScrollView` + 玻璃卡片流
         // ——与 MoviePilot 下载页同一套承载；一段 = 一张 `SettingsGlassSection`。
         SettingsGlassPage {
-            SettingsGlassSection("当前服务器") {
-                KeyValueRow(label: "名称", value: app.server?.profile.serverName ?? "—")
-                SettingsGlassDivider()
-                KeyValueRow(
-                    label: "地址",
-                    value: (app.serverEndpointURL ?? app.server?.profile.baseURL)?.absoluteString ?? "—"
-                )
-                if let profile = app.server?.profile, !profile.addresses.isEmpty {
-                    serverAddressNote(profile)
+            if let source = app.activeFileSource {
+                SettingsGlassSection("当前文件媒体库") {
+                    KeyValueRow(label: "名称", value: source.displayName)
+                    SettingsGlassDivider()
+                    KeyValueRow(label: "类型", value: FileLibraryProjection.sourceKindLabel(source.kind))
+                    SettingsGlassDivider()
+                    if source.kind == "localFolder" {
+                        KeyValueRow(label: "目录", value: "本地多目录（共 \(app.libraries.count) 个分类）")
+                    } else {
+                        KeyValueRow(label: "地址", value: source.rootPath)
+                    }
+                    SettingsGlassDivider()
+                    SettingsActionRow("管理分类、扫描与刮削…", systemImage: "slider.horizontal.3") {
+                        app.openFileLibraryManagement()
+                    }
+                    SettingsGlassDivider()
+                    SettingsActionRow("添加分类目录…", systemImage: "folder.badge.plus") {
+                        app.addFileLibraryDraft = FileLibraryDraft(sourceID: source.sourceId)
+                    }
+                }
+            } else {
+                SettingsGlassSection("当前服务器") {
+                    KeyValueRow(label: "名称", value: app.server?.profile.serverName ?? "—")
+                    SettingsGlassDivider()
+                    KeyValueRow(
+                        label: "地址",
+                        value: (app.serverEndpointURL ?? app.server?.profile.baseURL)?.absoluteString ?? "—"
+                    )
+                    if let profile = app.server?.profile, !profile.addresses.isEmpty {
+                        serverAddressNote(profile)
+                    }
                 }
             }
 
-            if !app.store.profiles.isEmpty {
+            SettingsGlassSection("媒体来源") {
+                SettingsActionRow("切换媒体来源或添加文件媒体库…", systemImage: "externaldrive") {
+                    app.isMediaSourcesPresented = true
+                }
+            }
+
+            if !app.store.profiles.isEmpty && !app.isFileLibraryActive {
                 SettingsGlassSection("启动") {
                     SettingsPickerRow("启动时默认服务器", selection: defaultServerBinding) {
                         Text("上次使用的服务器").tag(String?.none)
@@ -62,13 +90,15 @@ struct JellyfinSettingsView: View {
                 ) {
                     app.reconnectFlow()
                 }
-                SettingsGlassDivider()
-                SettingsActionRow(
-                    "退出 Jellyfin",
-                    systemImage: "rectangle.portrait.and.arrow.right",
-                    role: .destructive
-                ) {
-                    confirmSignOut = true
+                if app.server != nil {
+                    SettingsGlassDivider()
+                    SettingsActionRow(
+                        "退出 Jellyfin",
+                        systemImage: "rectangle.portrait.and.arrow.right",
+                        role: .destructive
+                    ) {
+                        confirmSignOut = true
+                    }
                 }
             }
         }

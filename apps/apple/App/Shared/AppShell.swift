@@ -65,6 +65,7 @@ struct AppShellView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var fileLibraryRefreshTask: Task<Void, Never>?
 
     var body: some View {
         layout
@@ -74,7 +75,7 @@ struct AppShellView: View {
             // 口径跟**内容**层（`contentSizeClass`），不跟标签栏层：iPad 的内容是
             // iPad 版式，留白就该是 52pt；跟着标签栏的紧凑档走会变成 22pt 的错位。
             .environment(\.contentLeading, contentLeading)
-            .environment(\.imageCacheScope, app.server?.profile.imageCacheScope)
+            .environment(\.imageCacheScope, app.activeImageCacheScope)
             // 背景挂在 AppShell 根节点，分区内容重建时不销毁轮播视图。
             // 仅 macOS：iOS 的导航栈宿主自带不透明底，垫在后面的层
             // 到不了屏幕——iOS 的首页轮播挂在首页 Tab 栈内（见 compactLayout）。
@@ -86,6 +87,61 @@ struct AppShellView: View {
             // 冷启动直奔别的 Tab / 进设置子页就没人为它装载，那些页面整个会话都停在
             // 纯色底。触发键变化（换会话 / 换地址 / 首页数据到位可补救）会自动重跑。
             .task(id: app.ambienceTrigger) { await app.runAmbienceCarousel() }
+            // 文件媒体库后台刮削恢复：仅在当前活跃来源是文件库时运行。
+            .task(id: fileLibraryOnlineTaskKey) {
+                guard let sourceID = app.activeFileSourceID else { return }
+                await app.fileLibrary.resumeOnlineWork(
+                    sourceID: sourceID,
+                    key: app.tmdb.rawAPIKey,
+                    apiBase: app.fileLibraryAPIBase,
+                    language: app.tmdb.language
+                )
+            }
+            // 文件媒体库扫描 / 刮削任务观察：有进展时即时刷新首页与库页海报墙。
+            .task(id: fileLibraryPollTaskKey) {
+                guard let sourceID = app.activeFileSourceID else { return }
+                var checkpoint: String?
+                while !Task.isCancelled {
+                    do {
+                        async let jobs = app.fileLibrary.jobs(sourceID: sourceID)
+                        async let scrapes = app.fileLibrary.scrapes(sourceID: sourceID)
+                        let snapshots = try await (jobs, scrapes)
+                        guard !Task.isCancelled, app.activeFileSourceID == sourceID else { return }
+                        let latest = (snapshots.0.map(\.fileLibrarySnapshotKey) + snapshots.1.map(\.fileLibrarySnapshotKey))
+                            .joined(separator: "\0")
+                        if checkpoint != nil, checkpoint != latest {
+                            app.fileLibrary.metadataDidChange()
+                        }
+                        checkpoint = latest
+                        let isBusy = snapshots.0.contains(where: \.fileLibraryIsActive)
+                            || snapshots.1.contains(where: \.fileLibraryIsActive)
+                        try await Task.sleep(for: .seconds(isBusy ? 2 : 5))
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        app.fileLibrary.taskObservationFailed(error)
+                        do { try await Task.sleep(for: .seconds(5)) }
+                        catch { return }
+                    }
+                }
+            }
+            .onChange(of: app.fileLibrary.metadataRevision) { _, _ in
+                fileLibraryRefreshTask?.cancel()
+                guard let sourceID = app.activeFileSourceID else {
+                    fileLibraryRefreshTask = nil
+                    return
+                }
+                fileLibraryRefreshTask = Task {
+                    do { try await Task.sleep(for: .milliseconds(300)) }
+                    catch { return }
+                    guard !Task.isCancelled, app.activeFileSourceID == sourceID else { return }
+                    await app.handleFileLibraryCatalogChanged(sourceID: sourceID)
+                }
+            }
+            .onDisappear {
+                fileLibraryRefreshTask?.cancel()
+                fileLibraryRefreshTask = nil
+            }
             // 自动化深链（Debug-only）：`OCPLAYER_START_ROUTE` 指定的 push 页 /
             // 设置子页在这里落地——挂 AppShell 而不挂 RootView，是因为目标页依赖
             // 「布局已定型、isCompact 已设定」这个前提（push 按它分派栈）。
@@ -93,6 +149,15 @@ struct AppShellView: View {
             // 两段式换页要读 reduceMotion 决定是否直切，AppModel 无环境，注入副本。
             .onAppear { app.reduceMotion = reduceMotion }
             .onChange(of: reduceMotion) { _, newValue in app.reduceMotion = newValue }
+    }
+
+    private var fileLibraryOnlineTaskKey: String {
+        guard let sourceID = app.activeFileSourceID else { return "" }
+        return "\(sourceID)|\(app.fileLibraryCredentialRevision)|\(app.tmdb.language)|\(app.fileLibrary.configurationRevision)"
+    }
+
+    private var fileLibraryPollTaskKey: String {
+        app.activeFileSourceID ?? ""
     }
 
     /// **标签栏那一层**用的尺寸类（`TabView` 自己读它）。
@@ -580,9 +645,17 @@ private struct RegularBackChrome: ViewModifier {
     @Environment(AppModel.self) private var app
     @Environment(\.horizontalSizeClass) private var sizeClass
     let title: String?
+    var libraryID: MediaLibrary.ID? = nil
     /// 非 nil 表示本页由 `navigationDestination(isPresented:)` 呈现：返回键改走
     /// `popPresented`，并由本层补挂离场淡出（路由页的淡出在 `appRouteView`）。
     let presented: Binding<Bool>?
+
+    private var resolvedTitle: String? {
+        if let libraryID, let live = app.libraries.first(where: { $0.id == libraryID }) {
+            return live.name
+        }
+        return title
+    }
 
     func body(content: Content) -> some View {
         Group {
@@ -639,8 +712,8 @@ private struct RegularBackChrome: ViewModifier {
         ToolbarItem(placement: .navigation) {
             HStack(spacing: 10) {
                 AppShellBackButton(presented: presented)
-                if let title, !title.isEmpty {
-                    Text(title)
+                if let displayTitle = resolvedTitle, !displayTitle.isEmpty {
+                    Text(displayTitle)
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(.primary)
                 }
@@ -653,8 +726,8 @@ private struct RegularBackChrome: ViewModifier {
 
 extension View {
     /// push 页返回键 + 可选顶栏标题（常规布局自绘，compact 原样）。
-    func appShellBackChrome(title: String? = nil) -> some View {
-        modifier(RegularBackChrome(title: title, presented: nil))
+    func appShellBackChrome(title: String? = nil, libraryID: MediaLibrary.ID? = nil) -> some View {
+        modifier(RegularBackChrome(title: title, libraryID: libraryID, presented: nil))
     }
 
     /// 呈现式页面（`navigationDestination(isPresented:)`）的返回键 + 标题。
@@ -719,7 +792,7 @@ extension View {
                     .appShellBackChrome(title: item.name)
             case .library(let library):
                 LibraryView(library: library)
-                    .appShellBackChrome(title: library.name)
+                    .appShellBackChrome(title: library.name, libraryID: library.id)
             case .bangumiProgress:
                 BangumiHomeView()
                     .appShellBackChrome(title: "Bangumi 章节管理")

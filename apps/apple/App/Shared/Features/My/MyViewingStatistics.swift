@@ -126,9 +126,13 @@ struct MyViewingStatistics {
         }.map(MyViewingEntry.init)
         for (key, sessions) in grouped {
             guard let latest = sessions.max(by: { $0.watchedAt < $1.watchedAt }) else { continue }
-            var entry = MyViewingEntry(latest, completed: completed.contains(key))
+            let totalSeconds = sessions.reduce(0) { $0 + $1.seconds }
+            let isFileCompleted = key.source.hasPrefix("file-library:")
+                && (latest.item.playState?.played == true
+                    || (latest.item.runtimeSeconds.map { $0 > 0 && totalSeconds >= $0 * 0.85 } ?? false))
+            var entry = MyViewingEntry(latest, completed: completed.contains(key) || isFileCompleted)
             entry.id = "app:\(key.source):\(key.item):\(key.day.timeIntervalSince1970)"
-            entry.actualSeconds = sessions.reduce(0) { $0 + $1.seconds }
+            entry.actualSeconds = totalSeconds
             // Server parent enrichment may supply the genre missing from a playback DTO.
             if entry.item.genres.isEmpty,
                let serverRecord = history.records.first(where: { $0.item.id == latest.item.id && latest.sourceID == history.sourceID }) {

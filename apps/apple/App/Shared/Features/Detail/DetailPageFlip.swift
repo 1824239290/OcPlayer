@@ -817,11 +817,21 @@ struct DetailPageArtScreen: View {
                     .lineLimit(1)
             }
             metaRow
+            if compact {
+                DetailExternalLinksView(item: model.shown, selectedSeason: selectedSeason)
+                    .opacity(model.detail == nil ? 0 : 1)
+                    .motion(Motion.standard, value: model.detail != nil)
+            }
             if !genres.isEmpty {
                 tagChips
                     .padding(.top, 2)
             }
         }
+    }
+
+    private var selectedSeason: MediaItem? {
+        guard let id = model.selectedSeasonID else { return nil }
+        return model.seasons.first { $0.id == id }
     }
 
     /// 原文标题：与条目名不同才显示（番剧库多为日文原名）。
@@ -862,6 +872,9 @@ struct DetailPageArtScreen: View {
                     .padding(.vertical, 2)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
                     .foregroundStyle(.secondary)
+            }
+            if !compact {
+                DetailExternalLinksView(item: model.shown, selectedSeason: selectedSeason)
             }
         }
         .font(.subheadline)

@@ -1,6 +1,6 @@
 # Platform packaging
 
-The ABI has two Apple delivery forms:
+The ABI has three Apple delivery forms:
 
 The workspace includes `Cargo.lock`; build and verification scripts use
 `--locked` so a clean checkout retains the validated dependency resolution.
@@ -18,13 +18,38 @@ The workspace includes `Cargo.lock`; build and verification scripts use
   both macOS architectures for a universal Release app. Copy that file into the app bundle's `Contents/Frameworks` (or
   `Frameworks` on iOS) and keep the checked-in `include/ocplayer_core.h` beside
   the artifact for native consumers.
+- `Scripts/build-ios-core-xcframework.sh` builds the static iOS device
+  `OcPlayerCore.xcframework` (`aarch64-apple-ios`) staged under
+  `bindings/apple/OcPlayerCore/Vendor/OcPlayerCore.xcframework`. `Package.swift`
+  detects that XCFramework automatically and links `OcPlayerCoreFFI` statically
+  into the iOS device release executable without requiring an embedded dylib.
+  `apps/apple/Scripts/package-ios.sh` drives this build and verifies the linked
+  `ocp_core_create` symbol and third-party license notices.
 
-The source Swift package searches `OCP_CORE_LIBRARY_PATH` first, then the app's
-private frameworks/resources directories. The generated static package directly
-links the ABI through `OcPlayerCoreFFI`; it does not require exported executable
-symbols or an embedded dylib. Both support an explicit library path override.
-Enable Core through `OCP_CORE_ENABLED=1` or the `OcpCoreEnabled` bundle flag after
-including the matching library. An explicit `0` remains a comparison fallback.
+On macOS and iOS Simulator development/test builds, the source Swift package
+searches `OCP_CORE_LIBRARY_PATH` first, then the app's private frameworks and
+resources directories. When `Vendor/OcPlayerCore.xcframework` is present, the
+package directly links the ABI through `OcPlayerCoreFFI` without requiring
+exported executable symbols or an embedded dylib. Enable Core through
+`OCP_CORE_ENABLED=1` or the `OcpCoreEnabled` bundle flag after including the
+matching library. An explicit `0` remains a comparison fallback; file libraries
+call Core independently of this existing media-server migration switch.
+
+File-library simulator verification (with a booted simulator and Python
+containing `impacket==0.13.0`):
+
+```sh
+Scripts/test-ios-file-library.py SIMULATOR_UDID --smb-python /path/to/venv/bin/python
+```
+
+This builds and signs the ordinary iOS test host, starts the shared SMB fixture
+on the Mac using its unchanged source, and forwards its loopback addresses to
+the test process. TMDB and WebDAV fixtures run inside the test host. The selected
+tests include local movies/TV/S0, offline snapshots/progress, credential recovery,
+actual SMB/WebDAV Erika open and seek, and server progress/source regressions.
+The SMB host test reports a skip when run without the dedicated fixture; that
+skip is not protocol coverage. These fixtures do not replace physical-device
+directory grants or real NAS/SMB3-encryption acceptance.
 
 Static release verification:
 

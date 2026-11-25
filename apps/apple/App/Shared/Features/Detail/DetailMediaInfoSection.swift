@@ -1,6 +1,7 @@
 import AppDesignKit
 import CoreModel
 import JellyfinKit
+import OcPlayerCore
 import SwiftUI
 
 /// 详情页内嵌的「媒体信息」区块：展示**当前条目 / 当前选中集**的文件级媒体信息。
@@ -23,6 +24,8 @@ struct DetailMediaInfoSection: View {
 
     /// 本次停留期间的条目 → 媒体信息缓存：来回点选集不重拉、不闪 loading。
     @State private var cache: [MediaItem.ID: MediaFileInfo] = [:]
+    /// 文件媒体库的物理文件资产缓存（用于展示文件路径、大小、可用状态及多版本起播）。
+    @State private var fileAssetsCache: [MediaItem.ID: [OcpFileLibrary.Asset]] = [:]
     /// 拉过但确认没有媒体源的条目（目录 / 老服务端），同样不重拉。
     @State private var emptyIDs: Set<MediaItem.ID> = []
     /// 正在拉的条目。用 id 而不是 Bool：切集时旧任务被取消，它的收尾不能把
@@ -35,24 +38,34 @@ struct DetailMediaInfoSection: View {
 
     var body: some View {
         if let item {
+            let isKnownEmpty = emptyIDs.contains(item.id)
+                && (fileAssets?.isEmpty ?? true)
+                && info == nil
+                && !isLoading
+                && errorMessage(for: item) == nil
             VStack(alignment: .leading, spacing: 0) {
-                header
-                    .padding(.top, 26)
-                    .padding(.bottom, 12)
-                sectionBody(for: item)
+                if !isKnownEmpty {
+                    header
+                        .padding(.top, 26)
+                        .padding(.bottom, 12)
+                    sectionBody(for: item)
+                }
             }
             .padding(.horizontal, horizontalInset)
-            .task(id: item.id) { await load(item) }
+            .task(id: "\(item.id)#\(app.isFileLibraryActive ? app.fileLibrary.catalogRevision : 0)") {
+                await load(item, force: app.isFileLibraryActive && fileAssetsCache[item.id] != nil)
+            }
         }
     }
 
     // MARK: - 区块头
 
     private var header: some View {
-        HStack(spacing: 10) {
+        let count = app.isFileLibraryActive ? (fileAssets?.count ?? 0) : (info?.sourceCount ?? 0)
+        return HStack(spacing: 10) {
             Text("媒体信息")
                 .font(.title3.weight(.bold))
-            if let count = info?.sourceCount, count > 1 {
+            if count > 1 {
                 Text("共 \(count) 个版本")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -71,7 +84,10 @@ struct DetailMediaInfoSection: View {
 
     @ViewBuilder
     private func sectionBody(for item: MediaItem) -> some View {
-        if let info {
+        if let assets = fileAssets, !assets.isEmpty {
+            fileAssetsContent(assets, item: item)
+                .transition(.section)
+        } else if let info {
             content(info)
                 .transition(.section)
         } else if isLoading {
@@ -98,12 +114,66 @@ struct DetailMediaInfoSection: View {
         return cache[item.id]
     }
 
+    private var fileAssets: [OcpFileLibrary.Asset]? {
+        guard let item else { return nil }
+        return fileAssetsCache[item.id]
+    }
+
+    private func fileAssetsContent(_ assets: [OcpFileLibrary.Asset], item: MediaItem) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(Array(assets.enumerated()), id: \.element.id) { index, asset in
+                if index > 0 { Divider() }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text(assets.count > 1 ? "版本 \(index + 1)" : "文件")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        if !asset.available {
+                            Text("文件不可用")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                        Spacer(minLength: 0)
+                        if assets.count > 1, asset.available {
+                            Button("播放此版本") {
+                                app.play(item, resumeSeconds: item.playState?.positionSeconds, assetID: asset.assetId)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    EqualRowHeightGrid(minColumnWidth: 280, horizontalSpacing: 8, verticalSpacing: 8) {
+                        infoRow("路径", asset.relativePath)
+                        if let size = Int(exactly: asset.size).flatMap(MediaInfoLabel.size) {
+                            infoRow("大小", size)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .liquidGlassCard()
+    }
+
+    private struct InfoRowEntry: Identifiable {
+        let id: String
+        let label: String
+        let value: String
+    }
+
+    private struct InfoGroupEntry: Identifiable {
+        let title: String
+        let rows: [InfoRowEntry]
+        var id: String { title }
+    }
+
     private func content(_ info: MediaFileInfo) -> some View {
         let groups = mediaGroups(info)
         return VStack(alignment: .leading, spacing: 14) {
-            ForEach(groups.indices, id: \.self) { index in
+            ForEach(Array(groups.enumerated()), id: \.element.id) { index, entry in
                 if index > 0 { Divider() }
-                group(groups[index])
+                group(entry)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -114,32 +184,41 @@ struct DetailMediaInfoSection: View {
         .liquidGlassCard()
     }
 
-    private func mediaGroups(_ info: MediaFileInfo) -> [(title: String, rows: [(label: String, value: String)])] {
-        var groups: [(title: String, rows: [(label: String, value: String)])] = []
+    private func makeRows(_ title: String, _ pairs: [(label: String, value: String)]) -> [InfoRowEntry] {
+        var counts: [String: Int] = [:]
+        return pairs.map { pair in
+            let n = counts[pair.label, default: 0]
+            counts[pair.label] = n + 1
+            return InfoRowEntry(id: "\(title)#\(pair.label)#\(n)", label: pair.label, value: pair.value)
+        }
+    }
+
+    private func mediaGroups(_ info: MediaFileInfo) -> [InfoGroupEntry] {
+        var groups: [InfoGroupEntry] = []
         if let video = info.video {
             let rows = videoRows(video)
-            if !rows.isEmpty { groups.append(("视频", rows)) }
+            if !rows.isEmpty { groups.append(.init(title: "视频", rows: makeRows("视频", rows))) }
         }
         if !info.audioTracks.isEmpty {
-            groups.append(("音频", audioRows(info.audioTracks)))
+            groups.append(.init(title: "音频", rows: makeRows("音频", audioRows(info.audioTracks))))
         }
         if !info.subtitleTracks.isEmpty {
-            groups.append(("字幕", subtitleRows(info.subtitleTracks)))
+            groups.append(.init(title: "字幕", rows: makeRows("字幕", subtitleRows(info.subtitleTracks))))
         }
         let fileRows = fileRows(info)
-        if !fileRows.isEmpty { groups.append(("文件", fileRows)) }
+        if !fileRows.isEmpty { groups.append(.init(title: "文件", rows: makeRows("文件", fileRows))) }
         return groups
     }
 
     /// 一组「标签 + 值」行：组名 + 宽屏两列（同行等高）/ 紧凑单列的网格。
-    private func group(_ group: (title: String, rows: [(label: String, value: String)])) -> some View {
+    private func group(_ group: InfoGroupEntry) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(group.title)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.secondary)
             EqualRowHeightGrid(minColumnWidth: 280, horizontalSpacing: 8, verticalSpacing: 8) {
-                ForEach(group.rows.indices, id: \.self) { index in
-                    infoRow(group.rows[index].label, group.rows[index].value)
+                ForEach(group.rows) { row in
+                    infoRow(row.label, row.value)
                 }
             }
         }
@@ -257,6 +336,32 @@ struct DetailMediaInfoSection: View {
     /// 所以每个写回点都比一次「当前正在拉的是不是我」——快速连点选集时，
     /// 旧请求回来不能把新选中集的 loading 清掉、也不能写入错误。
     private func load(_ target: MediaItem, force: Bool = false) async {
+        if let sourceID = app.activeFileSourceID {
+            if !force, fileAssetsCache[target.id] != nil || emptyIDs.contains(target.id) { return }
+            loadingID = target.id
+            failedID = nil
+            errorMessage = nil
+            defer {
+                if loadingID == target.id { loadingID = nil }
+            }
+            do {
+                let detail = try await app.fileLibrary.detail(sourceID: sourceID, itemID: target.id)
+                guard !Task.isCancelled, loadingID == target.id, app.activeFileSourceID == sourceID else { return }
+                if detail.assets.isEmpty {
+                    fileAssetsCache[target.id] = nil
+                    emptyIDs.insert(target.id)
+                } else {
+                    emptyIDs.remove(target.id)
+                    fileAssetsCache[target.id] = detail.assets
+                }
+            } catch is CancellationError {
+            } catch {
+                guard !Task.isCancelled, loadingID == target.id else { return }
+                failedID = target.id
+                errorMessage = error.localizedDescription
+            }
+            return
+        }
         guard let server = app.server else { return }
         if !force, cache[target.id] != nil || emptyIDs.contains(target.id) { return }
 

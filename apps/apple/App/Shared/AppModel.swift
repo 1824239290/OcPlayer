@@ -43,6 +43,34 @@ final class AppModel {
     var phase: Phase = .boot
 
     let store: ServerStore
+    let fileLibrary: FileLibraryCoordinator
+    var activeFileSourceID: String?
+    var activeFileSource: OcpFileLibrary.Source? {
+        guard let id = activeFileSourceID else { return nil }
+        return fileLibrary.sources.first { $0.sourceId == id }
+    }
+    var isFileLibraryActive: Bool { activeFileSourceID != nil }
+    var hasActiveMediaSource: Bool { server != nil || activeFileSourceID != nil }
+    var activeImageCacheScope: String? {
+        if let server { return server.profile.imageCacheScope }
+        return activeFileSourceID.map { "file-library:\($0)" }
+    }
+    var mediaLibrarySheet: MediaLibrarySheet?
+    var isMediaSourcesPresented: Bool {
+        get { if case .sources = mediaLibrarySheet { true } else { false } }
+        set { mediaLibrarySheet = newValue ? .sources : nil }
+    }
+    var addFileLibraryDraft: FileLibraryDraft? {
+        get { if case let .add(draft) = mediaLibrarySheet { draft } else { nil } }
+        set { mediaLibrarySheet = newValue.map(MediaLibrarySheet.add) }
+    }
+    func openFileLibraryManagement() {
+        guard let sourceID = activeFileSourceID else { return }
+        mediaLibrarySheet = .manage(sourceID: sourceID)
+    }
+    var fileLibraryProgressTask: Task<Void, Never>?
+    var fileLibraryPlaybackIdentity: FileLibraryPlaybackIdentity?
+    var fileLibraryPlaybackCompleted = false
     /// 当前服务器实例。**赋值即切换媒体数据仓储的会话归属**：仓储按服务器实例
     /// 识别会话，换实例就丢弃旧内存投影，磁盘内容仍按租户复用。
     var server: (any MediaServer)? {
@@ -150,6 +178,9 @@ final class AppModel {
         var totalCount: Int?
         var nextStartIndex = 0
         var lastPageWasFull = false
+        /// 写入此缓存时的文件媒体库目录修订号；后台扫描/刮削/标记已看推进修订号后，
+        /// 下次进入或原地静默刷新据此覆盖，无需并发清空 `libraryPages`。
+        var fileLibraryRevision: Int?
     }
 
     var libraryPages: [LibraryPageKey: LibraryPage] = [:]
@@ -589,7 +620,8 @@ final class AppModel {
             sessionGeneration: sessionGeneration,
             poolIsEmpty: ambiencePool.isEmpty,
             hasHomeFallback: homeHasAmbienceFallback,
-            endpoint: serverEndpointURL?.absoluteString)
+            endpoint: serverEndpointURL?.absoluteString,
+            emptyRetryRevision: isFileLibraryActive ? fileLibrary.metadataRevision : 0)
     }
 
     // MARK: - 自动化深链（Debug-only，见 AppModel+LaunchRoute）
@@ -649,6 +681,8 @@ final class AppModel {
     var playbackPreparation: PlaybackPreparation?
     /// 保留 Jellyfin 条目，重试请求期间 finishReporting 清掉 nowPlayingItem 后仍可安全重试。
     var retryPlaybackItem: MediaItem?
+    /// 文件媒体库显式选中的多版本资产 ID，出错重试与后台恢复时保持原版本。
+    var retryPlaybackAssetID: String?
     struct ActivePlaybackIdentity: Equatable {
         let sessionGeneration: Int
         let itemID: MediaItem.ID
@@ -702,6 +736,7 @@ final class AppModel {
         danmakuModel: DanmakuModel = DanmakuModel(),
         metadata: MetadataCoordinator = MetadataCoordinator(),
         tmdb: TMDbCoordinator? = nil,
+        fileLibrary: FileLibraryCoordinator? = nil,
         preferences: UserDefaults = OcPlayerStorage.defaultPreferences
     ) {
         self.store = store
@@ -712,6 +747,8 @@ final class AppModel {
         // 默认用注入的那个 `preferences` 域构造：测试传独立 suite 时，
         // TMDB 的设置项不该落到 `.standard`（否则会与其他测试进程互相污染）。
         self.tmdb = tmdb ?? TMDbCoordinator(defaults: preferences)
+        self.fileLibrary = fileLibrary ?? FileLibraryCoordinator()
+        self.tmdb.onCredentialChanged = { [weak fileLibrary = self.fileLibrary] in fileLibrary?.credentialsChanged() }
         self.preferences = preferences
         // 首屏骨架的条数来自注入域（不是 `HomeData` 默认值里的 `.standard`）。
         home.railPresence = HomeRailPresence.restored(from: preferences)
@@ -990,5 +1027,14 @@ final class AppModel {
         guard let profile = server?.profile else { return "" }
         let version = profile.serverVersion.map { " \($0)" } ?? ""
         return "\(profile.serverName) · \(profile.kind.displayName)\(version)"
+    }
+
+    var activeSourceLabel: String {
+        if server != nil { return serverLabel }
+        if let source = activeFileSource {
+            if source.kind == "localFolder" { return "本地媒体库" }
+            return "\(source.displayName) · \(FileLibraryProjection.sourceKindLabel(source.kind))"
+        }
+        return activeFileSourceID != nil ? "本地媒体库" : ""
     }
 }

@@ -869,18 +869,24 @@ dependencies = [
  "ocp-danmaku",
  "ocp-http",
  "ocp-jellyfin",
+ "ocp-library",
  "ocp-model",
  "ocp-moviepilot",
+ "ocp-resource",
  "ocp-session",
+ "ocp-smb",
  "ocp-store",
  "ocp-tmdb",
+ "ocp-webdav",
  "regex",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "unicode-segmentation",
+ "url",
 ]
 
 [[package]]
@@ -944,6 +950,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ocp-library"
+version = "0.1.0"
+dependencies = [
+ "ocp-smb",
+ "ocp-webdav",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "ocp-model"
 version = "0.1.0"
 dependencies = [
@@ -964,6 +986,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ocp-resource"
+version = "0.1.0"
+dependencies = [
+ "ocp-smb",
+ "ocp-webdav",
+ "reqwest",
+ "serde",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "ocp-session"
 version = "0.1.0"
 dependencies = [
@@ -973,6 +1008,19 @@ dependencies = [
  "thiserror",
  "unicode-normalization",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "ocp-smb"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "url",
 ]
 
 [[package]]
@@ -1000,6 +1048,22 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "url",
+]
+
+[[package]]
+name = "ocp-webdav"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "percent-encoding",
+ "reqwest",
+ "roxmltree",
+ "serde",
+ "thiserror",
+ "tokio",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -1255,6 +1319,12 @@ dependencies = [
  "untrusted",
  "windows-sys 0.52.0",
 ]
+
+[[package]]
+name = "roxmltree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
 name = "rusqlite"
@@ -1786,6 +1856,18 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
+
+[[package]]
+name = "uuid"
+version = "1.29.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
+dependencies = [
+ "getrandom 0.4.3",
+ "js-sys",
+ "serde_core",
+ "wasm-bindgen",
+]
 
 [[package]]
 name = "vcpkg"

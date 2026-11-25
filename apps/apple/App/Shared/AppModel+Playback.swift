@@ -27,10 +27,10 @@ extension AppModel {
 
     // MARK: - 播放串联（UI 只调这里，不自己拼 URL）
 
-    func play(_ item: MediaItem, resumeSeconds: Double?) {
+    func play(_ item: MediaItem, resumeSeconds: Double?, assetID: String? = nil) {
         // 同一剧目重复点击：复用在飞的解析任务，不要 cancel 重来——
         // 否则每次点击都打断 PlaybackInfo 请求，越点越慢、永远跑不完。
-        if case .loading = playbackPreparation, retryPlaybackItem?.id == item.id {
+        if case .loading = playbackPreparation, retryPlaybackItem?.id == item.id, assetID == nil {
             return
         }
         cancelPlaybackOpen()
@@ -40,6 +40,7 @@ extension AppModel {
         sourceFailoverCount = 0
         sourceFailoverAttempts = []
         retryPlaybackItem = item
+        retryPlaybackAssetID = assetID
         playbackPreparation = .loading(title: item.name)
         AppDiagnostics.logInfo("play() 进入加载态", fields: ["title": .string(item.name)])
         let generation = playbackOpenGeneration
@@ -50,7 +51,11 @@ extension AppModel {
                     self.playbackOpenTask = nil
                 }
             }
-            await self.openPlayback(item: item, resumeSeconds: resumeSeconds)
+            if self.activeFileSourceID != nil {
+                await self.openFileLibraryPlayback(item: item, resumeSeconds: resumeSeconds, assetID: assetID)
+            } else {
+                await self.openPlayback(item: item, resumeSeconds: resumeSeconds)
+            }
             AppDiagnostics.logInfo("play() 加载态结束", fields: ["preparation": .string(String(describing: self.playbackPreparation))])
         }
     }
@@ -527,6 +532,7 @@ extension AppModel {
         if phase == .onboarding { phase = .ready }
         cancelPlaybackOpen()
         retryPlaybackItem = nil
+        retryPlaybackAssetID = nil
         finishReporting()
         let request = PlaybackRequest(
             title: url.lastPathComponent,
@@ -547,14 +553,16 @@ extension AppModel {
         if phase == .onboarding { phase = .ready }
         cancelPlaybackOpen()
         retryPlaybackItem = nil
+        retryPlaybackAssetID = nil
         finishReporting()
         playbackPreparation = .loading(title: request.title)
         playback?.prepareForPresentation(request)
-        playback?.startLocalViewingRecord(sourceID: AppPlaybackHistoryStore.localSourceID,
+        playback?.startLocalViewingRecord(sourceID: request.fileLibraryIdentity.map { "file-library:\($0.sourceID)" } ?? AppPlaybackHistoryStore.localSourceID,
                                          item: AppPlaybackRecorder.localItem(for: request))
         presentedPlayer = request
         schedulePreparationDismiss(for: request)
         startDanmaku(for: request, item: nil)
+        if request.fileLibraryIdentity != nil { startFileLibraryProgress(for: request) }
     }
 
     /// 异步加载当前源的章节与可跳过片段(耗时网络请求,不阻塞呈现)。
@@ -587,6 +595,12 @@ extension AppModel {
                 request: request,
                 serverProfileID: server.profile.id
             )
+        } else if let item, let sourceID = activeFileSourceID {
+            context = .fileLibrary(
+                item: item,
+                request: request,
+                sourceID: sourceID
+            )
         } else {
             context = .standalone(request: request)
         }
@@ -604,6 +618,10 @@ extension AppModel {
 
     /// 剧集级 TMDB ID（TheIntroDB 跳过片头源用）。
     func seriesTmdbID(for seriesID: String) async -> Int? {
+        if let sourceID = activeFileSourceID {
+            guard let detail = try? await fileLibrary.detail(sourceID: sourceID, itemID: seriesID) else { return nil }
+            return FileLibraryProjection.mediaItem(detail.item).tmdbID.flatMap(Int.init)
+        }
         // 仓储的条目投影里就有 tmdbID（进过详情的剧集直接命中），
         // 不必为弹幕链路重拉一次含 People/Genres 的完整详情。
         if let cached = await metadata.cachedItem(itemID: seriesID),
@@ -651,6 +669,7 @@ extension AppModel {
     func dismissPlayer() {
         cancelPlaybackOpen()
         retryPlaybackItem = nil
+        retryPlaybackAssetID = nil
         let stopped = finishReporting()   // 退出播放器 → Stopped,服务器记下续播位置
         // 引擎可能还在跑(loading 取消、自然播完自动关闭这两条路没停过引擎):
         // 兜底停掉,避免音频残留。正常关闭路径(closePlayer)已先 stopPlayback,
@@ -658,6 +677,7 @@ extension AppModel {
         if playback?.engineIsActive == true {
             playback?.stopPlayback()
         }
+        playback?.clearLastRequest()
         presentedPlayer = nil
         // 等 Stopped 上报落库后刷新首页与详情页,让「继续观看」和打开中的详情页立刻反映刚退出的进度。
         // 挂到 dismissFollowUpTask：快速退出/重进播放时 cancelPlaybackOpen 会取消旧收尾，
@@ -681,14 +701,16 @@ extension AppModel {
     /// 那条只能手动重试的死路。详见 `PlaybackController.beginSystemSuspension`。
     @discardableResult
     func playbackDidEnterBackground() -> Task<Void, Never>? {
+        let fileWrite = checkpointFileLibraryProgress()
         #if os(iOS)
         backgroundResumeIntent = playback?.beginSystemSuspension() ?? false
         #endif
-        guard let report = playbackReporting?.reportBackgroundSnapshot() else { return nil }
+        guard let report = playbackReporting?.reportBackgroundSnapshot() else { return fileWrite }
         if case .terminal = report {
             clearPlaybackSessionState()
         }
-        return report.task
+        let serverWrite = report.task
+        return Task { await fileWrite?.value; await serverWrite.value }
     }
 
     /// Hook this to the foreground transition（`scenePhase == .active`）。
@@ -812,7 +834,7 @@ extension AppModel {
             "resume_s": .double(resumeSeconds ?? -1),
         ])
         if plan.action == .reprepare, let item {
-            play(item, resumeSeconds: resumeSeconds)
+            play(item, resumeSeconds: resumeSeconds, assetID: request.fileLibraryIdentity?.assetID ?? retryPlaybackAssetID)
             return
         }
         // 本地 / 直连：盖 loading 层——重建期间不能让旧请求的错误徽章露着。
@@ -821,6 +843,9 @@ extension AppModel {
             title: request.title,
             uri: request.uri,
             authHeader: request.authHeader,
+            headers: request.headers,
+            fileLibraryIdentity: request.fileLibraryIdentity,
+            resourceLifetime: request.resourceLifetime,
             resumeSeconds: resumeSeconds,
             securityScopedURL: request.securityScopedURL,
             sessionContext: request.sessionContext
@@ -857,7 +882,7 @@ extension AppModel {
             restartDanmakuForCurrentPlayback()
         case .reprepare:
             guard let item else { return }
-            play(item, resumeSeconds: plan.resumeSeconds)
+            play(item, resumeSeconds: plan.resumeSeconds, assetID: presentedPlayer?.fileLibraryIdentity?.assetID ?? retryPlaybackAssetID)
         }
     }
 
@@ -933,7 +958,7 @@ extension AppModel {
     /// Bangumi 章节 sort，找不到精确匹配就不动。失败静默，错误进诊断日志。
     /// ⚠️ 每个提前返回都要留日志：这条链路全是静默 return，出问题时没有
     /// 任何线索（此前整份日志里成功/失败记录都是 0 条）。
-    private func markWatchedOnBangumi(for item: MediaItem) {
+    func markWatchedOnBangumi(for item: MediaItem) {
         // 集成停用（设置页「启用 Bangumi」关闭）时连日志都不发网络：第一个闸。
         // 用带默认值的读取：这个开关的默认值是 true 但从不落盘（Toggle 只写拨过的
         // 值），`bool(forKey:)` 对从未拨过的人返回 false，会把「默认开」误判成停用
@@ -1010,6 +1035,7 @@ extension AppModel {
     /// 换片 / 退出播放器：停止上报并固定原租户的末次进度，返回同时等待两者落库的收尾任务。
     @discardableResult
     func finishReporting() -> Task<Void, Never>? {
+        let fileWrite = finishFileLibraryProgress()
         let localWrite = playback?.finishLocalViewingRecord()
         // 退出 / 换片时把这一刻的进度写回媒体数据面：首页 rail 与详情页立刻一致，
         // 离线缓存也不必等下一次服务端刷新。服务端上报仍由 playbackReporting 负责。
@@ -1026,8 +1052,9 @@ extension AppModel {
         }
         clearPlaybackSessionState()
         let stopped = playbackReporting?.stop()
-        if write == nil && stopped == nil { return localWrite }
+        if write == nil && stopped == nil && fileWrite == nil { return localWrite }
         return Task {
+            await fileWrite?.value
             await localWrite?.value
             await write?.value
             await stopped?.value

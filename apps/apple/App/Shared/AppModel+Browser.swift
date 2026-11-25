@@ -61,6 +61,12 @@ extension AppModel {
     /// 只把服务器实例交给数据面，不再在这里包装缓存装饰器：仓储自己等库就绪，
     /// 建库失败退化为内存模式。首屏任务与头像任务并行启动。
     func activate(server: any MediaServer) async {
+        if activeFileSourceID != nil {
+            stopPlaybackForSessionChange()
+            resetBrowseState()
+        }
+        activeFileSourceID = nil
+        preferences.set("server:\(server.profile.id)", forKey: Self.activeMediaSourceKey)
         initialDataTask?.cancel()
         sessionGeneration &+= 1
         // Install one canonical facade for the session. This keeps browsing,
@@ -109,8 +115,11 @@ extension AppModel {
 
     /// 重载首页和侧栏依赖的媒体库。一次仓储刷新同时返回两部分，不再各发一轮。
     func reloadBrowserData() async {
-        guard let server else { return }
-        await reloadBrowserData(server: server, generation: sessionGeneration)
+        if let server {
+            await reloadBrowserData(server: server, generation: sessionGeneration)
+        } else if let sourceID = activeFileSourceID {
+            await loadFileLibraryHome(sourceID: sourceID, generation: sessionGeneration)
+        }
     }
 
     func reloadBrowserData(server: any MediaServer, generation: Int) async {
@@ -148,8 +157,11 @@ extension AppModel {
     }
 
     func loadHome() async {
-        guard let server else { return }
-        await loadHome(server: server, generation: sessionGeneration)
+        if let server {
+            await loadHome(server: server, generation: sessionGeneration)
+        } else if let sourceID = activeFileSourceID {
+            await loadFileLibraryHome(sourceID: sourceID, generation: sessionGeneration)
+        }
     }
 
     func loadHome(server: any MediaServer, generation: Int) async {

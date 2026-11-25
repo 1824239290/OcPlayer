@@ -56,7 +56,7 @@ dotnet run --project apps/windows/tests/OcPlayer.Integration -c Release -p:Platf
 ./scripts/package-ios.sh v0.3.0
 ```
 
-打包保留已有签名、内核下载与构建缓存参数，见 [Apple 组件文档](../apps/apple/README.md)。普通打包不自动变成 Core-enabled 分发。
+打包保留已有签名、内核下载与构建缓存参数，见 [Apple 组件文档](../apps/apple/README.md)。macOS 打包通过 `core/Scripts/embed-macos-core.sh` 嵌入并签名 `libocp_ffi.dylib`；iOS 打包通过 `core/Scripts/build-ios-core-xcframework.sh` 静态链接 `OcPlayerCore.xcframework`，两端均开启 `OcpCoreEnabled=true` 并随包附带 `OcPlayerCore` / `libsmb2` 许可证声明。
 
 普通 AppTests 的真实 Core fixture：
 

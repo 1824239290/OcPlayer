@@ -17,6 +17,9 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(SettingsKeys.bangumiEnabled) private var bangumiEnabled = true
+    @AppStorage(SettingsKeys.tmdbMirrorEnabled) private var tmdbMirrorEnabled = false
+    @AppStorage(SettingsKeys.tmdbMirrorAPIBaseURL) private var tmdbMirrorAPIBase = ""
+    @AppStorage(SettingsKeys.tmdbMirrorImageBaseURL) private var tmdbMirrorImageBase = ""
     /// 启动动画状态机（门控/时钟/撤除都在 presenter，见 LaunchPresenter）。
     @State private var launch = LaunchPresenter()
     /// iOS 预热可能在后台把 UI 建出来：后台不动画，激活再起表。
@@ -44,8 +47,7 @@ struct RootView: View {
             OnboardingView()
                 .transition(.section)
         case .ready:
-            AppShellView()
-                .transition(.section)
+            AppShellView().transition(.section)
         }
     }
 
@@ -174,7 +176,7 @@ struct RootView: View {
             // 启动数据就绪 → 启动动画开始交棒（begin 之前就绪则 presenter 内部兜底）。
             // 有会话才等氛围池与首页骨架（onboarding / 本地播放没有这些可等）。
             if phase != .boot {
-                launch.contentBecameReady(expectAmbience: app.server != nil, expectHome: app.server != nil)
+                launch.contentBecameReady(expectAmbience: app.hasActiveMediaSource, expectHome: app.hasActiveMediaSource)
             }
         }
         .onChange(of: app.ambiencePoolReady) { _, ready in
@@ -226,6 +228,27 @@ struct RootView: View {
                 ) { result in
                     if case .success(let url) = result { app.presentLocalFile(url) }
                 }
+        }
+        .sheet(item: Binding(
+            get: { app.mediaLibrarySheet }, set: { app.mediaLibrarySheet = $0 }
+        )) { sheet in
+            switch sheet {
+            case .sources: MediaSourcesView()
+            case let .add(draft): AddFileLibraryView(draft: draft)
+            case let .manage(sourceID): FileLibraryManagementView(sourceID: sourceID)
+            }
+        }
+        .onChange(of: tmdbMirrorEnabled) { _, _ in
+            app.fileLibrary.credentialsChanged()
+            app.libraryCoverArt = [:]
+            app.libraryCoverAttempted = []
+            app.fileLibrary.metadataDidChange()
+        }
+        .onChange(of: tmdbMirrorAPIBase) { _, _ in app.fileLibrary.credentialsChanged() }
+        .onChange(of: tmdbMirrorImageBase) { _, _ in
+            app.libraryCoverArt = [:]
+            app.libraryCoverAttempted = []
+            app.fileLibrary.metadataDidChange()
         }
         .sheet(isPresented: Binding(
             get: { app.isDirectLinkSheetPresented },

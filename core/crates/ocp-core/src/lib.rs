@@ -16,6 +16,9 @@ use thiserror::Error;
 mod danmaku_load;
 mod diagnostic_export;
 mod events;
+mod library;
+mod library_remote;
+mod library_scrape;
 mod media;
 mod network;
 mod preferences;
@@ -75,6 +78,7 @@ pub struct Core {
     state: Arc<Mutex<State>>,
     requests: Arc<Mutex<HashMap<String, RequestControl>>>,
     network_service: Mutex<Option<Arc<network::NetworkService>>>,
+    library: Mutex<library::Runtime>,
 }
 
 struct RequestControl {
@@ -141,6 +145,7 @@ impl Core {
         let core = Self {
             requests: Arc::new(Mutex::new(HashMap::new())),
             network_service: Mutex::new(None),
+            library: Mutex::new(library::Runtime::default()),
             state: Arc::new(Mutex::new(State {
                 config,
                 ready: true,
@@ -353,6 +358,234 @@ impl Core {
             .is_some_and(|c| c.load(Ordering::Acquire))
         {
             return Ok(error_response(1003, false, "request cancelled"));
+        }
+        if method == "tmdb.access.validate" {
+            arguments
+                .as_object_mut()
+                .expect("validated object")
+                .remove("requestId");
+            let result = (|| -> Result<Value, CommandError> {
+                let input: library::ValidateArgs = serde_json::from_value(arguments)
+                    .map_err(|e| CommandError::invalid(e.to_string()))?;
+                input
+                    .check()
+                    .map_err(|e| CommandError::invalid(e.to_string()))?;
+                let generation = self
+                    .library
+                    .lock()
+                    .map_err(|_| CommandError::invalid("library service unavailable"))?
+                    .begin_validation(&input)
+                    .map_err(|e| CommandError::invalid(e.to_string()))?;
+                let service = self.network().map_err(|e| CommandError(1500, false, e))?;
+                let client = ocp_tmdb::TmdbClient::with_http(
+                    input.api_key.trim(),
+                    &input.api_base,
+                    service.http(),
+                );
+                let validation = service.run(cancellable(cancelled, async move {
+                    client.validate_access().await?;
+                    Ok(())
+                }));
+                if let Err(error) = validation {
+                    if matches!(error.0, 2001 | 2003) {
+                        if let Ok(mut library) = self.library.lock() {
+                            library.online_failed(generation);
+                        }
+                    }
+                    return Err(error);
+                }
+                self.library
+                    .lock()
+                    .map_err(|_| CommandError::invalid("library service unavailable"))?
+                    .validated(&input, generation)
+                    .map_err(|e| CommandError::invalid(e.to_string()))
+            })();
+            let response = match result {
+                Ok(data) => ApiResponse::ok(data),
+                Err(CommandError(code, retryable, message)) => {
+                    ApiResponse::error(code, retryable, message, Value::Null)
+                }
+            };
+            return serde_json::to_string(&response).map_err(CoreError::InvalidJson);
+        }
+        if matches!(
+            method,
+            "library.webdav.access.prepare"
+                | "library.webdav.browse"
+                | "library.webdav.credentials.restore"
+                | "library.smb.access.prepare"
+                | "library.smb.browse"
+                | "library.smb.credentials.restore"
+                | "library.playback.prepare"
+        ) {
+            arguments
+                .as_object_mut()
+                .expect("validated object")
+                .remove("requestId");
+            let result = (|| -> Result<Value, CommandError> {
+                let directory = self
+                    .state
+                    .lock()
+                    .map_err(|_| CommandError::invalid("state unavailable"))?
+                    .config
+                    .data_directory
+                    .clone();
+                let request = {
+                    let mut runtime = self
+                        .library
+                        .lock()
+                        .map_err(|_| CommandError::invalid("library unavailable"))?;
+                    if matches!(
+                        method,
+                        "library.playback.prepare"
+                            | "library.webdav.credentials.restore"
+                            | "library.smb.credentials.restore"
+                    ) {
+                        runtime
+                            .call("library.sources.list", json!({}), directory.as_deref())
+                            .map_err(CommandError::from)?;
+                    }
+                    runtime
+                        .prepare_remote(method, arguments)
+                        .map_err(CommandError::from)?
+                };
+                if request.is_local() {
+                    return self
+                        .library
+                        .lock()
+                        .map_err(|_| CommandError::invalid("library unavailable"))?
+                        .finish_remote(request, library::RemoteReply::Local)
+                        .map_err(CommandError::from);
+                }
+                let service = self.network().map_err(|e| CommandError(1500, false, e))?;
+                let (request, reply) = service.run(cancellable(cancelled, async move {
+                    let reply = request.execute().await.map_err(CommandError::from)?;
+                    Ok((request, reply))
+                }))?;
+                self.library
+                    .lock()
+                    .map_err(|_| CommandError::invalid("library unavailable"))?
+                    .finish_remote(request, reply)
+                    .map_err(CommandError::from)
+            })();
+            let response = match result {
+                Ok(data) => ApiResponse::ok(data),
+                Err(CommandError(code, retryable, message)) => {
+                    ApiResponse::error(code, retryable, message, Value::Null)
+                }
+            };
+            return serde_json::to_string(&response).map_err(CoreError::InvalidJson);
+        }
+        if matches!(method, "library.match.candidates" | "library.match.bind") {
+            arguments
+                .as_object_mut()
+                .expect("validated object")
+                .remove("requestId");
+            let result = (|| -> Result<Value, CommandError> {
+                let directory = self
+                    .state
+                    .lock()
+                    .map_err(|_| CommandError::invalid("state unavailable"))?
+                    .config
+                    .data_directory
+                    .clone();
+                let request = {
+                    let mut runtime = self
+                        .library
+                        .lock()
+                        .map_err(|_| CommandError::invalid("library service unavailable"))?;
+                    runtime
+                        .call("library.sources.list", json!({}), directory.as_deref())
+                        .map_err(CommandError::from)?;
+                    runtime
+                        .prepare_match(&arguments, method == "library.match.bind")
+                        .map_err(CommandError::from)?
+                };
+                let service = self.network().map_err(|e| CommandError(1500, false, e))?;
+                let credentials = request.credentials.clone();
+                let client = ocp_tmdb::TmdbClient::with_http(
+                    &credentials.key,
+                    &credentials.api_base,
+                    service.http(),
+                );
+                let item = request.target.item.clone();
+                let query = request.query.clone().unwrap_or_else(|| item.title.clone());
+                let id = request.tmdb_id;
+                let operation = service.run(cancellable(cancelled, async move {
+                    let typ = if item.kind == ocp_library::ItemKind::Movie {
+                        ocp_tmdb::MediaType::Movie
+                    } else {
+                        ocp_tmdb::MediaType::Tv
+                    };
+                    if let Some(id) = id {
+                        Ok(serde_json::to_value(
+                            client
+                                .entity_checked(id, typ, &credentials.language)
+                                .await?,
+                        )
+                        .map_err(|e| CommandError::invalid(e.to_string()))?)
+                    } else {
+                        let results = client
+                            .search_checked(&query, typ, None, &credentials.language)
+                            .await?;
+                        Ok(json!(library_scrape::candidates(&item, results)))
+                    }
+                }));
+                let payload = match operation {
+                    Ok(payload) => payload,
+                    Err(error) => {
+                        if matches!(error.0, 2001 | 2003) {
+                            if let Ok(mut library) = self.library.lock() {
+                                library.online_failed(request.credentials.generation);
+                            }
+                        }
+                        return Err(error);
+                    }
+                };
+                let bound = self
+                    .library
+                    .lock()
+                    .map_err(|_| CommandError::invalid("library service unavailable"))?
+                    .finish_match(&request, payload)
+                    .map_err(CommandError::from)?;
+                Ok(bound)
+            })();
+            let response = match result {
+                Ok(data) => ApiResponse::ok(data),
+                Err(CommandError(code, retryable, message)) => {
+                    ApiResponse::error(code, retryable, message, Value::Null)
+                }
+            };
+            return serde_json::to_string(&response).map_err(CoreError::InvalidJson);
+        }
+        if method.starts_with("library.") || method == "tmdb.access.invalidate" {
+            arguments
+                .as_object_mut()
+                .expect("validated object")
+                .remove("requestId");
+            let directory = self
+                .state
+                .lock()
+                .map_err(|_| CoreError::StateUnavailable)?
+                .config
+                .data_directory
+                .clone();
+            let result = self
+                .library
+                .lock()
+                .map_err(|_| CoreError::StateUnavailable)?
+                .call(method, arguments, directory.as_deref());
+            let response = match result {
+                Ok(data) => ApiResponse::ok(data),
+                Err(ocp_library::Error::Invalid(message)) => {
+                    ApiResponse::error(1002, false, message, Value::Null)
+                }
+                Err(ocp_library::Error::NotFound) => {
+                    ApiResponse::error(1604, false, "library record not found", Value::Null)
+                }
+                Err(error) => ApiResponse::error(1602, false, error.to_string(), Value::Null),
+            };
+            return serde_json::to_string(&response).map_err(CoreError::InvalidJson);
         }
         if method == "introIDs.resolve" {
             let response = match self.resolve_intro_ids(&arguments, cancelled) {
@@ -2966,6 +3199,15 @@ impl From<ocp_tmdb::TmdbError> for CommandError {
             },
         };
         Self(code, retryable, error.to_string())
+    }
+}
+impl From<ocp_library::Error> for CommandError {
+    fn from(error: ocp_library::Error) -> Self {
+        match error {
+            ocp_library::Error::Invalid(message) => Self::invalid(message),
+            ocp_library::Error::NotFound => Self(1604, false, "library record not found".into()),
+            error => Self(1602, false, error.to_string()),
+        }
     }
 }
 impl From<ocp_danmaku::DanmakuError> for CommandError {

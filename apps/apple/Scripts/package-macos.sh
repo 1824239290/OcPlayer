@@ -217,6 +217,13 @@ copy_license \
     "$ROOT/Packages/DanmakuRenderKit/PROVENANCE.md" \
     "$NOTICES_DIR/DanmakuRenderKit/PROVENANCE.md"
 
+# File-library Core is embedded as libocp_ffi.dylib and statically links pinned libsmb2 (LGPL-2.1).
+CORE_ROOT="$ROOT/../../core"
+copy_license "$CORE_ROOT/LICENSE" "$NOTICES_DIR/OcPlayerCore/LICENSE"
+copy_license "$CORE_ROOT/crates/ocp-smb/vendor/README.md" "$NOTICES_DIR/OcPlayerCore/libsmb2/PROVENANCE.md"
+copy_license "$CORE_ROOT/crates/ocp-smb/vendor/libsmb2/COPYING" "$NOTICES_DIR/OcPlayerCore/libsmb2/COPYING"
+copy_license "$CORE_ROOT/crates/ocp-smb/vendor/libsmb2/LICENCE-LGPL-2.1.txt" "$NOTICES_DIR/OcPlayerCore/libsmb2/LICENCE-LGPL-2.1.txt"
+
 # The license list above is hand-written, so a new SwiftPM dependency would
 # otherwise ship without its notice. Fail the build when a resolved checkout has
 # no corresponding entry under THIRD_PARTY_LICENSES.
