@@ -1,0 +1,3 @@
+{
+  "install": "if [ \"$(git rev-parse --is-shallow-repository 2>/dev/null || echo false)\" = \"true\" ]; then git fetch --unshallow; fi && if command -v rustup >/dev/null 2>&1; then rustup component add rustfmt; fi && cargo fetch --manifest-path core/Cargo.toml --locked && cargo build --manifest-path core/Cargo.toml -p ocp-ffi -p ocp-cli --locked"
+}
