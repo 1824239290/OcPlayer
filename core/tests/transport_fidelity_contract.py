@@ -21,7 +21,7 @@ class Handler(BaseHTTPRequestHandler):
     for index,data in enumerate([b'data: {"type":"progress","text":"first"}\n\n',b'data: {"type":"done","text":"done"}\n\n']):
      payload=encoder.compress(data)+encoder.flush(zlib.Z_SYNC_FLUSH if index==0 else zlib.Z_FINISH)
      self.wfile.write(f'{len(payload):X}\r\n'.encode()+payload+b'\r\n');self.wfile.flush()
-     if index==0:time.sleep(1)
+     if index==0:self.server.stream_gate.wait(timeout=10)
     self.wfile.write(b'0\r\n\r\n');self.wfile.flush()
    except (BrokenPipeError,ConnectionResetError):pass
    return
@@ -46,7 +46,7 @@ class TransportFidelity(unittest.TestCase):
   f.ocp_poll_event.argtypes=[ctypes.c_void_p,ctypes.POINTER(ctypes.c_void_p)];f.ocp_poll_event.restype=ctypes.c_int
   f.ocp_string_free.argtypes=[ctypes.c_void_p]
  def setUp(self):
-  self.server=ThreadingHTTPServer(('127.0.0.1',0),Handler);self.server.daemon_threads=True;self.server.paths=[]
+  self.server=ThreadingHTTPServer(('127.0.0.1',0),Handler);self.server.daemon_threads=True;self.server.paths=[];self.server.stream_gate=threading.Event()
   self.thread=threading.Thread(target=self.server.serve_forever);self.thread.start()
   self.base=f'http://127.0.0.1:{self.server.server_port}';self.core=self.ffi.ocp_core_create(b'{}')
  def tearDown(self):
@@ -111,7 +111,7 @@ class TransportFidelity(unittest.TestCase):
  def test_compressed_sse_delivers_events_before_the_body_finishes(self):
   with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
    pending=pool.submit(self.success,'moviepilot.torrentSearch',baseURL=self.base+'/gzip',accessToken='fixture',keyword='fixture',requestId='compressed-stream')
-   deadline=time.monotonic()+0.8;observed=False
+   deadline=time.monotonic()+5;observed=False
    while time.monotonic()<deadline and not observed:
     p=ctypes.c_void_p();status=self.ffi.ocp_poll_event(self.core,ctypes.byref(p))
     if status==1:
@@ -119,6 +119,9 @@ class TransportFidelity(unittest.TestCase):
      finally:self.ffi.ocp_string_free(p)
      observed=event['kind']=='moviepilot.searchProgress' and event['data']['requestId']=='compressed-stream'
     else:time.sleep(.01)
-   self.assertTrue(observed,'decoder buffered the complete SSE body')
-   self.assertFalse(pending.done());pending.result(timeout=3)
+   try:
+    self.assertTrue(observed,'decoder buffered the complete SSE body')
+    self.assertFalse(pending.done())
+   finally:self.server.stream_gate.set()
+   pending.result(timeout=3)
 if __name__=='__main__':unittest.main(verbosity=2)

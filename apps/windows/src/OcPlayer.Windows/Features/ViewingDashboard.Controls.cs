@@ -62,7 +62,7 @@ internal sealed partial class IntegrationPages
     private static Border DashboardArtwork(string url, double width, double height, double corner = 5, string glyph = "\uE714")
     {
         var image = new Border { Width = width, Height = height, CornerRadius = new CornerRadius(corner), Background = DashboardNeutral(35), VerticalAlignment = VerticalAlignment.Center };
-        image.Child = string.IsNullOrEmpty(url) ? new FontIcon { Glyph = glyph, FontSize = 18, Opacity = .45 } : Image(DemoMedia.AssetPath(url));
+        image.Child = string.IsNullOrEmpty(url) ? new FontIcon { Glyph = glyph, FontSize = 18, Opacity = .45 } : Image(DemoMedia.AssetPath(url), decodePixelWidth: width > 1 ? (int)Math.Ceiling(width) : 240);
         return image;
     }
     private static Grid DashboardProgress(double percent, Brush? color = null, double height = 3)
@@ -99,10 +99,11 @@ internal sealed partial class IntegrationPages
         var button = DashboardRow(DashboardRowContent(new FontIcon { Glyph = glyph, FontSize = 16, Opacity = .6 }, text, number), () => navigate(route), title + " " + (count?.ToString() ?? "尚未加载"));
         button.Style = DashboardStyle("DashboardCountButtonStyle"); button.Padding = new Thickness(16, 12, 16, 12); return button;
     }
-    private Button DashboardCollection(string title, int kind, JsonElement[]? items)
+    private Button DashboardCollection(string title, int kind, JsonElement[]? items, double? total = null)
     {
+        var count = total is { } known ? known.ToString("0") : items?.Length.ToString();
         var grid = new Grid { MinHeight = 110 };
-        var labels = Stack(2); labels.Children.Add(Text(items?.Length.ToString() ?? "—", 34, true)); labels.Children.Add(Text(title, 12, true)); labels.Children.Add(DashboardMuted("Bangumi", 10)); grid.Children.Add(labels);
+        var labels = Stack(2); labels.Children.Add(Text(count ?? "—", 34, true)); labels.Children.Add(Text(title, 12, true)); labels.Children.Add(DashboardMuted("Bangumi", 10)); grid.Children.Add(labels);
         var arrow = new FontIcon { Glyph = "\uE76C", FontSize = 10, Opacity = .45, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0) }; grid.Children.Add(arrow);
         var collage = new Grid { Width = 92, Height = 70, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, IsHitTestVisible = false };
         var covers = (items ?? []).Select(x => Cover(Json.Subject(x))).Where(x => x.Length > 0).Take(3).ToArray();
@@ -111,7 +112,7 @@ internal sealed partial class IntegrationPages
             var poster = DashboardArtwork(covers[i], 42, 62, 4); poster.HorizontalAlignment = HorizontalAlignment.Left;
             poster.Margin = new Thickness(i * 22 + 2, 0, 0, 0); poster.RenderTransformOrigin = new(.5, .5); poster.RenderTransform = new RotateTransform { Angle = (i - 1) * 9 }; collage.Children.Add(poster);
         }
-        grid.Children.Add(collage); var button = DashboardRow(grid, () => navigate("viewing:bangumi:" + kind), title + " " + (items?.Length.ToString() ?? "尚未加载"));
+        grid.Children.Add(collage); var button = DashboardRow(grid, () => navigate("viewing:bangumi:" + kind), title + " " + (count ?? "尚未加载"));
         button.Style = DashboardStyle("DashboardCountButtonStyle"); return button;
     }
     private UIElement DashboardBroadcast(JsonElement subject, DateTimeOffset? time)
@@ -131,7 +132,7 @@ internal sealed partial class IntegrationPages
         var picture = DashboardArtwork(App.Core?.Server is not null && media.Kind is "episode" or "season" ? "" : media.Artwork, 42, 60);
         picture.Loaded += async (_, _) =>
         {
-            try { if (App.Core?.Server is { } server) { var poster = await server.Poster(media, page.Token); if (!page.Token.IsCancellationRequested && poster.Length > 0) picture.Child = Image(poster); } }
+            try { if (App.Core?.Server is { } server) { var poster = await server.Poster(media, page.Token); if (!page.Token.IsCancellationRequested && poster.Length > 0) picture.Child = Image(poster, decodePixelWidth: 42); } }
             catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException) { }
         };
         return DashboardRow(DashboardRowContent(picture, text), () => open(media), "继续观看：" + (media.SeriesTitle ?? media.Title));
@@ -154,7 +155,7 @@ internal sealed partial class IntegrationPages
                     var media = record.Media.Kind is "episode" or "season" ? record.Media : server.Project(await server.Request("browse.detail", new { itemId = record.Media.Id }, page.Token));
                     artwork = await server.Poster(media, page.Token);
                 }
-                if (!page.Token.IsCancellationRequested && artwork.Length > 0) picture.Child = Image(DemoMedia.AssetPath(artwork));
+                if (!page.Token.IsCancellationRequested && artwork.Length > 0) picture.Child = Image(DemoMedia.AssetPath(artwork), decodePixelWidth: 36);
             }
             catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException) { }
         };

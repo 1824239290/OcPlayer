@@ -61,28 +61,53 @@ internal sealed class BrowserCache(ServerProfile profile)
         if (Directory.Exists(DirectoryPath))
             foreach (var file in new DirectoryInfo(DirectoryPath).EnumerateFiles("*.json"))
                 if ((file.Attributes & FileAttributes.ReparsePoint) == 0) file.Delete();
-        CacheFiles.Prune(DirectoryPath, CapacityBytes, CacheFiles.HashedJson, TimeSpan.FromDays(30));
+        CacheFiles.Prune(DirectoryPath, CapacityBytes, CacheFiles.HashedJson, TimeSpan.FromDays(30), force: true);
     }
+    private static readonly string[] SecretQueryKeys = ["api_key", "token", "access_token", "x-emby-token"];
+
     private JsonNode? Transform(JsonNode? value, bool restore)
     {
         if (value is JsonObject obj)
         {
-            foreach (var key in obj.Select(x => x.Key).ToArray()) obj[key] = Transform(obj[key]?.DeepClone(), restore);
+            foreach (var key in obj.Select(x => x.Key).ToArray())
+            {
+                var child = obj[key];
+                if (child is JsonObject or JsonArray) Transform(child, restore);
+                else if (child is JsonValue scalar && TryRewriteUrl(scalar, restore, out var rewritten))
+                    obj[key] = JsonValue.Create(rewritten);
+            }
         }
         else if (value is JsonArray array)
-            for (var i = 0; i < array.Count; i++) array[i] = Transform(array[i]?.DeepClone(), restore);
-        else if (value is JsonValue scalar && scalar.TryGetValue<string>(out var text)
-            && Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
         {
-            var url = new UriBuilder(uri);
-            var query = uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries)
-                .Where(x => !new[] { "api_key", "token", "access_token", "x-emby-token" }.Contains(Uri.UnescapeDataString(x.Split('=')[0]), StringComparer.OrdinalIgnoreCase)).ToList();
-            if (restore && !string.IsNullOrEmpty(profile.Token) && uri.AbsolutePath.Contains("/Images/", StringComparison.OrdinalIgnoreCase)
-                && profile.AllAddresses.Any(x => text.StartsWith(x.TrimEnd('/') + "/", StringComparison.OrdinalIgnoreCase)))
-                query.Add("api_key=" + Uri.EscapeDataString(profile.Token));
-            url.Query = string.Join("&", query); return JsonValue.Create(url.Uri.AbsoluteUri);
+            for (var i = 0; i < array.Count; i++)
+            {
+                var child = array[i];
+                if (child is JsonObject or JsonArray) Transform(child, restore);
+                else if (child is JsonValue scalar && TryRewriteUrl(scalar, restore, out var rewritten))
+                    array[i] = JsonValue.Create(rewritten);
+            }
         }
+        else if (value is JsonValue scalar && TryRewriteUrl(scalar, restore, out var rewritten))
+            return JsonValue.Create(rewritten);
         return value;
+    }
+
+    private bool TryRewriteUrl(JsonValue scalar, bool restore, out string? rewritten)
+    {
+        rewritten = null;
+        if (!scalar.TryGetValue<string>(out var text)
+            || !Uri.TryCreate(text, UriKind.Absolute, out var uri)
+            || uri.Scheme is not ("http" or "https"))
+            return false;
+        var url = new UriBuilder(uri);
+        var query = uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries)
+            .Where(x => !SecretQueryKeys.Contains(Uri.UnescapeDataString(x.Split('=')[0]), StringComparer.OrdinalIgnoreCase)).ToList();
+        if (restore && !string.IsNullOrEmpty(profile.Token) && uri.AbsolutePath.Contains("/Images/", StringComparison.OrdinalIgnoreCase)
+            && profile.AllAddresses.Any(x => text.StartsWith(x.TrimEnd('/') + "/", StringComparison.OrdinalIgnoreCase)))
+            query.Add("api_key=" + Uri.EscapeDataString(profile.Token));
+        url.Query = string.Join("&", query);
+        rewritten = url.Uri.AbsoluteUri;
+        return true;
     }
 }
 

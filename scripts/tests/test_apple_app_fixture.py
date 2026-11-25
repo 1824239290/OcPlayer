@@ -77,33 +77,20 @@ elif tool == "xcodebuild":
         (framework / "libSupport.dylib").write_text("mock framework dependency")
         test_bundle = app / ("PlugIns/Fixture.xctest" if simulator else "Contents/PlugIns/Fixture.xctest")
         test_bundle.mkdir(parents=True)
-        if simulator and failure == "injected-dylib":
-            (frameworks / "libocp_ffi.dylib").write_text("stray simulator dylib")
     else:
         library = app / ("Frameworks" if simulator else "Contents/Frameworks") / "libocp_ffi.dylib"
-        if simulator:
-            assert not library.exists(), "iOS simulator must use static Core without an injected dylib"
-        else:
-            assert library.is_file(), "Tests ran before Core was bundled"
+        assert library.is_file(), "Tests ran before Core was bundled"
         assert record["enabled"] == "0", "Ordinary tests must retain native policy by default"
         assert record["libraryPath"] == "", "The simulator must load its bundled library"
 elif tool == "xcrun":
-    if arguments[0] == "lipo" and "-archs" in arguments:
+    if "-archs" in arguments:
         print(os.environ.get("MOCK_ARCH", "arm64"))
-    elif arguments[0] == "lipo":
+    else:
         assert len(arguments) == 4 and arguments[0] == "lipo"
         assert arguments[1].endswith("libocp_ffi.dylib")
         assert arguments[2:] == ["-verify_arch", os.environ.get("MOCK_ARCH", "arm64")]
         if failure == "architecture":
             sys.exit(10)
-    elif arguments[0] == "nm":
-        assert len(arguments) == 4 and arguments[1] == "-arch"
-        assert arguments[2] == os.environ.get("MOCK_ARCH", "arm64")
-        assert arguments[3].endswith(("OcPlayer", "OcPlayer.debug.dylib"))
-        if failure != "missing-symbol":
-            print("0000000000000000 T _ocp_core_create")
-    else:
-        raise AssertionError(f"Unexpected xcrun arguments: {arguments}")
 elif tool == "codesign":
     if failure == "signing":
         sys.exit(11)
@@ -185,49 +172,14 @@ elif tool == "codesign":
         self.assertEqual(signing[-1]["arguments"][:3], ["--verify", "--deep", "--strict"])
         self.assertLess(records.index(signing[-1]), records.index(commands[-1]))
 
-    def assert_ios_static_success(self, architecture="arm64"):
-        result, records = self.invoke("ios-simulator", architecture)
-        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace"))
-        self.assertFalse(any(record["tool"] == "cargo" for record in records))
-        commands = [record for record in records if record["tool"] == "xcodebuild"]
-        self.assertEqual([record["arguments"][-1] for record in commands], ["build-for-testing", "test-without-building"])
-        for command in commands:
-            arguments = command["arguments"]
-            self.assertEqual(Path(arguments[arguments.index("-derivedDataPath") + 1]).resolve(), self.caller / "derived data")
-            self.assertEqual(Path(arguments[arguments.index("-project") + 1]).resolve(), self.root / "apps/apple/OcPlayer.xcodeproj")
-        self.assertEqual(commands[-1]["enabled"], "0")
-        self.assertEqual(commands[-1]["libraryPath"], "")
-        nm_checks = [record for record in records if record["tool"] == "xcrun" and record["arguments"][:1] == ["nm"]]
-        self.assertEqual(len(nm_checks), 1)
-        self.assertEqual(nm_checks[0]["arguments"][1:3], ["-arch", architecture])
-        self.assertLess(records.index(nm_checks[0]), records.index(commands[-1]))
-        self.assertFalse(any(record["tool"] == "codesign" for record in records))
-
     def test_macos_host_library_is_bundled_before_tests(self):
         self.assert_success("macos", "aarch64-apple-darwin")
 
     def test_arm64_simulator_uses_a_simulator_library(self):
-        self.assert_ios_static_success("arm64")
+        self.assert_success("ios-simulator", "aarch64-apple-ios-sim")
 
     def test_x86_simulator_uses_its_matching_rust_target(self):
-        self.assert_ios_static_success("x86_64")
-
-    def test_ios_simulator_missing_static_core_symbol_stops_before_tests(self):
-        result, records = self.invoke("ios-simulator", failure="missing-symbol")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(any(record["arguments"][-1] == "test-without-building" for record in records))
-
-    def test_ios_simulator_rejects_injected_dylib(self):
-        result, records = self.invoke("ios-simulator", failure="injected-dylib")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(any(record["arguments"][-1] == "test-without-building" for record in records))
-
-    def test_ios_simulator_cleans_stale_cached_dylib_before_build(self):
-        stale = self.caller / "derived data/Build/Products/Debug-iphonesimulator/OcPlayer.app/Frameworks/libocp_ffi.dylib"
-        stale.parent.mkdir(parents=True, exist_ok=True)
-        stale.write_text("stale dylib from prior cache", encoding="utf-8")
-        self.assert_ios_static_success("arm64")
-        self.assertFalse(stale.exists())
+        self.assert_success("ios-simulator", "x86_64-apple-ios", "x86_64")
 
     def test_fixture_python_output_is_utf8_even_with_a_legacy_encoding(self):
         with patch.dict(os.environ, {"PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"}):
@@ -239,17 +191,17 @@ elif tool == "codesign":
         self.assertFalse(any(record["tool"] == "xcodebuild" for record in records))
 
     def test_architecture_failure_stops_before_tests(self):
-        result, records = self.invoke("macos", failure="architecture")
+        result, records = self.invoke("ios-simulator", failure="architecture")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any(record["arguments"][-1] == "test-without-building" for record in records))
 
     def test_signing_failure_stops_before_tests(self):
-        result, records = self.invoke("macos", failure="signing")
+        result, records = self.invoke("ios-simulator", failure="signing")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any(record["arguments"][-1] == "test-without-building" for record in records))
 
     def test_strict_verification_failure_stops_before_tests(self):
-        result, records = self.invoke("macos", failure="verification")
+        result, records = self.invoke("ios-simulator", failure="verification")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any(record["arguments"][-1] == "test-without-building" for record in records))
 
@@ -311,9 +263,9 @@ class AppleAppWorkflowTests(unittest.TestCase):
         self.assertIn("--preserve-metadata=identifier,entitlements,flags", signer)
         self.assertNotIn("entitlements,requirements,flags", signer)
         workflow = (ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
-        apple_core = workflow.split("  apple-core:\n", 1)[1].split("\n  apple-packaging:\n", 1)[0]
-        self.assertLess(apple_core.index("test_apple_app_fixture.py"),
-                        apple_core.index("Verify actual Core activation and Apple parity"))
+        macos = workflow.split("  macos-apptests:\n", 1)[1].split("\n  ios-apptests:\n", 1)[0]
+        self.assertLess(macos.index("test_apple_app_fixture.py"),
+                        macos.index("Verify Core-enabled AppTests and embedding"))
 
     def test_both_ordinary_app_jobs_supply_the_real_core_fixture(self):
         workflow = (ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
@@ -324,7 +276,7 @@ class AppleAppWorkflowTests(unittest.TestCase):
         self.assertNotIn("OcpCoreEnabled", script)
         parity = (ROOT / "apps/apple/AppTests/CoreRuntimePreferenceParityTests.swift").read_text(encoding="utf-8")
         self.assertIn('"fixture requires the real Rust library"', parity)
-        self.assertIn('29, "every getter must execute Core"', parity)
+        self.assertIn('31, "every getter must execute Core"', parity)
         self.assertNotIn("XCTSkip", parity)
 
 

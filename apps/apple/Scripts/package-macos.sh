@@ -3,6 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$ROOT/../.." && pwd -P)"
 
 # 内核版本唯一事实源：Config/Erika.version（见该文件注释）。
 # 环境变量 ERIKA_VERSION 仍可覆盖，用于临时试版本。
@@ -81,6 +82,20 @@ fi
 
 mkdir -p "$BUILD_ROOT" "$DIST_DIR"
 rm -f "$ZIP_PATH" "$DMG_PATH" "$CHECKSUM_PATH" "$DSYM_ZIP_PATH"
+
+CORE_DYLIB="${OCP_CORE_DYLIB_PATH:-}"
+if [[ -z "$CORE_DYLIB" ]]; then
+    CORE_DYLIB_DIR="$BUILD_ROOT/CoreLibrary"
+    mkdir -p "$CORE_DYLIB_DIR"
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/core/target}" \
+    CARGO_BUILD_TARGET="aarch64-apple-darwin" \
+        "$REPO_ROOT/core/Scripts/build-apple-dylib.sh" "$CORE_DYLIB_DIR"
+    CORE_DYLIB="$CORE_DYLIB_DIR/libocp_ffi.dylib"
+fi
+if [[ ! -f "$CORE_DYLIB" ]]; then
+    echo "Missing macOS Rust Core library: $CORE_DYLIB" >&2
+    exit 1
+fi
 
 # ⚠️ 不要在这里传 `DEBUG_INFORMATION_FORMAT`：工程 Release 配置就是 `dwarf-with-dsym`，
 # 历史上这里写过 `DEBUG_INFORMATION_FORMAT=dwarf`，把符号从发版产物里抹掉了 ——
@@ -234,11 +249,16 @@ for pkg in "$ROOT"/Packages/*; do
         exit 1
     fi
 done
-if [[ -f "$APP_PATH/Contents/Frameworks/libocp_ffi.dylib" ]]; then
-    codesign --force --sign - --timestamp=none "$APP_PATH/Contents/Frameworks/libocp_ffi.dylib"
+# Embed Rust Core (libocp_ffi.dylib + OcpCoreEnabled=true) and sign bottom-up.
+"$REPO_ROOT/core/Scripts/embed-macos-core.sh" "$APP_PATH" "$CORE_DYLIB"
+if [[ ! -f "$APP_PATH/Contents/Frameworks/libocp_ffi.dylib" ]]; then
+    echo "Bundled Rust Core library missing under $APP_PATH/Contents/Frameworks" >&2
+    exit 1
 fi
-codesign --force --sign - "$APP_PATH"
-codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+if [[ "$(/usr/libexec/PlistBuddy -c 'Print :OcpCoreEnabled' "$APP_PATH/Contents/Info.plist" 2>/dev/null || true)" != "true" ]]; then
+    echo "OcpCoreEnabled is not enabled in $APP_PATH/Contents/Info.plist" >&2
+    exit 1
+fi
 
 ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$ZIP_PATH"
 ditto -c -k --sequesterRsrc --keepParent "$DSYM_PATH" "$DSYM_ZIP_PATH"

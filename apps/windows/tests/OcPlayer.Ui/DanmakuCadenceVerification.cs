@@ -36,7 +36,7 @@ internal sealed class DanmakuCadenceVerification : Window
         AppWindow.ResizeClient(new global::Windows.Graphics.SizeInt32(1120, 760));
         var core = App.Core!;
         RuntimeSettings.Save(new RuntimePreferences(SkipIntro: false, SkipOutro: false));
-        var preferences = new DanmakuPreferences(AutoLoad: false);
+        var preferences = new DanmakuPreferences(AutoLoad: false, UseKernelRenderer: true);
         core.Danmaku.Settings.Save(preferences);
         var media = new DemoMedia("cadence-kernel", "弹幕刷新测试", "", "", "", "", "", SourceUri: mediaPath);
         var player = new PlayerView(this, media, new PlaybackSource(media.Id, media.Title, mediaPath));

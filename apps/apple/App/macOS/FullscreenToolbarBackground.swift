@@ -45,6 +45,7 @@ final class FullscreenToolbarBackgroundView: NSView {
     private var originalBackstop: Bool?
     private var backgrounds: [BackgroundState] = []
     private var isEnteringFullscreen = false
+    private var entryRecoveryWorkItem: DispatchWorkItem?
     private var updateScheduled = false
 
     private static let notifications: [Notification.Name] = [
@@ -80,6 +81,7 @@ final class FullscreenToolbarBackgroundView: NSView {
             switch notification.name {
             case NSWindow.willEnterFullScreenNotification:
                 isEnteringFullscreen = true
+                scheduleEntryRecovery()
                 // AppKit detaches the titlebar before attaching its full screen
                 // window to the host. Follow the existing background before that
                 // migration; waiting for childWindows misses the whole animation.
@@ -89,15 +91,33 @@ final class FullscreenToolbarBackgroundView: NSView {
                 updateBackground()
             case NSWindow.didEnterFullScreenNotification:
                 isEnteringFullscreen = false
+                cancelEntryRecovery()
             case NSWindow.didExitFullScreenNotification:
                 isEnteringFullscreen = false
+                cancelEntryRecovery()
                 restoreBackground(isWindowed: true)
+                return
             case NSWindow.willCloseNotification:
                 stopObserving()
                 return
+            case NSWindow.didUpdateNotification, NSWindow.didChangeOcclusionStateNotification:
+                guard isEnteringFullscreen || hostWindow.styleMask.contains(.fullScreen) else { return }
+                if notification.name == NSWindow.didUpdateNotification,
+                   !isEnteringFullscreen,
+                   let preparedContentView,
+                   preparedContentView.window?.parent === hostWindow,
+                   backgrounds.contains(where: { $0.view != nil }) {
+                    return
+                }
             default:
                 break
             }
+        } else if notification.name == NSWindow.didUpdateNotification,
+                  !isEnteringFullscreen,
+                  let preparedContentView,
+                  preparedContentView.window === changedWindow,
+                  backgrounds.contains(where: { $0.view != nil }) {
+            return
         }
         scheduleUpdate()
     }
@@ -203,8 +223,37 @@ final class FullscreenToolbarBackgroundView: NSView {
         originalBackstop = nil
     }
 
+    private func scheduleEntryRecovery() {
+        cancelEntryRecovery()
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.recoverIfFullscreenEntryDidNotComplete()
+        }
+        entryRecoveryWorkItem = workItem
+        // AppKit reports failed full screen entry only to NSWindowDelegate, not
+        // NotificationCenter. If the transition neither enters full screen nor
+        // attaches a full screen toolbar window, restore the windowed titlebar.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: workItem)
+    }
+
+    private func cancelEntryRecovery() {
+        entryRecoveryWorkItem?.cancel()
+        entryRecoveryWorkItem = nil
+    }
+
+    func recoverIfFullscreenEntryDidNotComplete() {
+        cancelEntryRecovery()
+        guard isEnteringFullscreen, let hostWindow else { return }
+        if hostWindow.styleMask.contains(.fullScreen) {
+            isEnteringFullscreen = false
+            return
+        }
+        isEnteringFullscreen = false
+        restoreBackground(isWindowed: true)
+    }
+
     func stopObserving() {
         NotificationCenter.default.removeObserver(self)
+        cancelEntryRecovery()
         restoreBackground()
         hostWindow = nil
         isEnteringFullscreen = false

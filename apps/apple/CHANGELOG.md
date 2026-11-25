@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+
+## [0.4.0] · 2026-11-25 · 共享 Rust Core 正式启用、liberika v0.3.8 音频修复版、弹幕内核描边与投影、观影空间
+
+### 改动
+
+- **切换 liberika 内核至自有仓库 `1824239290/Erika` `v0.3.8`（`ca9732f`，修复短帧音频卡顿/断音）**（2026-11-25）。包含上游 #276 音频泵送修复：presenter 音频泵送与 worker 预填充均改为按解码 PCM 时长限流，解决 Dolby TrueHD 等短帧音频在 60Hz 刷新、倍速切换及跳转下的欠载与断音问题；Apple `Config/Erika.version` 统一管理 `ERIKA_REPO` 与 `ERIKA_VERSION`，同步更新 `erika-v0.3.8.sha256`、CI 缓存键与 Windows `Kernel.version.json`。
+
+- **Apple 正式包（macOS / iOS）启用共享 Rust Core**（2026-11-22）。macOS 打包嵌入 `libocp_ffi.dylib` 并自底向上严格签名，iOS 打包静态链接 `OcPlayerCore.xcframework`（`aarch64-apple-ios`），两端 `Info.plist` 统一开启 `OcpCoreEnabled = true`。Rust Core HTTP 层新增系统根证书支持（`rustls-tls-native-roots` + `webpki-roots`）与 macOS 系统代理（`system-proxy`）；C FFI 全部 12 个导出入口补齐 `catch_unwind` 与 NUL 字节错误返回保护；配置备份同步补齐弹幕 `outlineWidth` 与 `shadowStyle` 并兼容旧版备份文件。
+
+- **升级 liberika 内核至 v0.3.8 并新增弹幕内核描边与投影设置**（2026-11-21）。同步官方 C 头与资产校验哈希；弹幕设置新增「描边粗细」与「投影样式」实时生效选项并做档位范围兜底；修复 Bangumi macOS 浏览器 OAuth 回调 actor 隔离问题。
+
+- **优化 macOS 全屏工具栏背景追踪与失败恢复**（2026-11-22）。非全屏与全屏稳态下跳过 `NSWindow.didUpdateNotification` 冗余扫描，并补充全屏进入未完成时的定时恢复机制，避免窗口态标题栏背景残留隐藏。
+
 - **修复 macOS 原生全屏顶部白带及进入动画中的闪带**（2026-11-19）。在动画开始前追踪标题栏背景的迁移，同步阻止系统重新显示该背景；关闭全屏工具栏子窗口额外绘制的底色，并移除首页、详情页旧的渐隐遮盖。背景图连续铺到顶端，原生工具栏和按钮保留。覆盖工具栏重建、退出全屏与再次进入；AppKit 私有视图采用运行时检查，退出时恢复窗口态。验证与兼容范围见 `Docs/reviews/2026-11-19-macos-fullscreen/REVIEW.md`。
 
 - **片单与观看封面统一设计**（2026-11-07）。观影待看入口改为自适应海报卡片网格，收藏分类使用悬浮液态玻璃控件，保留数量、评分、观看进度与评论；分类切换隔离旧请求，滚动到末尾继续分页。最近观看、完整历史与继续观看共用封面缩略图，分集优先采用剧集封面，缺图共用灰白影片图标。控件保持中性灰白。说明与截图见 `Docs/VIEWING-HUB.md`。

@@ -70,7 +70,9 @@ final class RustMoviePilotIntegrationTests: XCTestCase {
                 if progress.text == "concurrent-b:partial" { second.fulfill() }
             }
         }
-        await fulfillment(of: [first, second], timeout: 0.5)
+        await fulfillment(of: [first, second], timeout: 5)
+        try await server.releaseStream("concurrent-a")
+        try await server.releaseStream("concurrent-b")
         let valuesA = try await a.value
         let valuesB = try await b.value
         XCTAssertEqual(valuesA.compactMap(\.enclosure), ["concurrent-a:new", "concurrent-a:last"])
@@ -89,10 +91,12 @@ final class RustMoviePilotIntegrationTests: XCTestCase {
             }
         }
         let b = Task { try await client.searchTorrentsByTitleStream(keyword: "concurrent-b") }
-        await fulfillment(of: [partial], timeout: 0.5)
+        await fulfillment(of: [partial], timeout: 5)
         a.cancel()
         do { _ = try await a.value; XCTFail("cancelled stream must fail") }
         catch { XCTAssertTrue(error is CancellationError) }
+        try await server.releaseStream("concurrent-a")
+        try await server.releaseStream("concurrent-b")
         let values = try await b.value
         XCTAssertEqual(values.compactMap(\.enclosure), ["concurrent-b:new", "concurrent-b:last"])
     }
@@ -128,7 +132,8 @@ final class RustMoviePilotIntegrationTests: XCTestCase {
                 }
             }
         }
-        await fulfillment(of: [progress], timeout: 0.45)
+        await fulfillment(of: [progress], timeout: 5)
+        try await server.releaseStream("native")
         let results = try await task.value
         XCTAssertEqual(results.compactMap(\.enclosure), ["new", "last"])
         XCTAssertEqual(results.compactMap(\.seeders), [0, 1])
@@ -199,6 +204,12 @@ final class NativeServer: @unchecked Sendable {
         baseURL = "http://127.0.0.1:\(port)"
     }
     func stop() { if process.isRunning { process.terminate() } }
+    func releaseStream(_ keyword: String) async throws {
+        var components = URLComponents(string: baseURL + "/release-stream")!
+        components.queryItems = [URLQueryItem(name: "keyword", value: keyword)]
+        let (_, response) = try await URLSession.shared.data(from: components.url!)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+    }
     func requests() async throws -> [Request] {
         let url = URL(string: baseURL + "/stats")!
         let (data, _) = try await URLSession.shared.data(from: url)

@@ -8,11 +8,16 @@
 # 产物不入库：Vendor/ 已在 .gitignore 中。
 set -euo pipefail
 
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MACOS_ARCH="${ERIKA_MACOS_ARCH:-arm64}"
-# 内核来源仓库。默认上游（0.3.0 起上游更名 liberika，C ABI 仍为 erika_*）；
-# 需要跟踪未合并的内核改动时可设 ERIKA_REPO 指向
-# fork（如 ERIKA_REPO=1824239290/Erika），配合对应 tag 使用。
-REPO="${ERIKA_REPO:-AimesSoft/liberika}"
+# 内核来源仓库。默认读取 Config/Erika.version 的 ERIKA_REPO，缺失时回落上游
+# AimesSoft/liberika（0.3.0 起上游更名 liberika，C ABI 仍为 erika_*）；
+# 环境变量 ERIKA_REPO 仍可显式覆盖。
+CONFIG_ERIKA_REPO=""
+if [[ -f "$ROOT/Config/Erika.version" ]]; then
+  CONFIG_ERIKA_REPO="$(awk -F= '/^[[:space:]]*ERIKA_REPO[[:space:]]*=/ {sub(/^[^=]*=[[:space:]]*/, ""); print; exit}' "$ROOT/Config/Erika.version")"
+fi
+REPO="${ERIKA_REPO:-${CONFIG_ERIKA_REPO:-AimesSoft/liberika}}"
 
 usage() {
   echo "用法: Scripts/fetch-erika.sh [latest|tag]" >&2
@@ -67,7 +72,6 @@ if [[ "$RESOLVE_ONLY" == true ]]; then
   exit 0
 fi
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENDOR="$ROOT/Vendor"
 CACHE="$VENDOR/downloads"
 WORK="$VENDOR/extracted"
@@ -154,8 +158,10 @@ pinned_archives_verified() {
 }
 
 ios_slices_ready() {
-  [[ -f "$OUT/ios-arm64/liberika_capi.a" ]] \
-    && [[ -f "$OUT/ios-arm64_x86_64-simulator/liberika_capi-sim.a" ]]
+  ( [[ -f "$OUT/ios-arm64/liberika_capi.a" ]] \
+      || [[ -f "$OUT/ios-arm64/liberika_capi-aarch64-apple-ios.a" ]] ) \
+    && ( [[ -f "$OUT/ios-arm64_x86_64-simulator/liberika_capi-sim.a" ]] \
+      || [[ -f "$OUT/ios-arm64_x86_64-simulator/liberika_capi.a" ]] )
 }
 
 # macOS 切片是否已就绪：v0.3.0 起官方 macOS .a 要经 Catalyst 声明改写后才能合成
@@ -204,10 +210,26 @@ mkdir -p "$CACHE" "$WORK"
 fetch() { # $1 = 包名
   local zip="$CACHE/$1-$TAG.zip"
   local url="https://github.com/$REPO/releases/download/$TAG/$1.zip"
+  local expected=""
+  if [[ -f "$PINNED" ]]; then
+    expected="$(awk -v pkg="$1" '$2 == pkg".zip" {print $1}' "$PINNED")"
+  fi
   if [[ -f "$zip" ]] && unzip -tqq "$zip" >/dev/null 2>&1; then
-    echo "· 已缓存 $1.zip ($(du -h "$zip" | cut -f1))"
-  else
-    echo "↓ 下载 $1.zip …"
+    if [[ -n "$expected" ]]; then
+      local cached_actual
+      cached_actual="$(shasum -a 256 "$zip" | awk '{print $1}')"
+      if [[ "$cached_actual" != "$expected" ]]; then
+        echo "· 缓存 $1.zip 哈希已过期，重新从 $REPO 下载 …"
+        rm -f "$zip"
+      else
+        echo "· 已缓存 $1.zip ($(du -h "$zip" | cut -f1))"
+      fi
+    else
+      echo "· 已缓存 $1.zip ($(du -h "$zip" | cut -f1))"
+    fi
+  fi
+  if [[ ! -f "$zip" ]] || ! unzip -tqq "$zip" >/dev/null 2>&1; then
+    echo "↓ 下载 $1.zip ($REPO @ $TAG) …"
     curl -fL --progress-bar -C - -o "$zip" "$url"
     unzip -tqq "$zip" >/dev/null || { echo "✗ $1.zip 校验失败" >&2; exit 1; }
   fi

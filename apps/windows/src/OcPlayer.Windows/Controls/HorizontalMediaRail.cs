@@ -15,6 +15,8 @@ namespace OcPlayer.Windows.Controls;
 internal sealed class HorizontalMediaRail : Grid
 {
     private const double EdgeTolerance = 1;
+    private const double HoverHorizontalPadding = 10;
+    private const double HoverVerticalPadding = 8;
     private readonly ScrollView _scroll;
     private readonly Button _previous;
     private readonly Button _next;
@@ -23,12 +25,20 @@ internal sealed class HorizontalMediaRail : Grid
     private double _targetOffset;
     private int _scrollCorrelationId = -1;
 
-    public HorizontalMediaRail(UIElement content, string title, double arrowBottomMargin = 44)
+    public HorizontalMediaRail(UIElement content, string title, double arrowBottomMargin = 44, bool? hoverPadding = null)
     {
+        var allowHoverPadding = hoverPadding ?? arrowBottomMargin > 0;
         Background = new SolidColorBrush(Colors.Transparent);
         _scroll = new ScrollView
         {
-            Content = content,
+            Content = allowHoverPadding
+                ? new Border
+                {
+                    Padding = new Thickness(HoverHorizontalPadding, HoverVerticalPadding,
+                        HoverHorizontalPadding, HoverVerticalPadding),
+                    Child = content
+                }
+                : content,
             ContentOrientation = ScrollingContentOrientation.Horizontal,
             HorizontalScrollBarVisibility = ScrollingScrollBarVisibility.Hidden,
             VerticalScrollBarVisibility = ScrollingScrollBarVisibility.Hidden,
@@ -56,7 +66,7 @@ internal sealed class HorizontalMediaRail : Grid
         };
         LostFocus += (_, _) =>
         {
-            var focused = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
+            var focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
             while (focused is not null && focused != this) focused = VisualTreeHelper.GetParent(focused);
             _keyboardFocus &= focused == this;
             UpdateArrows();
@@ -93,7 +103,6 @@ internal sealed class HorizontalMediaRail : Grid
             Padding = new Thickness(0),
             CornerRadius = new CornerRadius(8),
             Background = ArrowBackground("SolidBackgroundFillColorBaseBrush"),
-            Foreground = DemoUi.Resource("TextFillColorPrimaryBrush"),
             BorderThickness = new Thickness(0),
             HorizontalAlignment = alignment,
             VerticalAlignment = VerticalAlignment.Center,

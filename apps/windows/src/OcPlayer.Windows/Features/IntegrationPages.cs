@@ -11,6 +11,7 @@ namespace OcPlayer.Windows.Features;
 
 internal sealed partial class IntegrationPages(PageLayout layout, Action<string> navigate, Action<DemoMedia> open, ViewingIntegrations? integrations = null, Action? activate = null)
 {
+    private static readonly ItemsPanelTemplate SharedWrapPanelTemplate = (ItemsPanelTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load("<ItemsPanelTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><ItemsWrapGrid Orientation='Horizontal'/></ItemsPanelTemplate>");
     private ViewingIntegrations Service => integrations ?? App.Core!.Integrations;
     public FrameworkElement? HeaderLeading { get; private set; }
     public FrameworkElement? HeaderTrailing { get; private set; }
@@ -112,11 +113,11 @@ internal sealed partial class IntegrationPages(PageLayout layout, Action<string>
         var summary = Json.First(value, "summary", "overview", "description");
         if (summary.Length > 0) { var label = Muted(summary); label.MaxLines = 3; content.Children.Add(label); }
         if (actions.Length > 0) {
-            var buttons = new ItemsControl { ItemsSource = actions, ItemsPanel = (ItemsPanelTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load("<ItemsPanelTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><ItemsWrapGrid Orientation='Horizontal'/></ItemsPanelTemplate>") }; content.Children.Add(buttons); }
+            var buttons = new ItemsControl { ItemsSource = actions, ItemsPanel = SharedWrapPanelTemplate }; content.Children.Add(buttons); }
         var poster = Cover(value);
         if (poster.Length == 0) return Panel(content, new Thickness(18));
         var grid = new Grid { ColumnSpacing = 16 }; grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); grid.ColumnDefinitions.Add(new ColumnDefinition());
-        var image = Image(poster); image.Width = 68; image.Height = 100; image.VerticalAlignment = VerticalAlignment.Top;
+        var image = Image(poster, decodePixelWidth: 68); image.Width = 68; image.Height = 100; image.VerticalAlignment = VerticalAlignment.Top;
         grid.Children.Add(image); Grid.SetColumn(content, 1); grid.Children.Add(content);
         return Panel(grid, new Thickness(18));
     }
@@ -124,7 +125,7 @@ internal sealed partial class IntegrationPages(PageLayout layout, Action<string>
     {
         var images = Json.Get(item, "images");
         var source = Json.First(item, "poster_path", "poster", "poster_url");
-        if (source.Length == 0 && images.ValueKind == JsonValueKind.Object) source = Json.First(images, "large", "common", "medium", "small");
+        if (source.Length == 0 && images.ValueKind == JsonValueKind.Object) source = Json.First(images, "common", "large", "medium", "small");
         if (source.StartsWith('/')) source = "https://image.tmdb.org/t/p/w500" + source;
         if (!Uri.TryCreate(source, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http")) return "";
         return Service.RewriteBangumiUrl(source);
@@ -137,16 +138,44 @@ internal sealed partial class IntegrationPages(PageLayout layout, Action<string>
     }
     private UIElement History()
     {
+        const int PageSize = 40;
         var page = new Page(); page.Body.Children.Add(Text("观看记录", 22, true));
-        return Show(page, () =>
+        var list = Stack(12);
+        var more = Button("加载更多", () => { });
+        more.Visibility = Visibility.Collapsed;
+        page.Body.Children.Add(list);
+        page.Body.Children.Add(more);
+        ViewingRecord[] records = [];
+        var shown = 0;
+        var artworkGate = new SemaphoreSlim(4);
+        var artworkCache = new Dictionary<string, Task<string>>(StringComparer.Ordinal);
+        void AppendBatch()
         {
-            var records = App.Core!.ViewingHistory.Entries(ViewingHistory.Source(App.Core.Server));
-            foreach (var record in records) page.Body.Children.Add(HistoryRow(record));
-            if (records.Length == 0) page.Body.Children.Add(Muted("暂无观看记录"));
+            var next = Math.Min(records.Length, shown + PageSize);
+            for (var i = shown; i < next; i++)
+                list.Children.Add(HistoryRow(page, records[i], artworkGate, artworkCache));
+            shown = next;
+            more.Visibility = shown < records.Length ? Visibility.Visible : Visibility.Collapsed;
+        }
+        more.Click += (_, _) => AppendBatch();
+        var scroll = (ScrollViewer)Show(page, () =>
+        {
+            records = App.Core!.ViewingHistory.Entries(ViewingHistory.Source(App.Core.Server));
+            shown = 0;
+            list.Children.Clear();
+            artworkCache.Clear();
+            AppendBatch();
+            if (records.Length == 0) list.Children.Add(Muted("暂无观看记录"));
             return Task.CompletedTask;
         });
+        scroll.ViewChanged += (_, _) =>
+        {
+            if (shown < records.Length && scroll.ScrollableHeight > 0 && scroll.VerticalOffset >= scroll.ScrollableHeight - 200)
+                AppendBatch();
+        };
+        return scroll;
     }
-    private UIElement HistoryRow(ViewingRecord record)
+    private UIElement HistoryRow(Page page, ViewingRecord record, SemaphoreSlim artworkGate, Dictionary<string, Task<string>> artworkCache)
     {
         var row = Stack(5); row.Children.Add(Text(record.Media.SeriesTitle ?? record.Media.Title, 15, true));
         if (record.Media.SeriesTitle is { Length: > 0 }) row.Children.Add(Muted(record.Media.Title + " · " + record.Media.EpisodeLabel));
@@ -162,21 +191,48 @@ internal sealed partial class IntegrationPages(PageLayout layout, Action<string>
         });
         var grid = new Grid { ColumnSpacing = 12 }; grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); grid.ColumnDefinitions.Add(new ColumnDefinition()); Grid.SetColumn(row, 1); grid.Children.Add(row);
         var picture = new Border { Width = 52, Height = 76 }; grid.Children.Add(picture);
-        void Artwork(string url) { if (url.Length == 0) return; var image = Image(url); image.Width = 52; image.Height = 76; picture.Child = image; }
+        void Artwork(string url) { if (url.Length == 0) return; var image = Image(url, decodePixelWidth: 52); image.Width = 52; image.Height = 76; picture.Child = image; }
         Artwork(record.Media.Artwork);
-        var lifetime = new CancellationTokenSource();
+        CancellationTokenSource? lifetime = null;
         picture.Loaded += async (_, _) =>
         {
+            lifetime?.Cancel(); lifetime?.Dispose(); lifetime = new CancellationTokenSource();
+            var token = lifetime.Token;
             try
             {
-                if (record.Source == "local") Artwork(App.Core?.LocalMedia.FirstOrDefault(x => x.Id == record.Media.Id)?.Artwork ?? "");
+                var url = "";
+                if (record.Source == "local")
+                {
+                    url = App.Core?.LocalMedia.FirstOrDefault(x => x.Id == record.Media.Id)?.Artwork ?? "";
+                }
                 else if (App.Core?.Server is { } server && record.Source == ViewingHistory.Source(server))
-                { var item = server.Project(await server.Request("browse.detail", new { itemId = record.Media.Id }, lifetime.Token)); if (!lifetime.IsCancellationRequested) Artwork(item.Artwork); }
+                {
+                    var key = record.Media.Kind is "episode" or "season" && !string.IsNullOrEmpty(record.Media.SeriesId)
+                        ? "series:" + record.Media.SeriesId
+                        : "item:" + record.Media.Id;
+                    if (!artworkCache.TryGetValue(key, out var pending))
+                    {
+                        pending = ResolveServerArtwork(server, record.Media, artworkGate, page.Token);
+                        artworkCache[key] = pending;
+                    }
+                    url = await pending;
+                }
+                if (!token.IsCancellationRequested && !page.Token.IsCancellationRequested && url.Length > 0) Artwork(url);
             }
             catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException) { }
         };
-        picture.Unloaded += (_, _) => lifetime.Cancel();
+        picture.Unloaded += (_, _) => lifetime?.Cancel();
         button.Content = grid; button.HorizontalContentAlignment = HorizontalAlignment.Stretch; button.HorizontalAlignment = HorizontalAlignment.Stretch;
         button.IsEnabled = record.Source != "local" || App.Core?.LocalMedia.Any(x => x.Id == record.Media.Id) == true; return button;
+    }
+    private static async Task<string> ResolveServerArtwork(MediaServer server, DemoMedia media, SemaphoreSlim gate, CancellationToken token)
+    {
+        await gate.WaitAsync(token);
+        try
+        {
+            var resolved = media.Kind is "episode" or "season" ? media : server.Project(await server.Request("browse.detail", new { itemId = media.Id }, token));
+            return await server.Poster(resolved, token);
+        }
+        finally { gate.Release(); }
     }
 }

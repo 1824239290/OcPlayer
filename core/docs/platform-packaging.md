@@ -18,25 +18,22 @@ The workspace includes `Cargo.lock`; build and verification scripts use
   both macOS architectures for a universal Release app. Copy that file into the app bundle's `Contents/Frameworks` (or
   `Frameworks` on iOS) and keep the checked-in `include/ocplayer_core.h` beside
   the artifact for native consumers.
-- `Scripts/build-ios-static.sh /path/to/library-directory` builds the iOS
-  source checkout for Xcode's `PLATFORM_NAME`, `ARCHS`, `CONFIGURATION` and
-  deployment target. The ordinary iOS App runs it before linking, combines
-  multiple simulator architectures with lipo, and stages `libocp_ffi.a` under
-  `BUILT_PRODUCTS_DIR/OcPlayerCoreNative`. The source package's conditional
-  `NativeFFI` system module imports the canonical header and directly references
-  the ABI. Neither a runtime dylib nor dynamic executable exports are required.
-  CI installs the device/simulator Rust targets; Homebrew Rust with rust-src can
-  explicitly opt into source-built std with `OCP_CORE_BUILD_STD=1`.
+- `Scripts/build-ios-core-xcframework.sh` builds the static iOS device
+  `OcPlayerCore.xcframework` (`aarch64-apple-ios`) staged under
+  `bindings/apple/OcPlayerCore/Vendor/OcPlayerCore.xcframework`. `Package.swift`
+  detects that XCFramework automatically and links `OcPlayerCoreFFI` statically
+  into the iOS device release executable without requiring an embedded dylib.
+  `apps/apple/Scripts/package-ios.sh` drives this build and verifies the linked
+  `ocp_core_create` symbol and third-party license notices.
 
-On macOS the source Swift package searches `OCP_CORE_LIBRARY_PATH` first, then the app's
-private frameworks/resources directories. The generated static package directly
-links the ABI through `OcPlayerCoreFFI`; it does not require exported executable
-symbols or an embedded dylib. Both support an explicit library path override.
-Enable Core through `OCP_CORE_ENABLED=1` or the `OcpCoreEnabled` bundle flag after
-including the matching library. An explicit `0` remains a comparison fallback.
-File libraries use Core independently of this existing media-server migration
-switch. iOS AppTests run the ordinary App build with static Core and reject an injected
-Core dylib, so tests cannot mask missing or dead-stripped static linkage.
+On macOS and iOS Simulator development/test builds, the source Swift package
+searches `OCP_CORE_LIBRARY_PATH` first, then the app's private frameworks and
+resources directories. When `Vendor/OcPlayerCore.xcframework` is present, the
+package directly links the ABI through `OcPlayerCoreFFI` without requiring
+exported executable symbols or an embedded dylib. Enable Core through
+`OCP_CORE_ENABLED=1` or the `OcpCoreEnabled` bundle flag after including the
+matching library. An explicit `0` remains a comparison fallback; file libraries
+call Core independently of this existing media-server migration switch.
 
 File-library simulator verification (with a booted simulator and Python
 containing `impacket==0.13.0`):

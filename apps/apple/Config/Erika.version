@@ -7,7 +7,9 @@
 # release.yml 的注释明确依赖「release 产物构建在测试过的内核上」——那只在六处
 # 同时改对时成立，改漏一处就是「发出去的包换了个内核，而门禁没测过它」。
 #
-# 切版本时**必须**同时在 Scripts/erika-<tag>.sha256 存入该 tag 的官方 sha256：
+# 切版本或切换内核仓库时**必须**同时在 Scripts/erika-<tag>.sha256 存入该 release 的 sha256：
 # fetch-erika.sh 在 pin 缺失时默认直接失败（见该脚本的 ERIKA_ALLOW_UNPINNED），
 # 不再静默退化成「HTTPS + 是个合法 zip」。
-ERIKA_VERSION=v0.3.6
+# 当前使用自有 fork（1824239290/Erika）的 v0.3.8（commit ca9732f，含音频泵送修复 #276）。
+ERIKA_REPO=1824239290/Erika
+ERIKA_VERSION=v0.3.8

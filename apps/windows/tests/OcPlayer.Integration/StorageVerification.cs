@@ -42,6 +42,17 @@ internal static partial class Program
         File.Delete(Path.Combine(destination, "runtime-settings.json"));
         Assert(AppDataMigration.Import(source, destination) == 0 && !File.Exists(Path.Combine(destination, "runtime-settings.json")), "completed migration never resurrects subsequently deleted settings");
 
+        var windowPrefsDir = Path.Combine(data, "window-prefs");
+        var emptyWindowPrefs = WindowPreferences.Load(windowPrefsDir);
+        Assert(emptyWindowPrefs.Width is null && emptyWindowPrefs.Height is null && !emptyWindowPrefs.IsMaximized,
+            "window preferences default to unset when file is absent");
+        var customWindowPrefs = new WindowPreferences(1400, 900, 100, 150, true);
+        customWindowPrefs.Save(windowPrefsDir);
+        var loadedWindowPrefs = WindowPreferences.Load(windowPrefsDir);
+        Assert(loadedWindowPrefs == customWindowPrefs, "window preferences persist and reload dimensions, position and maximized state");
+        File.WriteAllText(Path.Combine(windowPrefsDir, "window-preferences.json"), "{ invalid json");
+        Assert(WindowPreferences.Load(windowPrefsDir) == new WindowPreferences(), "damaged window preferences safely fall back to default");
+
         var quota = Path.Combine(data, "quota"); Directory.CreateDirectory(quota);
         var older = Path.Combine(quota, "old.cache"); var newer = Path.Combine(quota, "new.cache");
         File.WriteAllBytes(older, new byte[12]); File.SetLastWriteTimeUtc(older, DateTime.UtcNow.AddDays(-2)); File.WriteAllBytes(newer, new byte[12]);
@@ -49,7 +60,7 @@ internal static partial class Program
         CacheFiles.Prune(quota, 12, x => x.Extension == ".cache");
         Assert(!File.Exists(older) && File.Exists(newer) && File.Exists(Path.Combine(quota, "mapping.json")), "disk eviction removes oldest disposable files while retaining durable mappings");
         var partial = Path.Combine(quota, "old.tmp"); File.WriteAllText(partial, "partial"); File.SetLastWriteTimeUtc(partial, DateTime.UtcNow.AddDays(-2));
-        CacheFiles.Prune(quota, 12, x => x.Extension == ".cache"); Assert(!File.Exists(partial), "maintenance removes abandoned partial downloads");
+        CacheFiles.Prune(quota, 12, x => x.Extension == ".cache", force: true); Assert(!File.Exists(partial), "maintenance removes abandoned partial downloads");
 
         var a = new BrowserCache(new ServerProfile("storage-a", "jellyfin", "http://localhost", "user-1"));
         var a2 = new BrowserCache(new ServerProfile("storage-a", "jellyfin", "http://localhost", "user-2"));
@@ -90,6 +101,22 @@ internal static partial class Program
         Assert(await ImageDiskCache.Resolve(fixture.Url) == fixture.Url, "new image cache requests bypass disk while a clear is in progress");
         fixture.Release.TrySetResult(); await clearing; await Task.WhenAll(first, second);
         Assert(fixture.Requests == 1 && ImageDiskCache.UsedBytes == 0, "image downloads are deduplicated and cannot write back after clear");
+
+        using var cachedFixture = new RepeatingImageFixture();
+        var cachedPath = await ImageDiskCache.Resolve(cachedFixture.Url);
+        Assert(File.Exists(cachedPath) && cachedFixture.Requests == 1, "image is cached to disk on initial download");
+        for (var i = 0; i < 16; i++)
+        {
+            using var cancel = new CancellationTokenSource();
+            var hit = ImageDiskCache.Resolve(cachedFixture.Url, cancel.Token);
+            if (i % 2 == 0 || i == 15) cancel.Cancel();
+            try { await hit; } catch (OperationCanceledException) { }
+        }
+        await ImageDiskCache.Clear();
+        Assert(ImageDiskCache.UsedBytes == 0 && !File.Exists(cachedPath), "clearing removes cached image even after cancelled cache-hit lookups");
+        var resolvedAfterClear = await ImageDiskCache.Resolve(cachedFixture.Url);
+        Assert(File.Exists(resolvedAfterClear) && cachedFixture.Requests == 2, "image lookup after clear does not reuse a stale deleted inflight entry");
+        await ImageDiskCache.Clear();
     }
 
     private sealed class StorageHttpFixture : IDisposable
@@ -118,5 +145,37 @@ internal static partial class Program
             catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException) { }
         }
         public void Dispose() { Release.TrySetResult(); _listener.Stop(); }
+    }
+
+    private sealed class RepeatingImageFixture : IDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _stop = new();
+        public string Url { get; }
+        public int Requests;
+        public RepeatingImageFixture()
+        {
+            _listener.Start(); var port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            Url = $"http://127.0.0.1:{port}/repeating.jpg";
+            _ = Serve();
+        }
+        private async Task Serve()
+        {
+            try
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                    using var stream = client.GetStream();
+                    using var reader = new StreamReader(stream, System.Text.Encoding.ASCII, leaveOpen: true);
+                    while (await reader.ReadLineAsync(_stop.Token) is { Length: > 0 }) { }
+                    Interlocked.Increment(ref Requests);
+                    await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n"), _stop.Token);
+                    await stream.WriteAsync(new byte[] { 1, 2, 3, 4 }, _stop.Token);
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or SocketException or ObjectDisposedException) { }
+        }
+        public void Dispose() { _stop.Cancel(); _listener.Stop(); _stop.Dispose(); }
     }
 }

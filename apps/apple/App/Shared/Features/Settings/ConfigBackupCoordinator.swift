@@ -189,6 +189,8 @@ enum ConfigBackupCoordinator {
         ("danmaku.blockBottom", SettingsKeys.danmakuBlockBottom, .bool),
         ("danmaku.blockScroll", SettingsKeys.danmakuBlockScroll, .bool),
         ("danmaku.fontSize", SettingsKeys.danmakuFontSize, .double),
+        ("danmaku.outlineWidth", SettingsKeys.danmakuOutlineWidth, .double),
+        ("danmaku.shadowStyle", SettingsKeys.danmakuShadowStyle, .integer),
         ("danmaku.autoLoad", SettingsKeys.danmakuAutoLoad, .bool),
         ("general.bangumiEnabled", SettingsKeys.bangumiEnabled, .bool),
         ("general.moviepilotEnabled", SettingsKeys.moviepilotEnabled, .bool),
@@ -280,6 +282,12 @@ enum ConfigBackupCoordinator {
             fontSize: storedDouble(
                 in: defaults, key: SettingsKeys.danmakuFontSize,
                 fallback: PlaybackPreferences.danmakuBaseFontSize),
+            outlineWidth: storedDouble(
+                in: defaults, key: SettingsKeys.danmakuOutlineWidth,
+                fallback: 2.0),
+            shadowStyle: defaults.object(forKey: SettingsKeys.danmakuShadowStyle) != nil
+                ? defaults.integer(forKey: SettingsKeys.danmakuShadowStyle)
+                : 3,
             autoLoad: defaults.bool(forKey: SettingsKeys.danmakuAutoLoad, default: true),
             // 这里收的是**原始值**（nil = 从没设过），不是 `dandanplayGatewayURLString`
             // ——后者在未设置时会回落到内置公共网关，导出它等于把内置常量写进用户文件。
@@ -371,6 +379,8 @@ enum ConfigBackupCoordinator {
             defaults.set(config.blockBottom, forKey: SettingsKeys.danmakuBlockBottom)
             defaults.set(config.blockScroll, forKey: SettingsKeys.danmakuBlockScroll)
             defaults.set(config.fontSize, forKey: SettingsKeys.danmakuFontSize)
+            writeIfPresent(config.outlineWidth, key: SettingsKeys.danmakuOutlineWidth, into: defaults)
+            writeIfPresent(config.shadowStyle, key: SettingsKeys.danmakuShadowStyle, into: defaults)
             defaults.set(config.autoLoad, forKey: SettingsKeys.danmakuAutoLoad)
 
             // 只写网关地址，**不碰 API Key**：`apiKey` 的 getter 在未设置时回落到

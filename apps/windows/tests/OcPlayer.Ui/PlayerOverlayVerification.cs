@@ -15,6 +15,7 @@ public sealed partial class MainWindow
 {
     private void AttachPlayerVerification()
     {
+        AttachPlayerSizingVerification();
         var output = Environment.GetCommandLineArgs().FirstOrDefault(x => x.StartsWith("--demo-verify-player="))?.Split('=', 2)[1];
         if (output is null) return;
         WindowRoot.Loaded += async (_, _) =>
@@ -87,6 +88,9 @@ public sealed partial class MainWindow
                 var visibility = (Services.PlayerHudVisibilityController)(typeof(PlayerView)
                     .GetField("_hudVisibility", instance)?.GetValue(player)
                     ?? throw new InvalidOperationException("HUD visibility controller was not found"));
+                var windowedPresenter = (OverlappedPresenter)AppWindow.Presenter;
+                var originalBorder = windowedPresenter.HasBorder;
+                var originalTitleBar = windowedPresenter.HasTitleBar;
                 var movie = DemoCatalog.Movies[0] with { DurationSeconds = 7200, Progress = 25 };
                 player.SetMedia(movie); Call("SetPlaying", false);
                 Check(Element<TextBlock>("MediaTitle").Text == movie.Title
@@ -170,10 +174,14 @@ public sealed partial class MainWindow
                 }
                 Check(hud.Visibility == Visibility.Collapsed && !hud.IsHitTestVisible && hud.Opacity < .01,
                     "A completed hide collapses the HUD and leaves video input unobstructed");
+                Check(!windowedPresenter.HasTitleBar && windowedPresenter.HasBorder == originalBorder,
+                    "Hiding the HUD removes WinUI's native caption surface and preserves the window border");
                 Call("ShowHud");
                 await Task.Delay(300);
                 Check(hud.Visibility == Visibility.Visible && hud.Opacity > .99 && hud.IsHitTestVisible,
                     "Showing a collapsed HUD restores its opacity and controls");
+                Check(windowedPresenter.HasTitleBar == originalTitleBar && windowedPresenter.HasBorder == originalBorder,
+                    "Showing the HUD restores the original native title bar and border");
                 IdleInput(); Call("SetPlaying", false);
                 await Task.Delay(3400);
                 Check(hud.Visibility == Visibility.Visible && hud.Opacity > .99,
@@ -185,6 +193,8 @@ public sealed partial class MainWindow
                 await Task.Delay(800);
                 Check(hud.Visibility == Visibility.Collapsed && !hud.IsHitTestVisible,
                     "Playing automatically fades out the HUD after three idle seconds");
+                Check(!windowedPresenter.HasTitleBar,
+                    "The native caption buttons also hide after the playback idle timeout");
 
                 Call("ShowHud"); await Task.Delay(300);
                 InvokeButton("RateButton"); await Task.Delay(250);
@@ -256,6 +266,8 @@ public sealed partial class MainWindow
                 var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
                 var root = Content;
                 var presenter = (OverlappedPresenter)AppWindow.Presenter;
+                var borderBeforePlayback = presenter.HasBorder;
+                var titleBarBeforePlayback = presenter.HasTitleBar;
                 var media = DemoCatalog.All[4] with { Progress = 10 };
                 _model.SelectedMedia = media; _model.SelectedEpisode = 1;
                 Navigate("detail");
@@ -287,6 +299,8 @@ public sealed partial class MainWindow
                     "The close control disposes playback and removes the overlay");
                 Check(AppWindow.Presenter == presenter && Root.Visibility == Visibility.Visible,
                     "Closing fullscreen playback restores the original window");
+                Check(presenter.HasBorder == borderBeforePlayback && presenter.HasTitleBar == titleBarBeforePlayback,
+                    "Closing playback restores the original native title bar and border");
                 Check(ReferenceEquals(detail, _transitions.Content) && _model.Route == "detail" && _model.SelectedEpisode == 1,
                     "Returning preserves the detail page instance and episode selection");
                 var scroll = new ScrollViewer { Content = new Border { Height = 3000 } };
@@ -311,5 +325,88 @@ public sealed partial class MainWindow
             finally { Close(); }
         };
     }
+
+    private void AttachPlayerSizingVerification()
+    {
+        var output = Environment.GetCommandLineArgs().FirstOrDefault(x => x.StartsWith("--demo-verify-player-sizing="))?.Split('=', 2)[1];
+        if (output is null) return;
+        WindowRoot.Loaded += async (_, _) =>
+        {
+            var assertions = new List<string>();
+            var measurements = new List<object>();
+            void Check(bool condition, string message)
+            {
+                if (!condition) throw new InvalidOperationException(message);
+                assertions.Add(message);
+            }
+            try
+            {
+                await Task.Delay(300);
+                var originalSize = AppWindow.Size;
+                PresentPlayer(DemoCatalog.Movies[0]);
+                await Task.Delay(250);
+                var player = _player!;
+                const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+                var video = (FrameworkElement)player.FindName("VideoPanel");
+                video.Visibility = Visibility.Visible;
+                player.IsHitTestVisible = false;
+                typeof(PlayerView).GetMethod("SetPlaying", instance)!.Invoke(player, [false]);
+                var hud = (Services.PlayerHudVisibilityController)typeof(PlayerView).GetField("_hudVisibility", instance)!.GetValue(player)!;
+                void ReportDimensions(uint width, uint height) => typeof(PlayerView).GetMethod("OnNativeDimensions", instance)!.Invoke(player, [width, height]);
+                void CheckSurface(uint width, uint height, string state)
+                {
+                    player.UpdateLayout();
+                    var scale = player.XamlRoot.RasterizationScale;
+                    var surfaceWidth = video.ActualWidth * scale;
+                    var surfaceHeight = video.ActualHeight * scale;
+                    var aspect = (double)width / height;
+                    var fittedWidth = Math.Min(surfaceWidth, surfaceHeight * aspect);
+                    var fittedHeight = fittedWidth / aspect;
+                    var barPixels = Math.Max((surfaceWidth - fittedWidth) / 2, (surfaceHeight - fittedHeight) / 2);
+                    measurements.Add(new { width, height, state, scale, surfaceWidth, surfaceHeight, barPixels, client = AppWindow.ClientSize, window = AppWindow.Size });
+                    Check(barPixels <= 1, $"{width}x{height} {state}: video viewport fits without letterboxing (error {barPixels:0.###} px)");
+                }
+                foreach (var (width, height) in new (uint Width, uint Height)[] { (1920, 1080), (1440, 1080), (2520, 1080), (1080, 1920) })
+                {
+                    hud.Show();
+                    await Task.Delay(100);
+                    ReportDimensions(width, height);
+                    await Task.Delay(300);
+                    CheckSurface(width, height, "HUD visible");
+                    hud.Hide();
+                    await Task.Delay(300);
+                    CheckSurface(width, height, "HUD hidden");
+                    hud.Show();
+                    await Task.Delay(300);
+                    CheckSurface(width, height, "HUD restored");
+                }
+                var presenter = (OverlappedPresenter)AppWindow.Presenter;
+                presenter.Maximize();
+                await Task.Delay(250);
+                var maximizedSize = AppWindow.Size;
+                ReportDimensions(1920, 1080);
+                await Task.Delay(250);
+                Check(AppWindow.Size == maximizedSize, "Video metadata does not resize a maximized window");
+                presenter.Restore();
+                await Task.Delay(250);
+                player.ToggleFullscreen();
+                await Task.Delay(250);
+                var fullscreenSize = AppWindow.Size;
+                ReportDimensions(1440, 1080);
+                await Task.Delay(250);
+                Check(AppWindow.Size == fullscreenSize, "Video metadata does not resize a fullscreen window");
+                DismissPlayer();
+                await Task.Delay(250);
+                Check(AppWindow.Presenter == presenter && AppWindow.Size == originalSize, "Leaving playback restores the original window size and presenter");
+                File.WriteAllText(output, JsonSerializer.Serialize(new { passed = true, assertions, measurements }, new JsonSerializerOptions { WriteIndented = true, IncludeFields = true }));
+            }
+            catch (Exception error)
+            {
+                File.WriteAllText(output, JsonSerializer.Serialize(new { passed = false, error = error.ToString(), assertions, measurements }, new JsonSerializerOptions { WriteIndented = true, IncludeFields = true }));
+            }
+            finally { Close(); }
+        };
+    }
+
 }
 #endif

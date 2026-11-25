@@ -112,6 +112,7 @@ let package = Package(
         .binaryTarget(name: "OcPlayerCoreFFI", path: "OcPlayerCore.xcframework"),
         .target(name: "OcPlayerCore", dependencies: ["OcPlayerCoreFFI"], linkerSettings: [
             .linkedFramework("Security"), .linkedFramework("CoreFoundation"),
+            .linkedFramework("SystemConfiguration", .when(platforms: [.macOS])),
             .linkedLibrary("iconv"), .linkedLibrary("resolv"),
         ]),
         .testTarget(name: "OcPlayerCoreTests", dependencies: ["OcPlayerCore"], resources: [.copy("Fixtures")]),

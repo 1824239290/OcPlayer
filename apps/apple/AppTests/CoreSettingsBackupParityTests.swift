@@ -40,6 +40,8 @@ final class CoreSettingsBackupParityTests: XCTestCase {
         prefs.set(-0.0, forKey: SettingsKeys.subtitleOutlineWidth)
         prefs.set(0.0, forKey: SettingsKeys.danmakuOpacity)
         prefs.set("0.42", forKey: SettingsKeys.danmakuDisplayArea)
+        prefs.set(1.5, forKey: SettingsKeys.danmakuOutlineWidth)
+        prefs.set(2, forKey: SettingsKeys.danmakuShadowStyle)
         prefs.set(0.75, forKey: SettingsKeys.bangumiMirrorEnabled)
         prefs.set("\u{200b} mirror.test \u{200b}", forKey: SettingsKeys.bangumiMirrorRootDomain)
         prefs.set(42, forKey: SettingsKeys.homeSections)
@@ -49,7 +51,7 @@ final class CoreSettingsBackupParityTests: XCTestCase {
         let native = try defaults(), core = try defaults()
         var config = AppConfigBackup(tmdb: TMDbBackupConfig(apiKey: "new-key", language: "ja-JP", preferText: false, replaceImages: true, showPlaceholders: false, cacheDays: 999),
             playback: PlaybackBackupConfig(skipIntro: false, skipOutro: false, outroRetentionSeconds: -2, subtitleLanguage: "zh-Hant", lumaUpscaler: "artCnnC4F16Ds", subtitleStyleOverrides: false, subtitleAlignment: 9, subtitleMarginVertical: 9007199254740993, subtitlePrimaryColor: UInt32.max, subtitleOutlineColor: 0, subtitleOutlineWidth: -0.0, subtitleBold: false, httpReadAheadMiB: 64, httpBackBufferMiB: -1),
-            danmaku: DanmakuBackupConfig(danmakuEnabled: false, opacity: 1.2, displayArea: 0, blockTop: true, blockBottom: true, blockScroll: true, fontSize: 44, autoLoad: false, dandanplayGatewayURL: "https://custom.test"),
+            danmaku: DanmakuBackupConfig(danmakuEnabled: false, opacity: 1.2, displayArea: 0, blockTop: true, blockBottom: true, blockScroll: true, fontSize: 44, outlineWidth: 1.0, shadowStyle: 2, autoLoad: false, dandanplayGatewayURL: "https://custom.test"),
             general: GeneralBackupConfig(bangumiEnabled: false, moviepilotEnabled: false, homeSections: "a,-b", episodeSortAscending: false),
             mirror: MirrorBackupConfig(bangumiEnabled: true, bangumiRootDomain: " raw ", tmdbEnabled: true, tmdbAPIBaseURL: "https://api.test", tmdbImageBaseURL: ""))
         config = aligned(config)

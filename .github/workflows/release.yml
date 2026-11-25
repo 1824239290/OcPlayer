@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Apple release tag, for example v0.3.1 (Windows uses its separate workflow)"
+        description: "Unified release tag (macOS + iOS + Windows), for example v0.4.0"
         required: true
 
 permissions:
@@ -19,7 +19,7 @@ defaults:
     working-directory: apps/apple
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -27,12 +27,13 @@ jobs:
   # 「发出去的包构建在测试过的代码上」。Erika 环境准备收敛在
   # .github/actions/setup-erika，与 test.yml 共用同一份定义。
   tests:
-    name: Tests (AppTests + SwiftPM packages)
+    name: Tests (AppTests + Rust Core + SwiftPM)
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 90
     outputs:
       commit: ${{ steps.release-source.outputs.commit }}
       tag: ${{ steps.release-source.outputs.tag }}
+      windows_version: ${{ steps.release-source.outputs.windows_version }}
     env:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
@@ -57,7 +58,8 @@ jobs:
         working-directory: .
         run: |
           set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.-]+)?$ ]] || { echo 'Invalid Apple release tag' >&2; exit 2; }
+          [[ "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)([-+][A-Za-z0-9.-]+)?$ ]] || { echo 'Invalid release tag' >&2; exit 2; }
+          windows_version="${BASH_REMATCH[1]}"
           git fetch --tags --force origin
           if ! git rev-parse -q --verify "refs/tags/$RELEASE_TAG" >/dev/null; then
             echo "Tag $RELEASE_TAG does not exist; push it first or create it on the commit to release" >&2
@@ -68,10 +70,21 @@ jobs:
           test -d apps/apple || { echo 'Use the historical tag workflow for pre-monorepo releases' >&2; exit 2; }
           echo "commit=$release_commit" >> "$GITHUB_OUTPUT"
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "windows_version=$windows_version" >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@stable
+        id: rust
         with:
+          components: rustfmt
           targets: aarch64-apple-ios-sim,x86_64-apple-ios
+
+      - name: Cache Rust Core builds
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: monorepo-core-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            monorepo-core-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-
 
       - name: Resolve Erika version
         id: erika-version
@@ -104,58 +117,56 @@ jobs:
           restore-keys: |
             monorepo-spm-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.APPLE_TOOLCHAIN }}-
 
+      - name: Cache iOS DerivedData
+        uses: actions/cache@v4
+        with:
+          path: apps/apple/.local-build/ci-release-test-ios
+          key: monorepo-ios-release-dd-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.APPLE_TOOLCHAIN }}-${{ hashFiles('apps/apple/OcPlayer.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'apps/apple/Packages/*/Package.resolved', 'core/bindings/apple/OcPlayerCore/Package.swift') }}
+          restore-keys: |
+            monorepo-ios-release-dd-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.APPLE_TOOLCHAIN }}-
+
       - name: Run App tests (macOS scheme)
         shell: bash
         run: |
           set -euo pipefail
-          xcodebuild \
-            -project OcPlayer.xcodeproj \
-            -scheme OcPlayer-macOS \
-            -configuration Debug \
-            -destination 'platform=macOS' \
-            -derivedDataPath .local-build/ci-release-test \
-            test
+          ../../scripts/test-apple-app.sh macos 'platform=macOS' .local-build/ci-release-test
 
-      # 与 test.yml 对齐：发版门禁此前只跑 macOS，iOS 测试 target 在
-      # workflow_dispatch（直接打 tag 发版）这条路径上**从未跑过**——于是发版门禁
-      # 比 PR 门禁还弱，而 iOS 恰恰是 0.2.0 出过导航死按钮的那一端。机型用 simctl
-      # 动态取，不写死。
+      # 与 test.yml 对齐：预热模拟器并用 id=<udid> 绑定，通过 test-apple-app.sh 嵌入实库。
       - name: Run App tests (iOS simulator)
         shell: bash
         run: |
           set -euo pipefail
-          device="$(xcrun simctl list devices available -j \
+          udid="$(xcrun simctl list devices available -j \
+            | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')"
+          name="$(xcrun simctl list devices available -j \
             | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].name')"
-          if [[ -z "$device" || "$device" == "null" ]]; then
+          if [[ -z "$udid" || "$udid" == "null" ]]; then
             echo "No iPhone simulator available on this runner" >&2
             exit 1
           fi
-          echo "==> iOS simulator: $device"
-          xcodebuild \
-            -project OcPlayer.xcodeproj \
-            -scheme OcPlayer-iOS \
-            -configuration Debug \
-            -destination "platform=iOS Simulator,name=$device" \
-            -derivedDataPath .local-build/ci-release-test-ios \
-            test
+          echo "==> iOS simulator: $name ($udid)"
+          xcrun simctl boot "$udid" 2>/dev/null || true
+          xcrun simctl bootstatus "$udid" -b
+          ../../scripts/test-apple-app.sh ios-simulator \
+            "platform=iOS Simulator,id=$udid" .local-build/ci-release-test-ios
 
-      - name: Run SwiftPM package tests
+      - name: Verify Rust Core and Apple Core-enabled parity
+        shell: bash
+        working-directory: .
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s scripts/tests -v
+          ./scripts/verify-macos-core.sh
+
+      - name: Run remaining SwiftPM package tests
         shell: bash
         run: |
           set -euo pipefail
           python3 -B -m unittest discover -s Scripts/tests
-          swift test --package-path ../../core/bindings/apple/OcPlayerCore
           for pkg in \
               Packages/AppDesignKit \
               Packages/CoreModel \
-              Packages/DiagnosticsKit \
-              Packages/PlaybackKit \
-              Packages/DanmakuKit \
-              Packages/DanmakuRenderKit \
-              Packages/JellyfinKit \
-              Packages/BangumiKit \
-              Packages/MetadataKit \
-              Packages/MoviePilotKit; do
+              Packages/DanmakuRenderKit; do
             echo "==> $pkg"
             swift test --package-path "$pkg"
           done
@@ -164,6 +175,16 @@ jobs:
             --skip ErikaRenderTests --skip ErikaSmokeTests --skip ErikaOpenFileTests \
             --skip ErikaHTTPHeaderTests --skip ErikaLifecycleTests --skip ErikaMemorySnapshotTests \
             --skip ErikaReadAheadBehaviorTests
+
+      - name: Upload Core verification logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-core-logs
+          path: |
+            artifacts/verification/apple-core/*.log
+            artifacts/verification/apple-core/*.json
+          if-no-files-found: ignore
 
   macos:
     name: Build macOS arm64
@@ -180,8 +201,18 @@ jobs:
           ref: ${{ needs.tests.outputs.commit }}
           fetch-depth: 0
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
+        id: rust
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Rust Core builds
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: monorepo-core-macos-pkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            monorepo-core-macos-pkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-
 
       - name: Validate release environment
         shell: bash
@@ -253,12 +284,10 @@ jobs:
           df -h /
           # macOS runner 镜像里模拟器运行时能占几个 GB，而两个打包 job 都是
           # `generic/platform=` 设备构建，用不上它——dmg 阶段的 ENOSPC 就出在这里。
+          # 保留 Vendor/downloads/*.zip，避免 setup-erika 缓存 miss 回写缺失 zip。
           sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* || true
           rm -rf ~/Library/Developer/CoreSimulator/Caches/* || true
           rm -rf ~/Library/Developer/Xcode/DerivedData/* || true
-          # 内核已由 setup-erika 拉取并校验，打包阶段用 SKIP_ERIKA_FETCH 复用它，
-          # 下载缓存（每个平台约 100–200 MB）没有留着的必要。
-          rm -f Vendor/downloads/*.zip
           df -h /
 
       - name: Build release packages
@@ -285,7 +314,33 @@ jobs:
             exit 0
           fi
 
-          flags=(--title "OcPlayer $RELEASE_TAG" --target "$GITHUB_SHA" --generate-notes)
+          # Prefer the annotated tag message as release title & notes (create tags with
+          # `git tag -a <tag> --cleanup=verbatim -F <notes.md>` to preserve Markdown `#`
+          # headings); fall back to GitHub's auto-generated notes for lightweight/empty tags.
+          git fetch --tags --force origin
+          release_title="OcPlayer $RELEASE_TAG"
+          notes_file=""
+          trap '[[ -n "${notes_file:-}" ]] && rm -f "$notes_file"' EXIT
+          if [[ "$(git cat-file -t "refs/tags/$RELEASE_TAG" 2>/dev/null || true)" == "tag" ]]; then
+            tag_notes="$(git for-each-ref --format='%(contents)' "refs/tags/$RELEASE_TAG")"
+            if [[ -n "${tag_notes//[[:space:]]/}" ]]; then
+              notes_file="$(mktemp)"
+              printf '%s\n' "$tag_notes" > "$notes_file"
+              first_line="$(awk 'NF { print; exit }' "$notes_file")"
+              if [[ "$first_line" == "# "* ]]; then
+                release_title="${first_line#\# }"
+              elif [[ "$first_line" == OcPlayer\ * ]]; then
+                release_title="$first_line"
+              fi
+            fi
+          fi
+
+          flags=(--title "$release_title" --target "${{ needs.tests.outputs.commit }}" --verify-tag)
+          if [[ -n "$notes_file" ]]; then
+            flags+=(--notes-file "$notes_file")
+          else
+            flags+=(--generate-notes)
+          fi
           if [[ "$RELEASE_TAG" == *-* ]]; then
             flags+=(--prerelease)
           fi
@@ -308,8 +363,17 @@ jobs:
           fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@stable
+        id: rust
         with:
           targets: aarch64-apple-ios
+
+      - name: Cache Rust Core builds
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: monorepo-core-ios-pkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            monorepo-core-ios-pkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-
 
       - name: Validate release environment
         shell: bash
@@ -358,12 +422,10 @@ jobs:
         run: |
           set -euo pipefail
           df -h /
-          # 同 macOS job：模拟器运行时用不上（设备构建），内核下载缓存已由
-          # setup-erika 校验过，打包阶段直接复用现成的 xcframework。
+          # 同 macOS job：模拟器运行时用不上（设备构建），保留 Vendor/downloads/*.zip 避免破坏缓存。
           sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* || true
           rm -rf ~/Library/Developer/CoreSimulator/Caches/* || true
           rm -rf ~/Library/Developer/Xcode/DerivedData/* || true
-          rm -f Vendor/downloads/*.zip
           df -h /
 
       - name: Build release package
@@ -386,3 +448,41 @@ jobs:
         run: |
           set -euo pipefail
           gh release upload "$RELEASE_TAG" dist/* --clobber
+
+  windows-build:
+    name: Build Windows x64
+    needs: tests
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      ref: ${{ needs.tests.outputs.commit }}
+      version: ${{ needs.tests.outputs.windows_version }}
+      artifact-name: OcPlayer-${{ needs.tests.outputs.tag }}-Windows-x64
+
+  windows-publish:
+    name: Upload Windows x64 to Release
+    # 排在 macOS 之后：Release 由 macOS job 创建，这里只上传，避免并发建 release 竞态。
+    needs: [tests, macos, windows-build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.tests.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: OcPlayer-${{ env.RELEASE_TAG }}-Windows-x64
+          path: artifacts
+      - name: Upload Windows installer to GitHub Release
+        shell: bash
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mapfile -t installers < <(find artifacts -name '*-Setup.exe' -type f)
+          [[ "${#installers[@]}" == 1 ]] || { echo 'Expected one verified Windows installer' >&2; exit 1; }
+          installer="${installers[0]}"
+          checksum_file="$(dirname "$installer")/SHA256SUMS-windows.txt"
+          (cd "$(dirname "$installer")" && sha256sum "$(basename "$installer")" > "$(basename "$checksum_file")")
+          gh release upload "$RELEASE_TAG" "$installer" "$checksum_file" --clobber

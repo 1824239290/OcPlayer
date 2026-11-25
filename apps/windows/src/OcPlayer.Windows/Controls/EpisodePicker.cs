@@ -11,17 +11,24 @@ namespace OcPlayer.Windows.Controls;
 internal sealed class EpisodePicker : StackPanel
 {
     internal const double SelectorHeight = 36;
+    private static readonly ItemsPanelTemplate HorizontalListPanelTemplate = (ItemsPanelTemplate)XamlReader.Load("""
+        <ItemsPanelTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+            <StackPanel Orientation="Horizontal" />
+        </ItemsPanelTemplate>
+        """);
     private readonly ListView _numbers = CreateList("集号");
     private readonly ListView _cards = CreateList("分集");
     private readonly StackPanel _captions = Row(0);
     private readonly HorizontalMediaRail _numberRail;
     private readonly HorizontalMediaRail _cardRail;
     private bool _selecting;
+    private ListViewItem? _selectedCard;
 
     public EpisodePicker(UIElement seasonSelector, DemoEpisode[] episodes, int selectedNumber,
-        Action<DemoEpisode> select, Action<DemoEpisode> play, Action<DemoEpisode, bool> markWatched, bool expanded = false)
+        Action<DemoEpisode> select, Action<DemoEpisode> play, Action<DemoEpisode, bool> markWatched,
+        bool expanded = false, bool featureFilm = false)
     {
-        Spacing = 16;
+        Spacing = expanded ? 16 : 10;
         var header = new Grid { ColumnSpacing = 6, Height = SelectorHeight };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -29,43 +36,49 @@ internal sealed class EpisodePicker : StackPanel
         _numbers.Height = SelectorHeight;
         _numbers.MinHeight = SelectorHeight;
         _numbers.VerticalAlignment = VerticalAlignment.Top;
-        _numberRail = new HorizontalMediaRail(_numbers, "集号", 0);
+        _numberRail = new HorizontalMediaRail(_numbers, "集号", 0, hoverPadding: false);
         _numberRail.Height = SelectorHeight;
         _numberRail.VerticalAlignment = VerticalAlignment.Top;
         Grid.SetColumn(_numberRail, 1);
         header.Children.Add(_numberRail);
         Children.Add(header);
-        var cardRows = new Grid { RowSpacing = 7 };
+        if (featureFilm) AutomationProperties.SetName(_cards, "正片");
+        _captions.HorizontalAlignment = HorizontalAlignment.Left;
+        var cardRows = new Grid { RowSpacing = expanded ? 7 : 4 };
         cardRows.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         cardRows.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         cardRows.Children.Add(_cards);
         Grid.SetRow(_captions, 1);
         cardRows.Children.Add(_captions);
-        _cardRail = new HorizontalMediaRail(cardRows, "分集", expanded ? 48 : 24);
+        _cardRail = new HorizontalMediaRail(cardRows, featureFilm ? "正片" : "分集", expanded ? 48 : 24);
         Children.Add(_cardRail);
 
         var width = expanded ? 210d : 160d;
         foreach (var episode in episodes)
         {
+            var episodeLabel = featureFilm ? "正片" : $"第 {episode.Number} 集";
             var label = Text(episode.Number.ToString(), 13);
             label.TextWrapping = TextWrapping.NoWrap;
             label.TextAlignment = TextAlignment.Center;
             label.HorizontalAlignment = HorizontalAlignment.Center;
             label.VerticalAlignment = VerticalAlignment.Center;
-            if (episode.IsPlayed) label.Foreground = Resource("TextFillColorSecondaryBrush");
+            if (episode.IsPlayed)
+            {
+                label.Style = (Style)Application.Current.Resources["MutedTextStyle"];
+                label.FontSize = 13;
+            }
             var numberWidth = Math.Max(32, episode.Number.ToString().Length * 8 + 20);
             var numberContent = new Grid { MinWidth = numberWidth, Height = SelectorHeight };
             numberContent.Children.Add(new Border
             {
                 Child = label, Padding = new Thickness(6, 0, 6, 0), CornerRadius = new CornerRadius(6),
-                Background = Resource("CardBackgroundFillColorDefaultBrush"),
-                BorderBrush = Resource("CardStrokeColorDefaultBrush"), BorderThickness = new Thickness(1)
+                Style = (Style)Application.Current.Resources["EpisodeNumberCardStyle"]
             });
             if (episode.IsPlayed)
             {
                 numberContent.Children.Add(new FontIcon
                 {
-                    Glyph = "\uE73E", FontSize = 8, Foreground = Resource("TextFillColorSecondaryBrush"),
+                    Glyph = "\uE73E", FontSize = 8, Style = (Style)Application.Current.Resources["MutedIconStyle"],
                     HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
                     Margin = new Thickness(0, 3, 3, 0), IsHitTestVisible = false
                 });
@@ -79,8 +92,8 @@ internal sealed class EpisodePicker : StackPanel
                 IsEnabled = episode.Available, HorizontalContentAlignment = HorizontalAlignment.Center,
                 VerticalContentAlignment = VerticalAlignment.Stretch
             };
-            AutomationProperties.SetName(number, $"第 {episode.Number} 集，{episode.WatchStatus}");
-            ToolTipService.SetToolTip(number, $"第 {episode.Number} 集 · {episode.WatchStatus}");
+            AutomationProperties.SetName(number, $"{episodeLabel}，{episode.WatchStatus}");
+            ToolTipService.SetToolTip(number, $"{episodeLabel} · {episode.WatchStatus}");
             var watchedMenu = new MenuFlyout();
             var watchedAction = new MenuFlyoutItem
             {
@@ -93,10 +106,10 @@ internal sealed class EpisodePicker : StackPanel
             number.ContextFlyout = watchedMenu;
             _numbers.Items.Add(number);
 
-            var frame = new Grid { Height = width * 9 / 16, Background = Resource("CardBackgroundFillColorDefaultBrush") };
+            var frame = new Grid { Height = width * 9 / 16, Style = (Style)Application.Current.Resources["EpisodeThumbnailFrameStyle"] };
             if (episode.Artwork.Length > 0)
             {
-                var image = Image(DemoMedia.AssetPath(episode.Artwork));
+                var image = Image(DemoMedia.AssetPath(episode.Artwork), decodePixelWidth: (int)Math.Ceiling(width));
                 image.Opacity = episode.IsPlayed ? .55 : 1;
                 frame.Children.Add(image);
             }
@@ -104,10 +117,9 @@ internal sealed class EpisodePicker : StackPanel
             {
                 var watched = new Border
                 {
-                    Child = new FontIcon { Glyph = "\uE73E", FontSize = 12, Foreground = Resource("TextFillColorPrimaryBrush") },
-                    Padding = new Thickness(5), CornerRadius = new CornerRadius(5), Margin = new Thickness(6),
-                    HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
-                    Background = Resource("SolidBackgroundFillColorBaseBrush")
+                    Child = new FontIcon { Glyph = "\uE73E", FontSize = 12 },
+                    Style = (Style)Application.Current.Resources["EpisodeWatchedBadgeStyle"],
+                    Margin = new Thickness(6), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top
                 };
                 frame.Children.Add(watched);
             }
@@ -117,20 +129,27 @@ internal sealed class EpisodePicker : StackPanel
                 Content = new Border { Child = frame, CornerRadius = new CornerRadius(8) },
                 Tag = episode, Width = width + 8, Padding = new Thickness(4),
                 Margin = new Thickness(0, 0, 6, 0), CornerRadius = new CornerRadius(10),
-                IsEnabled = episode.Available, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Foreground = Resource(episode.IsPlayed ? "TextFillColorSecondaryBrush" : "TextFillColorPrimaryBrush")
+                IsEnabled = episode.Available, HorizontalContentAlignment = HorizontalAlignment.Stretch
             };
-            AutomationProperties.SetName(card, $"第 {episode.Number} 集，{episode.Title}，{episode.WatchStatus}");
-            ToolTipService.SetToolTip(card, $"第 {episode.Number} 集 · {episode.Title} · {episode.WatchStatus}\n{episode.Overview}");
+            AutomationProperties.SetName(card, $"{episodeLabel}，{episode.Title}，{episode.WatchStatus}");
+            HoverScaleEffect.Attach(card, () => card.IsSelected);
+            var cardTooltip = featureFilm
+                ? $"正片 · {episode.Title} · {episode.WatchStatus}（双击播放）" + (string.IsNullOrWhiteSpace(episode.Overview) ? "" : $"\n{episode.Overview}")
+                : $"{episodeLabel} · {episode.Title} · {episode.WatchStatus}\n{episode.Overview}";
+            ToolTipService.SetToolTip(card, cardTooltip);
             card.DoubleTapped += (_, args) => { if (episode.Available) { Choose(episode); play(episode); args.Handled = true; } };
             _cards.Items.Add(card);
 
             // The image and caption share the same rail but only the image is
             // inside the native list item, keeping its indicator in that row.
-            var caption = Text($"第 {episode.Number} 集 {episode.Title}", 11);
+            var caption = Text(featureFilm ? $"正片 · {episode.Title}" : $"{episodeLabel} {episode.Title}", 11);
             caption.MaxLines = expanded ? 2 : 1;
             caption.TextTrimming = TextTrimming.CharacterEllipsis;
-            caption.Foreground = card.Foreground;
+            if (episode.IsPlayed)
+            {
+                caption.Style = (Style)Application.Current.Resources["MutedTextStyle"];
+                caption.FontSize = 11;
+            }
             var captionBox = new Border
             {
                 Child = caption, Width = width + 8, Padding = new Thickness(4, 0, 4, 0),
@@ -139,7 +158,9 @@ internal sealed class EpisodePicker : StackPanel
             };
             captionBox.Tapped += (_, _) => { if (episode.Available) Choose(episode); };
             captionBox.DoubleTapped += (_, args) => { if (episode.Available) { Choose(episode); play(episode); args.Handled = true; } };
-            ToolTipService.SetToolTip(captionBox, $"第 {episode.Number} 集 · {episode.Title} · {episode.WatchStatus}");
+            ToolTipService.SetToolTip(captionBox, featureFilm
+                ? $"正片 · {episode.Title} · {episode.WatchStatus}（双击播放）"
+                : $"{episodeLabel} · {episode.Title} · {episode.WatchStatus}");
             _captions.Children.Add(captionBox);
         }
 
@@ -159,8 +180,12 @@ internal sealed class EpisodePicker : StackPanel
         {
             _selecting = true;
             _numbers.SelectedItem = _numbers.Items.Cast<ListViewItem>().First(x => ReferenceEquals(x.Tag, episode));
-            _cards.SelectedItem = _cards.Items.Cast<ListViewItem>().First(x => ReferenceEquals(x.Tag, episode));
+            var selectedCard = _cards.Items.Cast<ListViewItem>().First(x => ReferenceEquals(x.Tag, episode));
+            _cards.SelectedItem = selectedCard;
             _selecting = false;
+            if (_selectedCard is not null) HoverScaleEffect.Refresh(_selectedCard);
+            _selectedCard = selectedCard;
+            HoverScaleEffect.Refresh(selectedCard);
             select(episode);
             RevealSelection();
         }
@@ -188,11 +213,7 @@ internal sealed class EpisodePicker : StackPanel
         var list = new ListView
         {
             SelectionMode = ListViewSelectionMode.Single,
-            ItemsPanel = (ItemsPanelTemplate)XamlReader.Load("""
-                <ItemsPanelTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
-                    <StackPanel Orientation="Horizontal" />
-                </ItemsPanelTemplate>
-                """),
+            ItemsPanel = HorizontalListPanelTemplate,
             Padding = new Thickness(0), BorderThickness = new Thickness(0),
             HorizontalAlignment = HorizontalAlignment.Left
         };

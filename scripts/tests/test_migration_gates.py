@@ -16,12 +16,21 @@ class MigrationGateTests(unittest.TestCase):
         self.assertIn("set -euo pipefail", script)
         self.assertNotRegex(script, r"public_command_contract\.py[^\n]*(?:\|\| true|; true)")
 
-    def test_windows_core_failure_remains_a_required_step(self):
+    def test_windows_core_runs_independently_and_remains_required(self):
         workflow = (ROOT / ".github/workflows/windows-build.yml").read_text(encoding="utf-8")
-        self.assertLess(workflow.index("Verify self-contained MSI packaging"),
-                        workflow.index("Verify Core ABI and C# SDK"))
+        app, core = workflow.split("\n  core:\n", 1)
+        self.assertIn("Verify self-contained installer packaging", app)
+        self.assertNotIn("./scripts/verify-core.ps1", app)
+        self.assertNotRegex(core, r"\n    (?:needs|if):")
+        self.assertIn("Verify Core ABI and C# SDK", core)
+        self.assertIn("ref: ${{ inputs.ref }}", core)
+        self.assertIn("name: ${{ inputs.artifact-name }}-core", core)
+        self.assertNotIn("prepare-kernel", core)
         self.assertEqual(workflow.count("./scripts/verify-core.ps1 -Configuration release"), 1)
         self.assertNotIn("continue-on-error", workflow)
+        release = (ROOT / ".github/workflows/windows-release.yml").read_text(encoding="utf-8")
+        self.assertIn("needs: [source, build]", release)
+        self.assertIn("uses: ./.github/workflows/windows-build.yml", release)
 
     def test_pinned_kernel_checkout_precedes_dependency_cache_restore(self):
         workflow = (ROOT / ".github/workflows/windows-build.yml").read_text(encoding="utf-8")
@@ -30,7 +39,7 @@ class MigrationGateTests(unittest.TestCase):
         dependencies = workflow.index("run: ./scripts/prepare-kernel.ps1\n")
         self.assertLess(checkout, cache)
         self.assertLess(cache, dependencies)
-        self.assertIn("apps/windows/artifacts/liberika-v0.3.7/third_party", workflow)
+        self.assertIn("apps/windows/artifacts/liberika-v0.3.8/third_party", workflow)
         script = (ROOT / "apps/windows/Scripts/prepare-kernel.ps1").read_text(encoding="utf-8")
         self.assertIn('if (Test-Path -LiteralPath $source) { throw "Choose a new kernel source directory: $source" }', script)
         self.assertIn('if ((& git -C $source rev-parse HEAD).Trim() -ne $pin.commit)', script)
@@ -38,8 +47,10 @@ class MigrationGateTests(unittest.TestCase):
     def test_apple_migration_packages_do_not_publish(self):
         workflow = (ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
         packaging = workflow.split("  apple-packaging:\n", 1)[1].split("\n  windows:\n", 1)[0]
+        self.assertIn("github.ref == 'refs/heads/main'", packaging)
         self.assertIn("github.ref == 'refs/heads/codex/monorepo-migration'", packaging)
         self.assertIn("platform: [macos, ios]", packaging)
+        self.assertIn("aarch64-apple-darwin,aarch64-apple-ios", packaging)
         self.assertIn("./scripts/package-${PACKAGE_PLATFORM}.sh", packaging)
         self.assertIn("shasum -a 256 -c SHA256SUMS.txt", packaging)
         self.assertIn("shasum -a 256 -c SHA256SUMS-ios.txt", packaging)

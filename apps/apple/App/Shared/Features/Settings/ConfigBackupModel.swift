@@ -242,6 +242,10 @@ struct DanmakuBackupConfig: Codable, Sendable, Equatable {
     var blockScroll: Bool
     /// `danmaku.fontSize`，默认 22（基准），有效范围 11…44。
     var fontSize: Double
+    /// `danmaku.outlineWidth`，默认 2.0，有效范围 0…3。旧备份缺失时为 nil（保持现状）。
+    var outlineWidth: Double?
+    /// `danmaku.shadowStyle`，默认 3，有效范围 0…3。旧备份缺失时为 nil（保持现状）。
+    var shadowStyle: Int?
     /// `danmaku.autoLoad`，默认 true。
     var autoLoad: Bool
     /// 弹弹play 网关地址：**只在用户显式设过时才非 nil**（`gatewayURLString` 的原始值）。
@@ -258,6 +262,8 @@ struct DanmakuBackupConfig: Codable, Sendable, Equatable {
         blockBottom: Bool = false,
         blockScroll: Bool = false,
         fontSize: Double = 22,
+        outlineWidth: Double? = nil,
+        shadowStyle: Int? = nil,
         autoLoad: Bool = true,
         dandanplayGatewayURL: String? = nil
     ) {
@@ -268,6 +274,8 @@ struct DanmakuBackupConfig: Codable, Sendable, Equatable {
         self.blockBottom = blockBottom
         self.blockScroll = blockScroll
         self.fontSize = fontSize
+        self.outlineWidth = outlineWidth
+        self.shadowStyle = shadowStyle
         self.autoLoad = autoLoad
         self.dandanplayGatewayURL = dandanplayGatewayURL
     }

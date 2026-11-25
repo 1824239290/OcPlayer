@@ -43,9 +43,12 @@ public sealed partial class MainWindow : Window
     private readonly global::Windows.UI.ViewManagement.UISettings _uiSettings = new();
     private bool _active = true;
     private string _searchSource = "library";
-    private BitmapImage _avatarColor = new(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "Demo", "avatar-nav.png"))) { DecodePixelWidth = 54 };
+    private ImageSource _avatarColor = new BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "Demo", "avatar-nav.png"))) { DecodePixelWidth = 54 };
     private WriteableBitmap? _avatarGray;
     private CancellationTokenSource? _avatarLoad;
+    private SizeInt32? _restoredSize;
+    private PointInt32? _restoredPosition;
+    private readonly DispatcherTimer _windowSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
 
     public MainWindow()
     {
@@ -58,7 +61,12 @@ public sealed partial class MainWindow : Window
             AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
         SetTitleBar(TitleBar);
         if (MicaController.IsSupported()) SystemBackdrop = new MicaBackdrop();
-        AppWindow.ResizeClient(new SizeInt32(1130, 670));
+        _windowSaveTimer.Tick += (_, _) =>
+        {
+            _windowSaveTimer.Stop();
+            SaveWindowPlacement();
+        };
+        RestoreWindowPlacement();
         _ambient = new AmbientBackdropController(Ambience, _model);
         _transitions = new PageTransitionController(PageHost);
         Activated += (_, args) => { _active = args.WindowActivationState != WindowActivationState.Deactivated; UpdateAmbientActivity(); };
@@ -77,6 +85,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closing = true;
+            _windowSaveTimer.Stop();
             Root.ActualThemeChanged -= Root_ActualThemeChanged;
             _load?.Cancel(); DismissPlayer(false);
             if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) _uiSettings.AnimationsEnabledChanged -= AnimationsEnabledChanged;
@@ -88,6 +97,8 @@ public sealed partial class MainWindow : Window
             if (_exitReady) return;
             args.Cancel = true; if (_closing) return;
             _closing = true; _load?.Cancel(); ++_loadGeneration; DismissPlayer(false);
+            _windowSaveTimer.Stop();
+            SaveWindowPlacement();
             if (App.Core is not null) await App.Core.FinishReports();
             _exitReady = true; Close();
         };
@@ -103,6 +114,8 @@ public sealed partial class MainWindow : Window
         {
             if (args.DidSizeChange || args.DidPresenterChange)
                 DispatcherQueue.TryEnqueue(UpdateTitleBarRegions);
+            if (args.DidSizeChange || args.DidPositionChange || args.DidPresenterChange)
+                OnWindowPlacementChanged();
         };
         SetCaptionTheme();
 #if DEBUG
@@ -130,8 +143,9 @@ public sealed partial class MainWindow : Window
     {
         if (_closing) return;
         var changedDetail = _detailPageMediaId != _model.SelectedMedia.Id;
-        if (_transitions.IsTransitioning && (_model.Route is "detail" or "detail-info")
-            && (route is "detail" or "detail-info") && route != _model.Route && !changedDetail) return;
+        var detailFlip = !changedDetail && route != _model.Route
+            && (_model.Route is "detail" or "detail-info") && (route is "detail" or "detail-info");
+        if (_transitions.IsTransitioning && detailFlip) return;
         if (route.StartsWith("genre:"))
         {
             _model.Category = route[6..]; _model.Query = "";
@@ -142,7 +156,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         if (route.StartsWith("season:")) { LoadSeason(route[7..]); return; }
-        if (route != _model.Route) { _load?.Cancel(); ++_loadGeneration; _model.LibraryLoading = false; _model.HomeLoading = false; _model.EpisodesLoading = false; }
+        if (route != _model.Route && !detailFlip) { _load?.Cancel(); ++_loadGeneration; _model.LibraryLoading = false; _model.HomeLoading = false; _model.EpisodesLoading = false; }
         if (route == "detail:retry") { OpenDetail(_model.SelectedMedia); return; }
         if (!App.DemoMode && route == "settings:退出确认") { DisconnectServer(); return; }
         var previous = _model.Route;
@@ -192,7 +206,6 @@ public sealed partial class MainWindow : Window
         PageTitle.Text = route.StartsWith("settings:") ? route[9..] : route switch { "home" => "首页", "library" => _model.LibraryName, "detail" or "detail-info" => _model.SelectedMedia.Title, "viewing" => "观影空间", _ => "设置" };
         if (serverConnectionPage) PageTitle.Text = "OcPlayer";
         if (route.StartsWith("viewing:")) PageTitle.Text = "观影空间";
-        var detailFlip = !changedDetail && previous != route && (previous is "detail" or "detail-info") && (route is "detail" or "detail-info");
         var page = serverConnectionPage ? ServerConnectionPage()
             : route == "library" && previous is "detail" or "detail-info" && _cachedPages.TryGetValue("library",out var library) ? library
             : detailFlip && _cachedDetailPages.TryGetValue(route, out var detailPage) && detailPage.Episode == _model.SelectedEpisode ? detailPage.Page
@@ -217,15 +230,38 @@ public sealed partial class MainWindow : Window
         if (_model.Route is not ("detail" or "detail-info")) _detailOrigin = _model.Route;
         if (!App.DemoMode && media.SourceUri is null && App.Core?.Server is { } server)
         {
-            if (server.CachedDetail(media) is { } cached)
+            var cached = server.CachedDetail(media);
+            if (cached is not null)
             {
-                _model.SelectedMedia = cached with { DetailWarning = "正在更新缓存详情…" };
+                _model.SelectedMedia = cached with { DetailWarning = null };
                 _model.SelectedEpisode = cached.InitialEpisodeNumber; ClearDetailPages(); Navigate("detail");
             }
             var (token, generation) = BeginLoad();
-            try { media = await server.Detail(media, token); media = await EnrichDetail(media, server, token); if (generation != _loadGeneration) return; }
+            try
+            {
+                media = await server.Detail(media, token);
+                media = await EnrichDetail(media, server, token);
+                if (generation != _loadGeneration) return;
+                if (cached is not null)
+                {
+                    if (media.DetailWarning is { } warning) AppDiagnostics.Write("debug", warning);
+                    if (media.Progress >= 100) _model.Watched.Add(media.Id);
+                    var selectedNumber = _model.SelectedEpisode;
+                    _model.SelectedMedia = media with { DetailWarning = null };
+                    _model.SelectedEpisode = cached.SelectedSeasonId == media.SelectedSeasonId
+                        && media.Episodes?.Any(x => x.Number == selectedNumber) == true ? selectedNumber : media.InitialEpisodeNumber;
+                    RefreshPlaybackPage(_model.Route);
+                    return;
+                }
+            }
             catch (OperationCanceledException) { return; }
-            catch (Exception ex) { Notify("无法加载详情：" + ex.Message); return; }
+            catch (Exception ex)
+            {
+                if (generation != _loadGeneration) return;
+                if (cached is not null) AppDiagnostics.Write("debug", "详情缓存后台更新失败：" + ex.Message);
+                else Notify("无法加载详情：" + ex.Message);
+                return;
+            }
         }
         if (media.Progress >= 100) _model.Watched.Add(media.Id);
         ClearDetailPages();
@@ -322,11 +358,14 @@ public sealed partial class MainWindow : Window
         _player.VideoDimensionsAvailable += Player_VideoDimensionsAvailable;
         PlayerHost.Children.Add(_player);
         PlayerHost.Visibility = Visibility.Visible;
+        WindowRoot.Background = new SolidColorBrush(Microsoft.UI.Colors.Black);
+        WindowRoot.RequestedTheme = ElementTheme.Dark;
         // Retain the actual page tree: selection and scroll position survive playback.
         Root.Visibility = Visibility.Collapsed;
         SetTitleBar(_player.DragRegion);
         SetCaptionTheme();
         UpdateAmbientActivity();
+        _coreEvents.Stop();
     }
 
     private void Player_CloseRequested(object? sender, EventArgs args) => DismissPlayer();
@@ -346,18 +385,32 @@ public sealed partial class MainWindow : Window
         _player = null;
         PlayerHost.Children.Clear();
         PlayerHost.Visibility = Visibility.Collapsed;
+        WindowRoot.Background = null;
+        WindowRoot.RequestedTheme = Root.RequestedTheme;
         Root.Visibility = Visibility.Visible;
         if (!_closing)
         {
             if (_presenterBeforePlayback is { } presenter && AppWindow.Presenter != presenter)
                 AppWindow.SetPresenter(presenter);
             if (_sizeBeforePlayback is { } size) AppWindow.Resize(size);
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            var dpi = hwnd != IntPtr.Zero ? GetDpiForWindow(hwnd) : 96;
+            var scale = dpi > 0 ? dpi / 96.0 : (Root.XamlRoot?.RasterizationScale ?? 1.0);
+            var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+            int minWidth = Math.Min(area.Width, (int)Math.Round(1062 * scale));
+            int minHeight = Math.Min(area.Height, (int)Math.Round(640 * scale));
+            if (AppWindow.Presenter is OverlappedPresenter curPresenter)
+            {
+                curPresenter.PreferredMinimumWidth = minWidth;
+                curPresenter.PreferredMinimumHeight = minHeight;
+            }
             SetTitleBar(TitleBar);
             SetCaptionTheme();
             Root.UpdateLayout();
             UpdateTitleBarRegions();
             _focusBeforePlayback?.Focus(FocusState.Programmatic);
             UpdateAmbientActivity();
+            _coreEvents.Start();
             if (refresh) RefreshAfterPlayback();
         }
         _focusBeforePlayback = null;
@@ -406,7 +459,9 @@ public sealed partial class MainWindow : Window
     private void SetTheme(bool dark)
     {
         Root.RequestedTheme = _model.ThemeMode switch { "dark" => ElementTheme.Dark, "light" => ElementTheme.Light, _ => ElementTheme.Default };
+        WindowRoot.RequestedTheme = Root.RequestedTheme;
         _model.DarkTheme = Root.ActualTheme == ElementTheme.Dark;
+        Controls.DemoUi.IsDark = _model.DarkTheme;
         SetCaptionTheme();
         DispatcherQueue.TryEnqueue(() => Navigate(_model.Route));
     }
@@ -414,12 +469,22 @@ public sealed partial class MainWindow : Window
     {
         if (_closing || AppWindow?.TitleBar is not { } caption) return;
         _model.DarkTheme = Root.ActualTheme == ElementTheme.Dark;
+        Controls.DemoUi.IsDark = _model.DarkTheme;
         Root.Background = new SolidColorBrush(Controls.AmbientBackdropView.PageColor(_model.DarkTheme));
         Ambience.SetStyle(_model.DarkTheme, _model.Route == "detail-info");
+        caption.BackgroundColor = Microsoft.UI.Colors.Transparent;
+        caption.InactiveBackgroundColor = Microsoft.UI.Colors.Transparent;
         caption.ButtonBackgroundColor = Microsoft.UI.Colors.Transparent;
         caption.ButtonInactiveBackgroundColor = Microsoft.UI.Colors.Transparent;
         caption.ButtonForegroundColor = _player is not null || Root.ActualTheme == ElementTheme.Dark ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
         caption.ButtonInactiveForegroundColor = _player is not null ? Microsoft.UI.Colors.LightGray : null;
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        if (hwnd != IntPtr.Zero)
+        {
+            var isDark = (_player is not null || _model.DarkTheme) ? 1 : 0;
+            if (DwmSetWindowAttribute(hwnd, 20, ref isDark, sizeof(int)) != 0)
+                DwmSetWindowAttribute(hwnd, 19, ref isDark, sizeof(int));
+        }
     }
     private void Root_ActualThemeChanged(FrameworkElement sender, object args) => SetCaptionTheme();
     private void UpdateAmbientActivity()
@@ -446,30 +511,76 @@ public sealed partial class MainWindow : Window
                 ? await ImageDiskCache.Resolve(avatar, token)
                 : Path.Combine(AppContext.BaseDirectory, "Assets", "Demo", "avatar-nav.png");
             if (_closing || token.IsCancellationRequested || server != App.Core?.Server) return;
-            _avatarColor = new BitmapImage(new Uri(path)) { DecodePixelWidth = 54 }; _avatarGray = null; UpdateNavigationAvatar();
             using var file = File.OpenRead(path);
             using var stream = file.AsRandomAccessStream();
             var decoder = await BitmapDecoder.CreateAsync(stream);
-            // The icon asset already contains the centered circular crop and
-            // transparent edges, matching macOS's 18pt avatar in an icon-only item.
-            var scale = 54d / Math.Min(decoder.PixelWidth, decoder.PixelHeight);
-            var width = (uint)Math.Max(1, Math.Round(decoder.PixelWidth * scale));
-            var height = (uint)Math.Max(1, Math.Round(decoder.PixelHeight * scale));
+            // Crop to a square, then round the corners in the decoded pixels. ImageIcon
+            // displays its source as a plain rectangle and has no corner-radius property.
+            const uint edge = 54;
+            var scale = (double)edge / Math.Min(decoder.PixelWidth, decoder.PixelHeight);
+            var width = (uint)Math.Max(edge, Math.Round(decoder.PixelWidth * scale));
+            var height = (uint)Math.Max(edge, Math.Round(decoder.PixelHeight * scale));
             var pixels = (await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
-                new BitmapTransform { ScaledWidth = width, ScaledHeight = height, InterpolationMode = BitmapInterpolationMode.Fant },
+                new BitmapTransform
+                {
+                    // BitmapTransform bounds are applied after scaling.
+                    Bounds = new BitmapBounds
+                    {
+                        X = (width - edge) / 2,
+                        Y = (height - edge) / 2,
+                        Width = edge,
+                        Height = edge
+                    },
+                    ScaledWidth = width,
+                    ScaledHeight = height,
+                    InterpolationMode = BitmapInterpolationMode.Fant
+                },
                 ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.ColorManageToSRgb)).DetachPixelData();
+            ApplyRoundedAvatarCorners(pixels, (int)edge);
+            if (_closing || token.IsCancellationRequested || server != App.Core?.Server) return;
+            _avatarColor = CreateAvatarBitmap(pixels, (int)edge);
+            _avatarGray = null;
+            UpdateNavigationAvatar();
+
             for (var i = 0; i < pixels.Length; i += 4)
             {
                 var luminance = (byte)((pixels[i + 2] * 77 + pixels[i + 1] * 150 + pixels[i] * 29 + 128) >> 8);
                 pixels[i] = pixels[i + 1] = pixels[i + 2] = luminance;
             }
             if (_closing || token.IsCancellationRequested || server != App.Core?.Server) return;
-            _avatarGray = new WriteableBitmap((int)width, (int)height);
-            using var buffer = _avatarGray.PixelBuffer.AsStream();
-            buffer.Write(pixels); _avatarGray.Invalidate();
+            _avatarGray = CreateAvatarBitmap(pixels, (int)edge);
             UpdateNavigationAvatar();
         }
-        catch (Exception) { /* Keep the color picture if an optional grayscale decode is unavailable. */ }
+        catch (Exception) { /* Keep the last avatar if an optional image decode is unavailable. */ }
+    }
+
+    private static WriteableBitmap CreateAvatarBitmap(byte[] pixels, int edge)
+    {
+        var bitmap = new WriteableBitmap(edge, edge);
+        using (var buffer = bitmap.PixelBuffer.AsStream()) buffer.Write(pixels);
+        bitmap.Invalidate();
+        return bitmap;
+    }
+
+    private static void ApplyRoundedAvatarCorners(byte[] pixels, int edge)
+    {
+        var radius = edge * 0.22;
+        for (var y = 0; y < edge; y++)
+        for (var x = 0; x < edge; x++)
+        {
+            var px = x + 0.5;
+            var py = y + 0.5;
+            var nearestX = Math.Clamp(px, radius, edge - radius);
+            var nearestY = Math.Clamp(py, radius, edge - radius);
+            var dx = px - nearestX;
+            var dy = py - nearestY;
+            var coverage = Math.Clamp(radius + 0.5 - Math.Sqrt(dx * dx + dy * dy), 0, 1);
+            if (coverage >= 1) continue;
+
+            var offset = (y * edge + x) * 4;
+            for (var channel = 0; channel < 4; channel++)
+                pixels[offset + channel] = (byte)Math.Round(pixels[offset + channel] * coverage);
+        }
     }
     private void GlobalSearch_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
     {
@@ -512,13 +623,18 @@ public sealed partial class MainWindow : Window
         if (_closing || Root.XamlRoot is not { } xamlRoot) return;
         if (_player is not null) { _player.UpdateWindowChrome(); return; }
         var scale = xamlRoot.RasterizationScale;
+        if (AppWindow.Presenter is OverlappedPresenter presenter && presenter.State == OverlappedPresenterState.Restored)
+        {
+            var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+            presenter.PreferredMinimumWidth = Math.Min(area.Width, (int)Math.Round(1062 * scale));
+            presenter.PreferredMinimumHeight = Math.Min(area.Height, (int)Math.Round(640 * scale));
+        }
         // AppWindow metrics are physical pixels; XAML layout uses logical pixels.
         // Keep content and native caption buttons on the same vertical center,
         // and reserve the real caption width across DPI and presenter changes.
         var titleBar = AppWindow.TitleBar;
         if (titleBar.Height > 0) TitleBarRow.Height = new GridLength(titleBar.Height / scale);
         _pageLayout.HeaderHeight = TitleBarRow.Height.Value;
-        HeaderShade.Height = _pageLayout.HeaderHeight + 64;
         // Match one native caption button: full title-bar height, no inset or
         // rounded hover surface. RightInset covers the three caption buttons.
         BackButton.Width = titleBar.RightInset > 0 ? titleBar.RightInset / (3 * scale) : 46;
@@ -530,8 +646,11 @@ public sealed partial class MainWindow : Window
             var point = element.TransformToVisual(Root).TransformPoint(new global::Windows.Foundation.Point());
             return new RectInt32((int)(point.X * scale), (int)(point.Y * scale), (int)(element.ActualWidth * scale), (int)(element.ActualHeight * scale));
         }
-        if (IntegrationHeaderTrailing.Content is AutoSuggestBox search) search.Width = Root.ActualWidth < 800 ? 170 : 280;
-        PageTitle.MaxWidth = Root.ActualWidth < 800 ? 160 : 280;
+        var availableHeaderWidth = Root.ActualWidth;
+        if (IntegrationHeaderTrailing.Content is AutoSuggestBox search) search.Width = availableHeaderWidth < 800 ? 170 : 280;
+        GlobalSearch.Width = availableHeaderWidth < 1080 ? (availableHeaderWidth < 920 ? 160 : 200) : 280;
+        PageTitle.MaxWidth = availableHeaderWidth < 800 ? 160 : (availableHeaderWidth < 1000 ? 200 : 280);
+        AccountLabel.MaxWidth = availableHeaderWidth < 1000 ? 180 : 260;
         IntegrationSubtitle.MaxWidth = PageTitle.MaxWidth;
         var regions = new FrameworkElement[] { NavGroup, BackButton, SortButton, ServerButton, HeaderActions, ViewingActions, IntegrationHeaderLeading, IntegrationHeaderTrailing }.Where(x => x.Visibility == Visibility.Visible && x.ActualWidth > 0).Select(Bounds).ToArray();
         InputNonClientPointerSource.GetForWindowId(AppWindow.Id).SetRegionRects(NonClientRegionKind.Passthrough, regions);
@@ -542,8 +661,8 @@ public sealed partial class MainWindow : Window
         if (_navigating || _model.Route is not ("library" or "home") || _searchSource != "library" || e.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
         _model.Query = GlobalSearch.Text;
         if (_model.Route == "home") { if (string.IsNullOrWhiteSpace(_model.Query)) return; _model.LibraryId = null; _model.LibraryName = "全部媒体库"; _model.Category = "全部"; Navigate("library"); return; }
-        if (App.Core?.Server is not null) { LoadLibrary(); return; }
-        PageHost.Children.Clear(); PageHost.Children.Add(_pages.Library());
+        if (App.Core?.Server is not null) { LoadLibrary(debounce: true); return; }
+        RenderLibrary();
     }
     private void UpdateSearchSource()
     {
@@ -650,7 +769,7 @@ public sealed partial class MainWindow : Window
     }
     private void RefreshHomePage() { if (_model.Route == "home") _transitions.Show(_pages.Home(), PageTransitionKind.None); }
     private string? _libraryQueryKey;
-    private async void LoadLibrary(bool append = false)
+    private async void LoadLibrary(bool append = false, bool debounce = false)
     {
         if (App.Core?.Server is not { } server) return;
         if (append && (_model.LibraryLoading || !_model.LibraryHasMore)) return;
@@ -673,7 +792,7 @@ public sealed partial class MainWindow : Window
         _model.LibraryLoading = true; _model.LibraryError = null; RenderLibrary();
         try
         {
-            if (!append) await Task.Delay(350, token);
+            if (!append && debounce) await Task.Delay(350, token);
             var page = await server.BrowsePage(libraryId, query, sort, append ? _model.LibraryNextIndex : 0, token);
             if (generation != _loadGeneration || _model.Route != "library") return;
             _model.ServerItems = (append ? (_model.ServerItems ?? []).Concat(page.Items) : page.Items).DistinctBy(x => x.Id).ToArray();
@@ -688,6 +807,11 @@ public sealed partial class MainWindow : Window
     private void RenderLibrary()
     {
         if (_model.Route != "library") return;
+        if (_transitions.Content is DemoPages.LibraryPageView activeLibrary)
+        {
+            activeLibrary.Refresh(_model);
+            return;
+        }
         var offsets = FindVisual<ScrollViewer>(PageHost)?.VerticalOffset ?? 0;
         _transitions.Show(_pages.Library(), PageTransitionKind.None); PageHost.UpdateLayout();
         FindVisual<ScrollViewer>(PageHost)?.ChangeView(null, offsets, null, true);
@@ -768,5 +892,96 @@ public sealed partial class MainWindow : Window
             else Play(media);
         }
         catch (Exception ex) { Notify("无法打开媒体：" + ex.Message); }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int pvAttribute, int cbAttribute);
+
+    private void RestoreWindowPlacement()
+    {
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        var dpi = hwnd != IntPtr.Zero ? GetDpiForWindow(hwnd) : 96;
+        var scale = dpi > 0 ? dpi / 96.0 : (Root.XamlRoot?.RasterizationScale ?? 1.0);
+
+        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        int minWidth = Math.Min(area.Width, (int)Math.Round(1062 * scale));
+        int minHeight = Math.Min(area.Height, (int)Math.Round(640 * scale));
+
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.PreferredMinimumWidth = minWidth;
+            presenter.PreferredMinimumHeight = minHeight;
+        }
+
+        if (App.DemoMode)
+        {
+            AppWindow.ResizeClient(new SizeInt32((int)Math.Round(1130 * scale), (int)Math.Round(700 * scale)));
+            return;
+        }
+
+        var prefs = WindowPreferences.Load(AppPaths.DataDirectory);
+        int defaultWidth = Math.Min(area.Width, (int)Math.Round(1280 * scale));
+        int defaultHeight = Math.Min(area.Height, (int)Math.Round(800 * scale));
+
+        int targetWidth = prefs.Width ?? Math.Clamp(defaultWidth, minWidth, Math.Max(minWidth, (int)(area.Width * 0.85)));
+        int targetHeight = prefs.Height ?? Math.Clamp(defaultHeight, minHeight, Math.Max(minHeight, (int)(area.Height * 0.85)));
+
+        targetWidth = Math.Clamp(targetWidth, minWidth, Math.Max(minWidth, area.Width));
+        targetHeight = Math.Clamp(targetHeight, minHeight, Math.Max(minHeight, area.Height));
+
+        bool positionRestored = false;
+        if (prefs.X is { } x && prefs.Y is { } y)
+        {
+            var targetRect = new RectInt32(x, y, targetWidth, targetHeight);
+            var display = DisplayArea.GetFromRect(targetRect, DisplayAreaFallback.None);
+            if (display is not null)
+            {
+                var work = display.WorkArea;
+                var clampedX = Math.Clamp(x, work.X, Math.Max(work.X, work.X + work.Width - 120));
+                var clampedY = Math.Clamp(y, work.Y, Math.Max(work.Y, work.Y + work.Height - 80));
+                AppWindow.MoveAndResize(new RectInt32(clampedX, clampedY, targetWidth, targetHeight));
+                _restoredPosition = new PointInt32(clampedX, clampedY);
+                positionRestored = true;
+            }
+        }
+
+        if (!positionRestored)
+        {
+            AppWindow.Resize(new SizeInt32(targetWidth, targetHeight));
+            _restoredPosition = AppWindow.Position;
+        }
+
+        _restoredSize = new SizeInt32(targetWidth, targetHeight);
+
+        if (prefs.IsMaximized && AppWindow.Presenter is OverlappedPresenter overlapped)
+        {
+            overlapped.Maximize();
+        }
+    }
+
+    private void OnWindowPlacementChanged()
+    {
+        if (App.DemoMode || _closing || _player is not null) return;
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Restored })
+        {
+            _restoredSize = AppWindow.Size;
+            _restoredPosition = AppWindow.Position;
+        }
+        _windowSaveTimer.Stop();
+        _windowSaveTimer.Start();
+    }
+
+    private void SaveWindowPlacement()
+    {
+        if (App.DemoMode) return;
+        var isMaximized = AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized };
+        var width = _restoredSize?.Width ?? AppWindow.Size.Width;
+        var height = _restoredSize?.Height ?? AppWindow.Size.Height;
+        var x = _restoredPosition?.X ?? AppWindow.Position.X;
+        var y = _restoredPosition?.Y ?? AppWindow.Position.Y;
+        new WindowPreferences(width, height, x, y, isMaximized).Save(AppPaths.DataDirectory);
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the ordinary static iOS host against all three file-source fixtures."""
+"""Run the iOS simulator test host against all three file-source fixtures."""
 import argparse
 import json
 import os
@@ -17,22 +17,44 @@ parser.add_argument("--smb-python", default=os.environ.get("OCP_SMB_TEST_PYTHON"
 options = parser.parse_args()
 subprocess.run([options.smb_python, "-c", "import importlib.metadata; assert importlib.metadata.version('impacket') == '0.13.0'"], check=True)
 
+derived_data = options.derived_data.resolve()
 arguments = ["xcodebuild", "-project", str(repository / "apps/apple/OcPlayer.xcodeproj"),
              "-scheme", "OcPlayer-iOS", "-configuration", "Debug", "-destination",
-             "platform=iOS Simulator,id=" + options.simulator, "-derivedDataPath", str(options.derived_data.resolve()),
+             "platform=iOS Simulator,id=" + options.simulator, "-derivedDataPath", str(derived_data),
              "-parallel-testing-enabled", "NO"]
 subprocess.run(arguments + ["build-for-testing"], check=True)
-app = options.derived_data / "Build/Products/Debug-iphonesimulator/OcPlayer.app"
-if (app / "Frameworks/libocp_ffi.dylib").exists():
-    raise RuntimeError("iOS test host contains an injected Core dylib; use a clean DerivedData directory")
+app = derived_data / "Build/Products/Debug-iphonesimulator/OcPlayer.app"
 image = app / "OcPlayer.debug.dylib"
 if not image.exists():
     image = app / "OcPlayer"
 architectures = subprocess.check_output(["xcrun", "lipo", "-archs", str(image)], text=True).split()
-for architecture in architectures:
-    symbols = subprocess.check_output(["xcrun", "nm", "-arch", architecture, str(image)], text=True)
-    if not any(line.split()[-1:] == ["_ocp_core_create"] for line in symbols.splitlines()):
-        raise RuntimeError("iOS test host is missing statically linked Core for " + architecture)
+has_static_core = all(
+    any(
+        line.split()[-1:] == ["_ocp_core_create"]
+        for line in subprocess.check_output(["xcrun", "nm", "-arch", architecture, str(image)], text=True).splitlines()
+    )
+    for architecture in architectures
+)
+if not has_static_core:
+    host_target = next(
+        line.split()[1]
+        for line in subprocess.check_output(["rustc", "-vV"], text=True).splitlines()
+        if line.startswith("host:")
+    )
+    sim_target = "aarch64-apple-ios-sim" if host_target == "aarch64-apple-darwin" else "x86_64-apple-ios"
+    library_dir = derived_data / "CoreTestLibrary"
+    build_env = os.environ.copy()
+    build_env["CARGO_BUILD_TARGET"] = sim_target
+    build_env.setdefault("CARGO_TARGET_DIR", str(repository / "core/target"))
+    build_env.setdefault("IPHONEOS_DEPLOYMENT_TARGET", "16.0")
+    subprocess.run([str(repository / "core/Scripts/build-apple-dylib.sh"), str(library_dir)], env=build_env, check=True)
+    dylib = library_dir / "libocp_ffi.dylib"
+    for architecture in architectures:
+        subprocess.run(["xcrun", "lipo", str(dylib), "-verify_arch", architecture], check=True)
+    frameworks = app / "Frameworks"
+    frameworks.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(dylib, frameworks / "libocp_ffi.dylib")
+    subprocess.run([str(repository / "core/Scripts/sign-apple-app.sh"), str(app), "-"], check=True)
 
 # Pass the original shared fixture as -c, keeping its source intact while
 # avoiding runtime Python reads of a Documents checkout.

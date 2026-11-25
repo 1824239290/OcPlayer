@@ -38,6 +38,7 @@ internal sealed class LibraryCard : Button
         Content = content;
         AutomationProperties.SetName(this, $"打开媒体库 {library.Name}");
         Click += (_, _) => onOpen();
+        HoverScaleEffect.Attach(this);
     }
 
     private static UIElement Cover(MediaLibrary library)
@@ -68,14 +69,14 @@ internal sealed class LibraryCard : Button
             }
         }
         else grid.Children.Add(new FontIcon { Glyph = library.CollectionType.Equals("boxsets", StringComparison.OrdinalIgnoreCase) ? "\uE7FD" : "\uEB9F",
-            FontSize = 32, Foreground = Resource("TextFillColorSecondaryBrush") });
+            FontSize = 32, Style = (Style)Application.Current.Resources["MutedIconStyle"] });
 
         return new Border { Child = grid, CornerRadius = new CornerRadius(10) };
 
         FrameworkElement AddImage(string source, int row, int column, double width, double height)
         {
             // Explicit cell bounds keep UniformToFill cropped to each tile.
-            var image = Image(source);
+            var image = Image(source, decodePixelWidth: (int)Math.Ceiling(width));
             image.Width = width;
             image.Height = height;
             Grid.SetRow(image, row);

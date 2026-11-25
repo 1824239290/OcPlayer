@@ -9,6 +9,8 @@
             </ResourceDictionary.MergedDictionaries>
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="WindowCaptionBackground" Color="Transparent" />
+                    <SolidColorBrush x:Key="WindowCaptionBackgroundDisabled" Color="Transparent" />
                     <SolidColorBrush x:Key="DashboardCardBackgroundBrush" Color="#580E1016" />
                     <SolidColorBrush x:Key="DashboardCardBorderBrush" Color="#26FFFFFF" />
                     <SolidColorBrush x:Key="BangumiWatchedBackgroundBrush" Color="#2EFFFFFF" />
@@ -21,6 +23,8 @@
                     </LinearGradientBrush>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="WindowCaptionBackground" Color="Transparent" />
+                    <SolidColorBrush x:Key="WindowCaptionBackgroundDisabled" Color="Transparent" />
                     <SolidColorBrush x:Key="DashboardCardBackgroundBrush" Color="#AAFFFFFF" />
                     <SolidColorBrush x:Key="DashboardCardBorderBrush" Color="#20000000" />
                     <SolidColorBrush x:Key="BangumiWatchedBackgroundBrush" Color="#10000000" />
@@ -33,6 +37,8 @@
                     </LinearGradientBrush>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="HighContrast">
+                    <SolidColorBrush x:Key="WindowCaptionBackground" Color="Transparent" />
+                    <SolidColorBrush x:Key="WindowCaptionBackgroundDisabled" Color="Transparent" />
                     <SolidColorBrush x:Key="DashboardCardBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="DashboardCardBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
                     <SolidColorBrush x:Key="BangumiWatchedBackgroundBrush" Color="{ThemeResource SystemColorHighlightColor}" />
@@ -98,6 +104,34 @@
             </Style>
             <Style x:Key="DashboardMutedTextStyle" TargetType="TextBlock">
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+            </Style>
+            <Style x:Key="MutedTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+            </Style>
+            <Style x:Key="MutedIconStyle" TargetType="FontIcon">
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+            </Style>
+            <Style x:Key="CardPanelStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="16" />
+                <Setter Property="Padding" Value="24" />
+            </Style>
+            <Style x:Key="EpisodeNumberCardStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="6" />
+                <Setter Property="Padding" Value="6,0" />
+            </Style>
+            <Style x:Key="EpisodeThumbnailFrameStyle" TargetType="Grid">
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+            </Style>
+            <Style x:Key="EpisodeWatchedBadgeStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource SolidBackgroundFillColorBaseBrush}" />
+                <Setter Property="Padding" Value="5" />
+                <Setter Property="CornerRadius" Value="5" />
             </Style>
             <Style x:Key="DashboardProgressFillStyle" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource TextFillColorSecondaryBrush}" />

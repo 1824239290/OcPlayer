@@ -77,7 +77,12 @@ internal static partial class Program
             Assert(new ViewingIntegrations(Call, resource).ResolveBangumiLink("source", media with { SeasonNumber = 2 })?.SubjectId == 102, "per-season Bangumi links survive restart");
             await service.MarkLinkedEpisodeWatched("source", media, 2, default);
             Assert(episodeWrites.SequenceEqual([2]) && subjectWrites.SequenceEqual([2]), "last linked main episode marks its chapter watched and completes the collection");
-            service.SaveSnapshot("subject:101", J(new { id = 101, name = "Cached" })); Assert(new ViewingIntegrations(Call, resource).Snapshot("subject:101") is { } cached && Json.Title(cached) == "Cached", "Bangumi subject snapshots survive restart");
+            service.SaveSnapshot("subject:101", J(new { id = 101, type = 2, name = "Cached" })); Assert(new ViewingIntegrations(Call, resource).Snapshot("subject:101") is { } cached && Json.Title(cached) == "Cached", "Bangumi subject snapshots survive restart");
+            service.SaveSnapshot(ViewingIntegrations.CollectionsKey(2, 3), J(new[] { new { subject = new { id = 101, type = 2 } } }));
+            await service.UpdateSubjectCollection(101, default, rate: 8);
+            Assert(service.Snapshot(ViewingIntegrations.CollectionsKey(2, 3)) is not null, "rating-only Bangumi updates keep cached collection lists");
+            await service.UpdateSubjectCollection(101, default, type: 2);
+            Assert(service.Snapshot(ViewingIntegrations.CollectionsKey(2, 3)) is null, "collection-state Bangumi updates invalidate cached collection lists");
             requestEntered = new(TaskCreationOptions.RunContinuationsAsynchronously); requestRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
             var late = service.Mp("subscription.list", null, default); await requestEntered.Task;
             await service.Logout("moviepilot"); requestRelease.TrySetResult();

@@ -46,7 +46,7 @@ public sealed class OcpCore : IDisposable
     public async Task<string> CallAsync(string method, string argumentsJson = "{}", CancellationToken cancellationToken = default)
     {
         ValidateName(method, nameof(method));
-        ValidateObject(argumentsJson, nameof(argumentsJson));
+        ArgumentNullException.ThrowIfNull(argumentsJson, nameof(argumentsJson));
         cancellationToken.ThrowIfCancellationRequested();
         CancellationTokenSource linked;
         lock (_state)
@@ -60,11 +60,13 @@ public sealed class OcpCore : IDisposable
             token.ThrowIfCancellationRequested();
             if (method is "request.prepare" or "request.cancel")
             {
+                ValidateObject(argumentsJson, nameof(argumentsJson));
                 var control = await Task.Run(() => Call(method, argumentsJson), CancellationToken.None).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 return control;
             }
-            var arguments = JsonNode.Parse(argumentsJson)!.AsObject();
+            if (JsonNode.Parse(argumentsJson) is not JsonObject arguments)
+                throw new ArgumentException("Core JSON arguments must be an object.", nameof(argumentsJson));
             string id;
             if (arguments.TryGetPropertyValue("requestId", out var existing) && existing is not null)
             {
@@ -178,6 +180,7 @@ public sealed class OcpCore : IDisposable
     private static void ValidateObject(string json, string parameter)
     {
         ArgumentNullException.ThrowIfNull(json, parameter);
+        if (json == "{}") return;
         using var document = JsonDocument.Parse(json);
         if (document.RootElement.ValueKind != JsonValueKind.Object)
             throw new ArgumentException("Core JSON arguments must be an object.", parameter);

@@ -19,7 +19,7 @@ import Testing
 /// 不需要改 `UserDefaults.standard` 的镜像键。这一点很重要：该键是进程级全局状态，
 /// 而 Swift Testing 默认并行跑用例；改它会让**别的套件**同时读到镜像形态而偶发失败。
 /// （第一版就是这么写的，`domainsInvalidatesOnMirrorChange` 当场红。）
-@Suite("BangumiURL 缓存")
+@Suite("BangumiURL 缓存", .serialized)
 struct BangumiURLCacheTests {
 
     private static let sampleInputs: [String] = [

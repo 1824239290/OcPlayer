@@ -65,6 +65,7 @@ struct AppShellView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var fileLibraryRefreshTask: Task<Void, Never>?
 
     var body: some View {
         layout
@@ -114,7 +115,7 @@ struct AppShellView: View {
                         checkpoint = latest
                         let isBusy = snapshots.0.contains(where: \.fileLibraryIsActive)
                             || snapshots.1.contains(where: \.fileLibraryIsActive)
-                        try await Task.sleep(for: .seconds(isBusy ? 1 : 5))
+                        try await Task.sleep(for: .seconds(isBusy ? 2 : 5))
                     } catch is CancellationError {
                         return
                     } catch {
@@ -125,8 +126,21 @@ struct AppShellView: View {
                 }
             }
             .onChange(of: app.fileLibrary.metadataRevision) { _, _ in
-                guard let sourceID = app.activeFileSourceID else { return }
-                Task { await app.handleFileLibraryCatalogChanged(sourceID: sourceID) }
+                fileLibraryRefreshTask?.cancel()
+                guard let sourceID = app.activeFileSourceID else {
+                    fileLibraryRefreshTask = nil
+                    return
+                }
+                fileLibraryRefreshTask = Task {
+                    do { try await Task.sleep(for: .milliseconds(300)) }
+                    catch { return }
+                    guard !Task.isCancelled, app.activeFileSourceID == sourceID else { return }
+                    await app.handleFileLibraryCatalogChanged(sourceID: sourceID)
+                }
+            }
+            .onDisappear {
+                fileLibraryRefreshTask?.cancel()
+                fileLibraryRefreshTask = nil
             }
             // 自动化深链（Debug-only）：`OCPLAYER_START_ROUTE` 指定的 push 页 /
             // 设置子页在这里落地——挂 AppShell 而不挂 RootView，是因为目标页依赖
