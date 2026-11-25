@@ -314,7 +314,33 @@ jobs:
             exit 0
           fi
 
-          flags=(--title "OcPlayer $RELEASE_TAG" --target "${{ needs.tests.outputs.commit }}" --verify-tag --generate-notes)
+          # Prefer the annotated tag message as release title & notes (create tags with
+          # `git tag -a <tag> --cleanup=verbatim -F <notes.md>` to preserve Markdown `#`
+          # headings); fall back to GitHub's auto-generated notes for lightweight/empty tags.
+          git fetch --tags --force origin
+          release_title="OcPlayer $RELEASE_TAG"
+          notes_file=""
+          trap '[[ -n "${notes_file:-}" ]] && rm -f "$notes_file"' EXIT
+          if [[ "$(git cat-file -t "refs/tags/$RELEASE_TAG" 2>/dev/null || true)" == "tag" ]]; then
+            tag_notes="$(git for-each-ref --format='%(contents)' "refs/tags/$RELEASE_TAG")"
+            if [[ -n "${tag_notes//[[:space:]]/}" ]]; then
+              notes_file="$(mktemp)"
+              printf '%s\n' "$tag_notes" > "$notes_file"
+              first_line="$(awk 'NF { print; exit }' "$notes_file")"
+              if [[ "$first_line" == "# "* ]]; then
+                release_title="${first_line#\# }"
+              elif [[ "$first_line" == OcPlayer\ * ]]; then
+                release_title="$first_line"
+              fi
+            fi
+          fi
+
+          flags=(--title "$release_title" --target "${{ needs.tests.outputs.commit }}" --verify-tag)
+          if [[ -n "$notes_file" ]]; then
+            flags+=(--notes-file "$notes_file")
+          else
+            flags+=(--generate-notes)
+          fi
           if [[ "$RELEASE_TAG" == *-* ]]; then
             flags+=(--prerelease)
           fi

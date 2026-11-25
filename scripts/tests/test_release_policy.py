@@ -18,6 +18,13 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertIn("needs: [tests, macos, windows-build]", workflow)
         self.assertIn("SHA256SUMS-windows.txt", workflow)
 
+    def test_release_prefers_annotated_tag_notes_with_generated_fallback(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn('git cat-file -t "refs/tags/$RELEASE_TAG"', workflow)
+        self.assertIn("git for-each-ref --format='%(contents)' \"refs/tags/$RELEASE_TAG\"", workflow)
+        self.assertIn("--notes-file", workflow)
+        self.assertIn("--generate-notes", workflow)
+
     def test_apple_release_gate_exercises_rust_core_and_preserves_erika_cache(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}", workflow)
