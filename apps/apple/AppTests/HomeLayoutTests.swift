@@ -316,8 +316,9 @@ private struct HomeBitmap {
                 "栏位 \(header) 里没找到封面（宽行 ≥ 屏宽 30%）"
             )
             let bottom = try XCTUnwrap(blocks.last, "栏位里没有内容").upperBound
-            let middle = card.lowerBound + card.count / 2
-            let widest = nonWhiteRuns(inRow: middle).map(\.count).max() ?? 0
+            // 卡片中线可能有白色居中标题（如无独立封面的 LibraryCoverCollage），
+            // 取图区各行中最宽的连续非白跨度，避免白字把单行跨度截断。
+            let widest = card.compactMap { nonWhiteRuns(inRow: $0).map(\.count).max() }.max() ?? 0
             return Rail(
                 header: header,
                 card: card,

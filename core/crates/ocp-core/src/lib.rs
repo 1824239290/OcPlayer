@@ -380,7 +380,7 @@ impl Core {
                 let client = ocp_tmdb::TmdbClient::with_http(
                     input.api_key.trim(),
                     &input.api_base,
-                    service.http(),
+                    service.http_for(&input.api_base),
                 );
                 let validation = service.run(cancellable(cancelled, async move {
                     client.validate_access().await?;
@@ -506,7 +506,7 @@ impl Core {
                 let client = ocp_tmdb::TmdbClient::with_http(
                     &credentials.key,
                     &credentials.api_base,
-                    service.http(),
+                    service.http_for(&credentials.api_base),
                 );
                 let item = request.target.item.clone();
                 let query = request.query.clone().unwrap_or_else(|| item.title.clone());
@@ -2858,6 +2858,36 @@ fn fnos_home_part<T: serde::Serialize>(
     }
 }
 
+fn domain_target_url<'a>(method: &str, arguments: &'a Value) -> Option<&'a str> {
+    match method {
+        "tmdb.search" | "tmdb.entity" | "tmdb.season" => {
+            arguments.get("apiBase").and_then(Value::as_str)
+        }
+        "bangumi.request" => arguments
+            .get("url")
+            .or_else(|| arguments.get("baseURL"))
+            .and_then(Value::as_str),
+        m if m.starts_with("bangumi.") => arguments.get("baseURL").and_then(Value::as_str),
+        "danmaku.exchange" => arguments
+            .get("url")
+            .or_else(|| {
+                arguments
+                    .get("gateway")
+                    .and_then(|g| g.get("base_url").or_else(|| g.get("baseUrl")))
+            })
+            .and_then(Value::as_str),
+        "danmaku.load" => arguments
+            .get("gateway")
+            .and_then(|g| g.get("base_url").or_else(|| g.get("baseUrl")))
+            .and_then(Value::as_str),
+        m if m.starts_with("introProvider.") => arguments
+            .get("url")
+            .or_else(|| arguments.get("baseURL"))
+            .and_then(Value::as_str),
+        _ => None,
+    }
+}
+
 fn run_domain_command(
     service: &network::NetworkService,
     method: &str,
@@ -2867,7 +2897,8 @@ fn run_domain_command(
 ) -> Result<Value, (i32, bool, String)> {
     let method = method.to_owned();
     let arguments = arguments.clone();
-    let http = service.http();
+    let http = domain_target_url(&method, &arguments)
+        .map_or_else(|| service.http(), |url| service.http_for(url));
     let load_cancelled = cancelled.clone();
     service
         .run(cancellable(cancelled, async move {
