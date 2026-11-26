@@ -525,7 +525,7 @@ struct LibraryCard: View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 0) {
                 let target = coverTarget
-                if target.url == nil, (!collageURLs.isEmpty || server == nil) {
+                if target.url == nil {
                     LibraryCoverCollage(
                         urls: Array(collageURLs.prefix(4)),
                         title: library.name,

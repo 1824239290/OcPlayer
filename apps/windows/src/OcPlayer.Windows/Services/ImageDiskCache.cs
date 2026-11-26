@@ -11,10 +11,25 @@ internal static class ImageDiskCache
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
     private static readonly SemaphoreSlim Gate = new(6);
     private static readonly Dictionary<string, Lazy<Task<string>>> Inflight = [];
+    private static readonly Dictionary<string, string> OriginAuth = new(StringComparer.OrdinalIgnoreCase);
     private static readonly object Sync = new();
     private static bool _clearing;
     private static long _generation;
     private static string? _verifiedDirectory;
+    public static void RegisterOriginAuthorization(Uri origin, string? authorizationHeader)
+    {
+        var key = $"{origin.Scheme}://{origin.Authority}";
+        lock (Sync)
+        {
+            if (string.IsNullOrWhiteSpace(authorizationHeader)) OriginAuth.Remove(key);
+            else OriginAuth[key] = authorizationHeader;
+        }
+    }
+    private static string? AuthorizationFor(Uri uri)
+    {
+        var key = $"{uri.Scheme}://{uri.Authority}";
+        lock (Sync) return OriginAuth.TryGetValue(key, out var auth) ? auth : null;
+    }
     public static string DirectoryPath => Path.Combine(AppPaths.DataDirectory, "Images");
     public static long UsedBytes => CacheFiles.UsedBytes(DirectoryPath, x => x.Extension == ".image");
     public static void Maintain() => CacheFiles.Prune(DirectoryPath, CapacityBytes, x => x.Extension == ".image", force: true);
@@ -89,6 +104,8 @@ internal static class ImageDiskCache
                 Directory.CreateDirectory(directory);
                 using var request = new HttpRequestMessage(HttpMethod.Get, uri);
                 request.Headers.TryAddWithoutValidation("User-Agent", RuntimeSettings.Current.EffectiveUserAgent);
+                if (AuthorizationFor(uri) is { Length: > 0 } auth)
+                    request.Headers.TryAddWithoutValidation("Authorization", auth);
                 using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
                 response.EnsureSuccessStatusCode();
                 if (response.Content.Headers.ContentLength > 32 * 1024 * 1024) throw new IOException("图片超出缓存单项限制。");

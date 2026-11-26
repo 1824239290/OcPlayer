@@ -10,6 +10,7 @@ ocp-session.workspace = true
 ocp-danmaku.workspace = true
 ocp-tmdb.workspace = true
 ocp-jellyfin.workspace = true
+ocp-fnos.workspace = true
 ocp-http.workspace = true
 ocp-store.workspace = true
 ocp-library.workspace = true

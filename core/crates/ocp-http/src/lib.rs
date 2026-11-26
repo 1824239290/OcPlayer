@@ -549,6 +549,35 @@ fn parse_retry_after(value: &reqwest::header::HeaderValue) -> Option<Duration> {
     (seconds.is_finite() && seconds >= 0.0).then(|| Duration::from_secs_f64(seconds.min(86_400.0)))
 }
 
+/// Returns `true` when `url` targets loopback, RFC 1918 private LAN, link-local,
+/// ULA IPv6, Tailscale CGNAT (`100.64.0.0/10`), `localhost`, or mDNS `.local`.
+pub fn is_local_or_private_host(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => {
+            ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || (ip.octets()[0] == 100 && (ip.octets()[1] & 0b1100_0000) == 64)
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_loopback()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+        }
+        Some(url::Host::Domain(host)) => {
+            host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".local")
+        }
+        None => false,
+    }
+}
+
+/// Parses `raw_url` and checks whether it points to a local or private host.
+pub fn is_local_or_private_url(raw_url: &str) -> bool {
+    Url::parse(raw_url)
+        .map(|url| is_local_or_private_host(&url))
+        .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -675,5 +704,34 @@ mod tests {
             status_error(StatusCode::SERVICE_UNAVAILABLE, &headers).retry_after(),
             None
         );
+    }
+
+    #[test]
+    fn detects_local_and_private_hosts_for_proxy_bypass() {
+        for url in [
+            "http://10.0.0.2:5666",
+            "http://192.168.1.10:8096",
+            "http://172.16.0.5:8096",
+            "http://100.64.0.1:8096",
+            "http://100.127.255.1:8096",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8096",
+            "http://[fd00::1]:8096",
+            "http://[fe80::1]:8096",
+            "http://localhost:5666",
+            "https://LOCALHOST/v",
+            "http://nas.local:5666",
+        ] {
+            assert!(is_local_or_private_url(url), "expected private: {url}");
+        }
+
+        for url in [
+            "https://8.8.8.8/",
+            "http://100.63.0.1:8096",
+            "https://api.themoviedb.org/3/movie/1",
+            "not-a-url",
+        ] {
+            assert!(!is_local_or_private_url(url), "expected non-private: {url}");
+        }
     }
 }

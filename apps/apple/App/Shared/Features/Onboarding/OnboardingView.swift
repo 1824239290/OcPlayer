@@ -155,7 +155,7 @@ struct OnboardingView: View {
                 .font(.title2.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             Text(app.loginSession == nil
-                 ? "输入 Jellyfin 或 Emby 服务器地址，开始浏览与播放。"
+                 ? "输入 Jellyfin、Emby 或飞牛影视服务器地址，开始浏览与播放。"
                  : "登录后，即可访问这台服务器上的影片与剧集。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -427,7 +427,7 @@ struct OnboardingView: View {
 
     private func savedServerRow(_ profile: ServerProfile) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: profile.kind == .emby ? "tv" : "server.rack")
+            Image(systemName: profile.kind.symbolName)
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {

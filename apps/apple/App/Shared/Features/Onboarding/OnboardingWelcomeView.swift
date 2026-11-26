@@ -69,7 +69,7 @@ struct OnboardingWelcomeView: View {
             VStack(alignment: .leading, spacing: 24) {
                 OnboardingFeatureText(
                     title: "连接私人媒体库",
-                    detail: "浏览 Jellyfin 或 Emby 中的电影与剧集。"
+                    detail: "浏览 Jellyfin、Emby 或飞牛影视中的电影与剧集。"
                 )
                 OnboardingFeatureText(
                     title: "接着上次继续看",

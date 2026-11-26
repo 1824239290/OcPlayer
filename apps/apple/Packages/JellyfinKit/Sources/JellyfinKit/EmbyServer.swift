@@ -12,7 +12,7 @@ import Foundation
 /// `/Users/{id}/Items/Latest`、继续观看 `/Users/{id}/Items/Resume`、详情
 /// `/Users/{uid}/Items/{id}`、已看标记 `/Users/{uid}/PlayedItems/{id}`。
 /// 其余路由两家同形。
-public struct EmbyServer: MediaServer {
+public struct EmbyServer: CoreTransportServer {
     /// 档案的基准快照；对外暴露的 `profile.baseURL` 是**当前生效地址**（见下）。
     private let storedProfile: ServerProfile
 
@@ -607,11 +607,7 @@ public struct EmbyServer: MediaServer {
 
     public func downloadSubtitle(_ subtitle: ExternalSubtitle) async throws -> URL {
         let data = try await session.data(subtitle.remotePath, method: "GET")
-        let directory = OcPlayerStorage.directory("Subtitles")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appending(path: subtitle.cacheFileName(profile: profile))
-        try data.write(to: url, options: .atomic)
-        return url
+        return try subtitle.writeToCache(data, profile: profile)
     }
 
     public func mediaFileInfo(itemID: String) async throws -> MediaFileInfo? {

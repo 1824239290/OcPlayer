@@ -152,12 +152,13 @@ public enum MediaServerLogin {
             throw JellyfinError.wrapPreservingCancellation(error)
         }
 
-        switch detectKind(productName: info.productName, version: info.version) {
+        let kind = detectKind(productName: info.productName, version: info.version)
+        let resolved = kind.apiBaseURL(from: url)
+        switch kind {
         case .emby:
             // Emby 的 API 固定挂在 `/emby` 前缀下（Jellyfin 在根路径）。探活先用
             // 原地址（Emby 对无前缀的 `/System/Info/Public` 同样响应），识别出
             // Emby 后会话与落盘的 baseURL 都切到带 `/emby` 的地址。
-            let resolved = embyAPIBaseURL(from: url)
             return EmbyLoginSession(
                 baseURL: resolved,
                 info: info,
@@ -170,13 +171,19 @@ public enum MediaServerLogin {
             )
         case .jellyfin:
             return JellyfinLoginSession(
-                baseURL: url,
+                baseURL: resolved,
                 info: info,
                 client: JellyfinServer.makeClient(
-                    baseURL: url,
+                    baseURL: resolved,
                     token: nil,
                     sessionConfiguration: sessionConfiguration
                 ),
+                coreTransport: coreTransport
+            )
+        case .fnos:
+            return FnOsLoginSession(
+                baseURL: resolved,
+                info: info,
                 coreTransport: coreTransport
             )
         }
@@ -184,15 +191,32 @@ public enum MediaServerLogin {
 
     /// 从探活结果判服务器类型。
     ///
-    /// `ProductName` 最可靠：Emby 报 "Emby Server"、Jellyfin 报 "Jellyfin Server"。
-    /// 没有 ProductName 时看主版本 —— Emby 是 4.x，Jellyfin 是 10.x。
+    /// `ProductName` 最可靠：Emby 报 "Emby Server"、Jellyfin 报 "Jellyfin Server"、
+    /// 飞牛影视由 Rust 探活归为 "fnOS TrimMedia"。没有 ProductName 时看主版本 —— Emby 是 4.x。
     public static func detectKind(productName: String?, version: String?) -> ServerKind {
         if let product = productName?.lowercased() {
+            if product.contains("fnos") || product.contains("trimmedia") { return .fnos }
             if product.contains("jellyfin") { return .jellyfin }
             if product.contains("emby") { return .emby }
         }
         if let version, version.hasPrefix("4.") { return .emby }
         return .jellyfin
+    }
+
+    /// 给飞牛影视地址追加 `/v` 应用根前缀；已含 `/v` 则仅归一掉尾斜杠与 `/api/v1` 后返回。
+    public static func fnosAPIBaseURL(from url: URL) -> URL {
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        var path = components?.path ?? ""
+        while path.hasSuffix("/") { path.removeLast() }
+        for suffix in ["/api/v1", "/api/v2"] where path.lowercased().hasSuffix(suffix) {
+            path.removeLast(suffix.count)
+            break
+        }
+        if !path.lowercased().hasSuffix("/v") {
+            path += "/v"
+        }
+        components?.path = path
+        return components?.url ?? url
     }
 
     /// 给 Emby 地址追加 `/emby` API 前缀；已含该前缀则仅归一掉尾斜杠后返回。

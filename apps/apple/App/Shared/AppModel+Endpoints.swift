@@ -139,7 +139,7 @@ extension AppModel {
         // 候选被选中后全链路 404，而 404 不是「地址不通」，不会触发换址 —— 会卡死。
         // 登录流程由 `MediaServerLogin.start` 补前缀，这里是唯一的手工入口，
         // 必须用同一个函数补。
-        let url = profile.kind == .emby ? MediaServerLogin.embyAPIBaseURL(from: normalized) : normalized
+        let url = profile.kind.apiBaseURL(from: normalized)
         guard store.profiles.contains(where: { $0.id == profile.id }) else {
             return .missingProfile
         }

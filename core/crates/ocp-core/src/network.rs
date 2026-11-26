@@ -105,6 +105,7 @@ impl MoviePilotSessions {
 pub(crate) struct NetworkService {
     runtime: Option<tokio::runtime::Runtime>,
     pub(crate) client: reqwest::Client,
+    pub(crate) direct_client: reqwest::Client,
     pub(crate) moviepilot: Arc<Mutex<MoviePilotSessions>>,
 }
 
@@ -117,6 +118,15 @@ impl NetworkService {
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|error| error.without_url().to_string())?;
+        // hyper-util's macOS system-proxy ignores SCDynamicStore CIDR exceptions,
+        // so LAN/private/Tailscale targets use an explicit `.no_proxy()` client.
+        let direct_client = reqwest::Client::builder()
+            .pool_max_idle_per_host(8)
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .no_proxy()
+            .build()
+            .map_err(|error| error.without_url().to_string())?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .max_blocking_threads(8)
@@ -127,12 +137,25 @@ impl NetworkService {
         Ok(Self {
             runtime: Some(runtime),
             client,
+            direct_client,
             moviepilot: Default::default(),
         })
     }
 
     pub(crate) fn http(&self) -> HttpClient {
         HttpClient::with_transport(self.client.clone())
+    }
+
+    pub(crate) fn client_for(&self, raw_url: &str) -> reqwest::Client {
+        if ocp_http::is_local_or_private_url(raw_url) {
+            self.direct_client.clone()
+        } else {
+            self.client.clone()
+        }
+    }
+
+    pub(crate) fn http_for(&self, raw_url: &str) -> HttpClient {
+        HttpClient::with_transport(self.client_for(raw_url))
     }
 
     pub(crate) fn moviepilot_pool(

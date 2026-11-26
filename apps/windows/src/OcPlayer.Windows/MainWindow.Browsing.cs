@@ -141,7 +141,9 @@ public sealed partial class MainWindow
                 if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
                 try
                 {
-                    var normalized = MediaServer.NormalizeAddress(input.Text);
+                    var normalized = profile.Kind == "fnos"
+                        ? MediaServer.NormalizeFnOsAddress(input.Text)
+                        : MediaServer.NormalizeAddress(input.Text);
                     if (profile.AllAddresses.Contains(normalized, StringComparer.OrdinalIgnoreCase)) { Notify("该地址已存在。"); return; }
                     ServerProfile? found = null;
                     try { using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)); found = await MediaServer.Probe(core.Client, normalized, profile.Kind, timeout.Token); }

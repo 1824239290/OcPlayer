@@ -601,7 +601,10 @@ impl Core {
                 Ok(service) => service,
                 Err(error) => return Ok(error_response(1500, false, error)),
             };
-            let client = service.client.clone();
+            let client = arguments
+                .get("url")
+                .and_then(Value::as_str)
+                .map_or_else(|| service.client.clone(), |url| service.client_for(url));
             let response = match service.run(cancellable(cancelled, probe::run(client, arguments)))
             {
                 Ok(data) => ApiResponse::ok(data),
@@ -1530,21 +1533,48 @@ impl Core {
                 let Some(item_id) = arguments.get("itemId").and_then(Value::as_str) else {
                     return Ok(error_response(1002, false, "itemId is required"));
                 };
-                let result = if method == "server.imageURL" {
-                    ocp_jellyfin::image_url(
+                let result: Result<String, String> = if method == "server.imageURL" {
+                    if matches!(profile.kind, ocp_jellyfin::ServerKind::FnOs) {
+                        ocp_fnos::image_url(
+                            &profile,
+                            item_id,
+                            arguments
+                                .get("imageType")
+                                .and_then(Value::as_str)
+                                .unwrap_or("Primary"),
+                            arguments.get("tag").and_then(Value::as_str),
+                            arguments
+                                .get("maxWidth")
+                                .and_then(Value::as_u64)
+                                .map(|value| value as u32),
+                        )
+                        .map(|url| url.to_string())
+                        .map_err(|error| error.to_string())
+                    } else {
+                        ocp_jellyfin::image_url(
+                            &profile,
+                            item_id,
+                            arguments
+                                .get("imageType")
+                                .and_then(Value::as_str)
+                                .unwrap_or("Primary"),
+                            arguments.get("tag").and_then(Value::as_str),
+                            arguments
+                                .get("maxWidth")
+                                .and_then(Value::as_u64)
+                                .map(|value| value as u32),
+                        )
+                        .map(|url| url.to_string())
+                        .map_err(|error| error.to_string())
+                    }
+                } else if matches!(profile.kind, ocp_jellyfin::ServerKind::FnOs) {
+                    ocp_fnos::stream_url(
                         &profile,
                         item_id,
-                        arguments
-                            .get("imageType")
-                            .and_then(Value::as_str)
-                            .unwrap_or("Primary"),
-                        arguments.get("tag").and_then(Value::as_str),
-                        arguments
-                            .get("maxWidth")
-                            .and_then(Value::as_u64)
-                            .map(|value| value as u32),
+                        arguments.get("mediaSourceId").and_then(Value::as_str),
                     )
                     .map(|url| url.to_string())
+                    .map_err(|error| error.to_string())
                 } else {
                     ocp_jellyfin::stream_url(
                         &profile,
@@ -1553,10 +1583,11 @@ impl Core {
                         arguments.get("playSessionId").and_then(Value::as_str),
                     )
                     .map(|url| url.to_string())
+                    .map_err(|error| error.to_string())
                 };
                 match result {
                     Ok(url) => ApiResponse::ok(json!({ "url": url })),
-                    Err(error) => ApiResponse::error(1002, false, error.to_string(), Value::Null),
+                    Err(error) => ApiResponse::error(1002, false, error, Value::Null),
                 }
             }
             "settings.get" => ApiResponse::ok(json!({ "config": state.config })),
@@ -2352,12 +2383,33 @@ fn run_server_command(
     let profile_value = arguments.get("profile").cloned().unwrap_or(Value::Null);
     let profile: ocp_jellyfin::ServerProfile = serde_json::from_value(profile_value)
         .map_err(|error| (1002, false, format!("invalid profile: {error}")))?;
-    let http = service.http();
+    let http = service.http_for(&profile.base_url);
     service.run(cancellable(cancelled, async move {
+            if matches!(profile.kind, ocp_jellyfin::ServerKind::FnOs) {
+                return run_fnos_server_command(profile, http, &method, &arguments).await;
+            }
             use ocp_jellyfin::MediaServerClient;
-            let client = MediaServerClient::with_http(profile, http);
+            let client = MediaServerClient::with_http(profile, http.clone());
             let result = match method.as_str() {
-                "server.probe" => Ok(encode_value(client.probe().await?)?),
+                "server.probe" => match client.probe().await {
+                    Ok(info) => Ok(encode_value(info)?),
+                    Err(jellyfin_err) => {
+                        let should_try_fnos = matches!(
+                            ocp_jellyfin::classify_http_error(&jellyfin_err),
+                            ocp_http::ErrorCategory::NotFound
+                                | ocp_http::ErrorCategory::Decode
+                                | ocp_http::ErrorCategory::Server
+                                | ocp_http::ErrorCategory::InvalidRequest
+                        );
+                        if should_try_fnos {
+                            let fnos = ocp_fnos::FnOsClient::with_http(client.profile.clone(), http);
+                            if let Ok(info) = fnos.probe().await {
+                                return encode_value(info);
+                            }
+                        }
+                        Err(jellyfin_err.into())
+                    }
+                },
                 "server.loginQuickConnect" => Ok(encode_value(client.login_quick_connect(required_str(&arguments, "secret")?).await?)?),
                 "server.quickConnect.initiate" => Ok(encode_value(client.quick_connect_initiate().await?)?),
                 "server.quickConnect.state" => Ok(encode_value(client.quick_connect_state(required_str(&arguments, "secret")?).await?)?),
@@ -2593,6 +2645,217 @@ fn run_server_command(
             };
             result
     })).map_err(CommandError::into_tuple)
+}
+
+async fn run_fnos_server_command(
+    profile: ocp_jellyfin::ServerProfile,
+    http: ocp_http::HttpClient,
+    method: &str,
+    arguments: &Value,
+) -> Result<Value, CommandError> {
+    let client = ocp_fnos::FnOsClient::with_http(profile, http);
+    match method {
+        "server.probe" => Ok(encode_value(client.probe().await?)?),
+        "server.loginQuickConnect"
+        | "server.quickConnect.initiate"
+        | "server.quickConnect.state"
+        | "server.quickConnect.wait" => Err(CommandError(
+            2401,
+            false,
+            "Quick Connect is not supported by fnOS TrimMedia".into(),
+        )),
+        "server.login" => {
+            let username = arguments
+                .get("username")
+                .and_then(Value::as_str)
+                .ok_or_else(|| CommandError::invalid("username is required"))?;
+            let password = arguments
+                .get("password")
+                .and_then(Value::as_str)
+                .ok_or_else(|| CommandError::invalid("password is required"))?;
+            Ok(encode_value(client.login(username, password).await?)?)
+        }
+        "server.list" | "server.libraries" => Ok(encode_value(client.libraries().await?)?),
+        "browse.latest" | "browse.resume" | "browse.nextUp" | "browse.random" => {
+            let limit = arguments
+                .get("limit")
+                .and_then(Value::as_i64)
+                .unwrap_or(24)
+                .clamp(1, 100) as i32;
+            let items = match method {
+                "browse.latest" => client.latest_items(limit).await?,
+                "browse.resume" => client.resume_items(limit).await?,
+                "browse.nextUp" => client.next_up(limit).await?,
+                _ => client.random_items(limit).await?,
+            };
+            Ok(encode_value(items)?)
+        }
+        "browse.home" => {
+            let (libraries, resume, next_up, latest, random) = tokio::join!(
+                Box::pin(client.libraries()),
+                Box::pin(client.resume_items(24)),
+                Box::pin(client.next_up(24)),
+                Box::pin(client.latest_items(24)),
+                Box::pin(client.random_items(8)),
+            );
+            let mut failures = serde_json::Map::new();
+            let libraries = fnos_home_part("libraries", libraries, &mut failures);
+            let resume = fnos_home_part("resume", resume, &mut failures);
+            let next_up = fnos_home_part("nextUp", next_up, &mut failures);
+            let latest = fnos_home_part("latest", latest, &mut failures);
+            let random = fnos_home_part("random", random, &mut failures);
+            Ok(json!({
+                "libraries": libraries,
+                "resume": resume,
+                "nextUp": next_up,
+                "latest": latest,
+                "random": random,
+                "failures": failures,
+            }))
+        }
+        "browse.played" => {
+            let start = arguments
+                .get("startIndex")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                .max(0)
+                .min(i32::MAX as i64) as i32;
+            let limit = arguments
+                .get("limit")
+                .and_then(Value::as_i64)
+                .unwrap_or(50)
+                .clamp(1, 500) as i32;
+            Ok(encode_value(client.played_items_page(start, limit).await?)?)
+        }
+        "browse.library" => {
+            let start = arguments
+                .get("startIndex")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let limit = arguments.get("limit").and_then(Value::as_i64).unwrap_or(50);
+            if start < 0 || limit <= 0 || start > i32::MAX as i64 || limit > 500 {
+                return Err(CommandError::invalid(
+                    "startIndex must be non-negative and limit must be between 1 and 500",
+                ));
+            }
+            let query: ocp_jellyfin::ItemsQuery = serde_json::from_value(arguments.clone())
+                .map_err(|error| CommandError::invalid(format!("invalid browse query: {error}")))?;
+            Ok(encode_value(client.items_page_filtered(&query).await?)?)
+        }
+        "browse.detail" => {
+            let id = required_str(arguments, "itemId")?;
+            Ok(encode_value(client.item(id).await?)?)
+        }
+        "browse.chapters" => {
+            let _ = required_str(arguments, "itemId")?;
+            Ok(json!({ "chapters": [] }))
+        }
+        "browse.seasons" => {
+            let series_id = required_str(arguments, "seriesId")?;
+            let limit = arguments
+                .get("limit")
+                .and_then(Value::as_i64)
+                .unwrap_or(500)
+                .clamp(1, 500) as usize;
+            let mut seasons = client.seasons(series_id).await?;
+            seasons.truncate(limit);
+            Ok(encode_value(seasons)?)
+        }
+        "browse.episodes" => {
+            let series_id = required_str(arguments, "seriesId")?;
+            let season_id = arguments.get("seasonId").and_then(Value::as_str);
+            let start_item_id = arguments.get("startItemId").and_then(Value::as_str);
+            let start_index = arguments
+                .get("startIndex")
+                .and_then(Value::as_i64)
+                .map(|v| v.clamp(0, i32::MAX as i64) as i32);
+            let limit = arguments
+                .get("limit")
+                .and_then(Value::as_i64)
+                .map(|v| v.clamp(1, i32::MAX as i64) as i32);
+            Ok(encode_value(
+                client
+                    .episodes(series_id, season_id, start_item_id, start_index, limit)
+                    .await?,
+            )?)
+        }
+        "browse.similar" => {
+            let id = required_str(arguments, "itemId")?;
+            let limit = arguments
+                .get("limit")
+                .and_then(Value::as_i64)
+                .unwrap_or(12)
+                .clamp(1, 100) as i32;
+            Ok(json!({ "items": client.similar_items(id, limit).await? }))
+        }
+        "playback.info" => {
+            let id = required_str(arguments, "itemId")?;
+            Ok(encode_value(client.playback_info(id).await?)?)
+        }
+        "media.segments" => {
+            let _ = required_str(arguments, "itemId")?;
+            Ok(json!({ "items": [] }))
+        }
+        "media.subtitles" => {
+            let id = required_str(arguments, "itemId")?;
+            let selected = match arguments.get("mediaSourceId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(value)) => Some(value.as_str()),
+                _ => {
+                    return Err(CommandError::invalid(
+                        "mediaSourceId must be a string or null",
+                    ))
+                }
+            };
+            Ok(client.media_projection(id, selected).await?)
+        }
+        "media.fileInfo" => {
+            let id = required_str(arguments, "itemId")?;
+            Ok(client.media_projection(id, None).await?)
+        }
+        "server.avatarTag" => {
+            let _ = client.current_user().await?;
+            Ok(json!({ "tag": Value::Null }))
+        }
+        "server.userImageURL" => Ok(json!({ "url": Value::Null })),
+        "report.start" | "report.progress" | "report.stopped" => {
+            let id = required_str(arguments, "itemId")?;
+            let position = arguments
+                .get("positionSeconds")
+                .and_then(Value::as_f64)
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .ok_or_else(|| {
+                    CommandError::invalid("positionSeconds must be a non-negative finite number")
+                })?;
+            let source_id = arguments.get("mediaSourceId").and_then(Value::as_str);
+            client.report_progress(id, source_id, position).await?;
+            Ok(json!({ "reported": true }))
+        }
+        "server.markPlayed" | "server.markUnplayed" => {
+            let id = required_str(arguments, "itemId")?;
+            let state = if method == "server.markPlayed" {
+                client.mark_played(id).await?
+            } else {
+                client.mark_unplayed(id).await?
+            };
+            Ok(json!({ "playState": state }))
+        }
+        _ => unreachable!("fnOS server command dispatch is exhaustive"),
+    }
+}
+
+fn fnos_home_part<T: serde::Serialize>(
+    name: &str,
+    result: Result<Vec<T>, ocp_fnos::FnOsError>,
+    failures: &mut serde_json::Map<String, Value>,
+) -> Value {
+    match result {
+        Ok(items) => serde_json::to_value(items).unwrap_or_else(|_| json!([])),
+        Err(error) => {
+            failures.insert(name.to_owned(), Value::String(error.to_string()));
+            json!([])
+        }
+    }
 }
 
 fn run_domain_command(
@@ -3180,6 +3443,33 @@ impl From<ocp_jellyfin::JellyfinError> for CommandError {
             _ => 1502,
         };
         (code, retryable, error.to_string()).into()
+    }
+}
+impl From<ocp_fnos::FnOsError> for CommandError {
+    fn from(error: ocp_fnos::FnOsError) -> Self {
+        match &error {
+            ocp_fnos::FnOsError::Unauthorized => Self(2001, false, error.to_string()),
+            ocp_fnos::FnOsError::InvalidProfile(_) => Self(1002, false, error.to_string()),
+            ocp_fnos::FnOsError::Http(http) => {
+                let retryable = http.retryable();
+                let code = match http {
+                    ocp_http::HttpError::Request {
+                        status: Some(status),
+                        ..
+                    } => 1600 + i32::from(*status),
+                    ocp_http::HttpError::Decode(e) if e.is_timeout() => 1521,
+                    ocp_http::HttpError::Decode(e) if e.is_connect() => 1522,
+                    _ if http.category() == Some(ocp_http::ErrorCategory::Timeout) => 1521,
+                    _ if http.category() == Some(ocp_http::ErrorCategory::Transport) => 1523,
+                    _ if http.category() == Some(ocp_http::ErrorCategory::Decode) => 1514,
+                    _ => 1502,
+                };
+                Self(code, retryable, error.to_string())
+            }
+            ocp_fnos::FnOsError::Api { .. } | ocp_fnos::FnOsError::Server(_) => {
+                Self(1502, false, error.to_string())
+            }
+        }
     }
 }
 impl From<ocp_tmdb::TmdbError> for CommandError {

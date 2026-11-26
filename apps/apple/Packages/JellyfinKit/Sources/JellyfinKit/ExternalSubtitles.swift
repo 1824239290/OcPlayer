@@ -18,7 +18,7 @@ public struct ExternalSubtitle: Identifiable, Hashable, Sendable {
     /// 下载路径（不带 host、不带 token —— 认证走请求头）。
     public let remotePath: String
 
-    init(itemID: String, mediaSourceID: String? = nil, namespace: String = "", index: Int, title: String?, language: String?, codec: String) {
+    init(itemID: String, mediaSourceID: String? = nil, namespace: String = "", index: Int, title: String?, language: String?, codec: String, remotePathOverride: String? = nil) {
         self.id = Self.stableKey([namespace, itemID, mediaSourceID ?? itemID, String(index), Self.fileExtension(forCodec: codec) ?? codec])
         self.index = index
         self.title = title
@@ -26,10 +26,9 @@ public struct ExternalSubtitle: Identifiable, Hashable, Sendable {
         self.codec = codec
         self.fileExtension = Self.fileExtension(forCodec: codec) ?? codec
         // Jellyfin/Emby 的外挂字幕路由是 /Videos/{itemId}/{mediaSourceId}/Subtitles/
-        // {index}/Stream.{format}。单源条目 mediaSourceId 通常 == itemId，但多源
-        // （同一 item 挂多个版本）时必须用真正的 mediaSourceId，否则 404。
+        // {index}/Stream.{format}；飞牛影视使用 /v/api/v1/subtitle/dl/{guid}。
         let resolvedMediaSourceID = mediaSourceID ?? itemID
-        self.remotePath = "/Videos/\(itemID)/\(resolvedMediaSourceID)/Subtitles/\(index)/Stream.\(fileExtension)"
+        self.remotePath = remotePathOverride ?? "/Videos/\(itemID)/\(resolvedMediaSourceID)/Subtitles/\(index)/Stream.\(fileExtension)"
     }
 
     static func stableKey(_ components: [String]) -> String {
@@ -59,6 +58,15 @@ public struct ExternalSubtitle: Identifiable, Hashable, Sendable {
 
     /// 是否文本字幕（能喂给内核的）。
     var isTextBased: Bool { Self.fileExtension(forCodec: codec) != nil }
+
+    /// 将下载到的外挂字幕写入磁盘缓存并返回本地文件路径（Jellyfin / Emby / 飞牛影视共用）。
+    func writeToCache(_ data: Data, profile: ServerProfile) throws -> URL {
+        let directory = OcPlayerStorage.directory("Subtitles")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appending(path: cacheFileName(profile: profile))
+        try data.write(to: url, options: .atomic)
+        return url
+    }
 }
 
 extension JellyfinServer {
@@ -117,10 +125,6 @@ extension JellyfinServer {
             NetworkLog.reportFailed("DownloadSubtitle \(subtitle.remotePath)", error: error)
             throw JellyfinError.wrapPreservingCancellation(error)
         }
-        let directory = OcPlayerStorage.directory("Subtitles")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appending(path: subtitle.cacheFileName(profile: profile))
-        try data.write(to: url, options: .atomic)
-        return url
+        return try subtitle.writeToCache(data, profile: profile)
     }
 }

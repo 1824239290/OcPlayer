@@ -16,8 +16,10 @@ final class RustServerLogin: @unchecked Sendable {
                       arguments: [String: Any] = [:]) async throws -> OcpResponse {
         var profile: [String: Any] = [
             "id": "login", "kind": kind.rawValue, "baseURL": baseURL.absoluteString,
-            "authorizationHeader": ClientIdentity.authorizationHeader(scheme: kind == .emby ? "Emby" : "MediaBrowser"),
         ]
+        if kind != .fnos {
+            profile["authorizationHeader"] = ClientIdentity.authorizationHeader(scheme: kind == .emby ? "Emby" : "MediaBrowser")
+        }
         if let agent = ClientIdentity.customUserAgent { profile["userAgent"] = agent }
         var values = arguments
         values["profile"] = profile

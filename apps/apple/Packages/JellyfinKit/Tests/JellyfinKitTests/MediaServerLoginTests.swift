@@ -262,9 +262,30 @@ final class MediaServerLoginTests: XCTestCase {
         XCTAssertEqual(MediaServerLogin.detectKind(productName: "Emby Server", version: "4.8.0.42"), .emby)
         XCTAssertEqual(MediaServerLogin.detectKind(productName: nil, version: "4.7.2"), .emby, "无 ProductName 时按 4.x 主版本兜底")
         XCTAssertEqual(MediaServerLogin.detectKind(productName: "Jellyfin Server", version: "10.9.11"), .jellyfin)
+        XCTAssertEqual(MediaServerLogin.detectKind(productName: "fnOS TrimMedia", version: "0.9.8"), .fnos)
         XCTAssertEqual(MediaServerLogin.detectKind(productName: nil, version: nil), .jellyfin)
         // ProductName 优先于版本号：报 Jellyfin 就是 Jellyfin，不看版本怎么写的。
         XCTAssertEqual(MediaServerLogin.detectKind(productName: "Jellyfin Server", version: "4.9"), .jellyfin)
+    }
+
+    func testFnOsAPIBaseURLAndImageURL() throws {
+        XCTAssertEqual(MediaServerLogin.fnosAPIBaseURL(from: URL(string: "http://nas.local:5666")!).absoluteString,
+                       "http://nas.local:5666/v")
+        XCTAssertEqual(MediaServerLogin.fnosAPIBaseURL(from: URL(string: "http://nas.local:5666/v/")!).absoluteString,
+                       "http://nas.local:5666/v")
+        XCTAssertEqual(MediaServerLogin.fnosAPIBaseURL(from: URL(string: "https://nas.example.com/proxy/v/api/v1")!).absoluteString,
+                       "https://nas.example.com/proxy/v")
+
+        let fnosProfile = ServerProfile(
+            id: "srv:u1", serverName: "飞牛", baseURL: URL(string: "http://nas.local:5666/v")!,
+            userID: "u1", kind: .fnos
+        )
+        XCTAssertEqual(fnosProfile.kind.displayName, "飞牛影视")
+        XCTAssertEqual(
+            fnosProfile.imageURL(itemID: "m1", type: .primary, maxWidth: 400, tag: "/3b/01/poster.jpg")?.absoluteString,
+            "http://nas.local:5666/v/api/v1/sys/img/3b/01/poster.jpg?w=400"
+        )
+        XCTAssertNil(fnosProfile.imageURL(itemID: "m1", type: .primary, maxWidth: 400, tag: nil))
     }
 
     func testEmbyAPIBaseURLAppendsPrefixOnce() throws {

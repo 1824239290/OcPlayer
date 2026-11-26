@@ -142,14 +142,7 @@ extension AppModel {
             homeInitialLoadDone = true
 
             // 新元数据或新分类到达时保留已有完整 4 格封面避免闪烁，只对缺失或不足 4 张的分类重新随机选海报。
-            let validIDs = Set(projectedLibraries.map(\.id))
-            libraryCoverArt = libraryCoverArt.filter { validIDs.contains($0.key) }
-            libraryCoverAttempted = libraryCoverAttempted.filter {
-                validIDs.contains($0) && (libraryCoverArt[$0]?.count ?? 0) >= 4
-            }
-            for lib in projectedLibraries where (libraryCoverArt[lib.id]?.count ?? 0) < 4 {
-                await resolveLibraryCoverIfNeeded(for: lib)
-            }
+            await resolveMissingLibraryCovers(for: projectedLibraries, generation: generation)
             await fileLibrary.refreshUnmatchedCount(sourceID: sourceID)
 
             let presence = HomeRailPresence(

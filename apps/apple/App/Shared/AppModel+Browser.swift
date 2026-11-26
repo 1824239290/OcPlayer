@@ -148,6 +148,12 @@ extension AppModel {
         home.latest = cached.value.latest
         // 记下缓存时间：网络刷新失败时用它渲染「更新于 X 前」。
         home.cachedFetchedAt = cached.fetchedAt
+        let cachedLibraries = cached.value.libraries
+        if cachedLibraries.contains(where: { $0.primaryImageTag == nil }) {
+            Task { [weak self] in
+                await self?.resolveMissingLibraryCovers(for: cachedLibraries, generation: generation)
+            }
+        }
         AppDiagnostics.logInfo("首页用磁盘缓存预热", fields: [
             "resume": .integer(Int64(cached.value.resume.count)),
             "nextUp": .integer(Int64(cached.value.nextUp.count)),
@@ -218,6 +224,13 @@ extension AppModel {
         if sessionIsCurrent(generation, server: server),
            homeLoadGeneration == loadGeneration {
             homeInitialLoadDone = true
+        }
+
+        let refreshedLibraries = refreshed.snapshot.value.libraries
+        if refreshedLibraries.contains(where: { $0.primaryImageTag == nil }) {
+            Task { [weak self] in
+                await self?.resolveMissingLibraryCovers(for: refreshedLibraries, generation: generation)
+            }
         }
 
         // 记下这次的 Rail 组成，供下次首屏骨架决定铺几条。

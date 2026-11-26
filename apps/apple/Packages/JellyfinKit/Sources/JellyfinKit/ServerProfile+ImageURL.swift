@@ -26,6 +26,24 @@ public extension ServerProfile {
         maxWidth: Int? = nil,
         tag: String? = nil
     ) -> URL? {
+        if kind == .fnos {
+            guard let tag, !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return nil
+            }
+            let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+                return URL(string: trimmed)
+            }
+            let clean = trimmed.hasPrefix("/") ? String(trimmed.dropFirst()) : trimmed
+            let base = MediaServerLogin.fnosAPIBaseURL(from: baseURL)
+            var query: [(String, String)] = []
+            if let maxWidth, maxWidth > 0 { query.append(("w", String(maxWidth))) }
+            return ServerURLBuilder.url(
+                base: base,
+                path: "/api/v1/sys/img/\(clean)",
+                query: query
+            )
+        }
         var query: [(String, String)] = []
         if let maxWidth { query.append(("maxWidth", String(maxWidth))) }
         if let tag { query.append(("tag", tag)) }

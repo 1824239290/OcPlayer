@@ -9,6 +9,7 @@ members = [
     "crates/ocp-smb",
     "crates/ocp-resource",
     "crates/ocp-jellyfin",
+    "crates/ocp-fnos",
     "crates/ocp-tmdb",
     "crates/ocp-danmaku",
     "crates/ocp-bangumi",
@@ -34,6 +35,7 @@ ocp-webdav = { path = "crates/ocp-webdav" }
 ocp-smb = { path = "crates/ocp-smb" }
 ocp-resource = { path = "crates/ocp-resource" }
 ocp-jellyfin = { path = "crates/ocp-jellyfin" }
+ocp-fnos = { path = "crates/ocp-fnos" }
 ocp-tmdb = { path = "crates/ocp-tmdb" }
 ocp-danmaku = { path = "crates/ocp-danmaku" }
 ocp-bangumi = { path = "crates/ocp-bangumi" }
