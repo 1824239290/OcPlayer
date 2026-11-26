@@ -238,7 +238,11 @@ impl Core {
         object.insert("anilistID".into(), json!(plan.anilist_id));
         object.insert("searchTitles".into(), json!(plan.search_titles));
         let service = self.network().map_err(|e| CommandError(1500, false, e))?;
-        let http = service.http();
+        let http = arguments
+            .get("url")
+            .or_else(|| arguments.get("baseURL"))
+            .and_then(Value::as_str)
+            .map_or_else(|| service.http(), |url| service.http_for(url))?;
         let resolution = service.run(cancellable(cancelled.clone(), async move {
             Ok(identity::resolve_ids(&http, &args).await?)
         }))?;
@@ -380,7 +384,7 @@ impl Core {
                 let client = ocp_tmdb::TmdbClient::with_http(
                     input.api_key.trim(),
                     &input.api_base,
-                    service.http_for(&input.api_base),
+                    service.http_for(&input.api_base)?,
                 );
                 let validation = service.run(cancellable(cancelled, async move {
                     client.validate_access().await?;
@@ -506,7 +510,7 @@ impl Core {
                 let client = ocp_tmdb::TmdbClient::with_http(
                     &credentials.key,
                     &credentials.api_base,
-                    service.http_for(&credentials.api_base),
+                    service.http_for(&credentials.api_base)?,
                 );
                 let item = request.target.item.clone();
                 let query = request.query.clone().unwrap_or_else(|| item.title.clone());
@@ -601,10 +605,16 @@ impl Core {
                 Ok(service) => service,
                 Err(error) => return Ok(error_response(1500, false, error)),
             };
-            let client = arguments
+            let client = match arguments
                 .get("url")
                 .and_then(Value::as_str)
-                .map_or_else(|| service.client.clone(), |url| service.client_for(url));
+                .map_or_else(|| service.client(), |url| service.client_for(url))
+            {
+                Ok(client) => client,
+                Err(CommandError(code, retryable, message)) => {
+                    return Ok(error_response(code, retryable, message));
+                }
+            };
             let response = match service.run(cancellable(cancelled, probe::run(client, arguments)))
             {
                 Ok(data) => ApiResponse::ok(data),
@@ -2383,7 +2393,9 @@ fn run_server_command(
     let profile_value = arguments.get("profile").cloned().unwrap_or(Value::Null);
     let profile: ocp_jellyfin::ServerProfile = serde_json::from_value(profile_value)
         .map_err(|error| (1002, false, format!("invalid profile: {error}")))?;
-    let http = service.http_for(&profile.base_url);
+    let http = service
+        .http_for(&profile.base_url)
+        .map_err(CommandError::into_tuple)?;
     service.run(cancellable(cancelled, async move {
             if matches!(profile.kind, ocp_jellyfin::ServerKind::FnOs) {
                 return run_fnos_server_command(profile, http, &method, &arguments).await;
@@ -2898,7 +2910,8 @@ fn run_domain_command(
     let method = method.to_owned();
     let arguments = arguments.clone();
     let http = domain_target_url(&method, &arguments)
-        .map_or_else(|| service.http(), |url| service.http_for(url));
+        .map_or_else(|| service.http(), |url| service.http_for(url))
+        .map_err(CommandError::into_tuple)?;
     let load_cancelled = cancelled.clone();
     service
         .run(cancellable(cancelled, async move {
