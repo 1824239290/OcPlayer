@@ -19,6 +19,7 @@ final class DetailViewModel {
     let item: MediaItem
     private weak var app: AppModel?
     @ObservationIgnored private var attachedSessionGeneration: Int?
+    @ObservationIgnored private var isPageActive = false
 
     // MARK: - 数据状态
 
@@ -80,8 +81,11 @@ final class DetailViewModel {
     /// 真离页时由视图撤掉；被盖页不发 onDisappear（macOS 26 实测），被盖场景
     /// 补拉照跑——正是要救的场景。
     var episodeReloadTask: Task<Void, Never>?
+    /// 详情首拉被页面生命周期取消后的静默补拉。真离页时由视图撤掉。
+    var detailReloadTask: Task<Void, Never>?
     /// 补拉防风暴计数：同一轮访问最多补拉 2 次（成功 / 换季 / 重进页复位）。
     private(set) var episodeReloadAttemptCount = 0
+    private(set) var detailReloadAttemptCount = 0
 
     /// 正在展示的内容**没能**被网络确认（离线 / 服务端出错）。
     ///
@@ -399,10 +403,20 @@ final class DetailViewModel {
     }
 
     func attach(_ app: AppModel) {
+        detailReloadTask?.cancel()
+        detailReloadTask = nil
+        detailReloadAttemptCount = 0
+        isPageActive = true
         self.app = app
         attachedSessionGeneration = app.sessionGeneration
         let target = app.currentAmbienceTarget
         backdropArtwork.captureEntry(target: .init(url: target.url, authHeader: target.authHeader, cacheScope: app.activeImageCacheScope))
+    }
+
+    func pageDidDisappear() {
+        isPageActive = false
+        detailReloadTask?.cancel()
+        detailReloadTask = nil
     }
 
     // MARK: - 选中
@@ -455,6 +469,11 @@ final class DetailViewModel {
         // stale-while-revalidate 的唯一缓存入口：仓储内存命中即渲染；磁盘来源
         // 也先渲染，但一律再走网络确认（`MediaSnapshot.isFresh` 对磁盘恒 false）。
         let cached = await app.metadata.cachedDetail(itemID: item.id)
+        guard !Task.isCancelled else {
+            isLoading = false
+            scheduleDetailReloadAfterCancellation()
+            return
+        }
         if let cached {
             applyDetailContent(cached.value)
             cachedContentFetchedAt = cached.fetchedAt
@@ -489,7 +508,16 @@ final class DetailViewModel {
         do {
             let refreshed = try await app.metadata.refreshDetail(
                 itemID: item.id, kindHint: item.kind)
-            guard !Task.isCancelled, let refreshed else { return }
+            guard !Task.isCancelled else {
+                isLoading = false
+                scheduleDetailReloadAfterCancellation()
+                return
+            }
+            guard let refreshed else {
+                isLoading = false
+                if detail == nil { scheduleDetailReloadAfterCancellation() }
+                return
+            }
             applyDetailContent(refreshed.snapshot.value)
             cachedContentFetchedAt = refreshed.snapshot.fetchedAt
             if let seasonsFailure = refreshed.failures["seasons"] {
@@ -512,6 +540,7 @@ final class DetailViewModel {
         } catch where JellyfinError.isCancellation(error) {
             // 取消不是错误，但加载态必须收尾（否则页面永远停在骨架屏）。
             isLoading = false
+            scheduleDetailReloadAfterCancellation()
             return
         } catch let e as JellyfinError {
             failure = e
@@ -540,6 +569,7 @@ final class DetailViewModel {
         // 观测钩子必须在**第一行**：这一刻才是「内容即将上屏」，晚于任何状态写入都会
         // 让「上屏时已解析」这条顺序断言失去判别力（见 `onApplyDetailContent`）。
         if let onApplyDetailContent { onApplyDetailContent() }
+        detailReloadAttemptCount = 0
         detail = content.item
         seasons = content.seasons
         collectionMembers = content.collectionMembers
@@ -901,6 +931,30 @@ final class DetailViewModel {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
             await loadEpisodes()
+        }
+    }
+
+    /// 首次详情请求被页面任务取消时，页面可能仍留在栈顶但已没有任务负责加载。
+    /// 延迟补拉可与仓储中的单飞请求合流；真离页会由 `DetailView.onDisappear` 取消。
+    private func scheduleDetailReloadAfterCancellation() {
+        guard detail == nil,
+              detailReloadAttemptCount < 2,
+              let app,
+              attachedSessionGeneration == app.sessionGeneration,
+              isPageActive,
+              app.hasActiveMediaSource else { return }
+        detailReloadAttemptCount += 1
+        detailReloadTask?.cancel()
+        detailReloadTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled,
+                  let self,
+                  let app = self.app,
+                  self.attachedSessionGeneration == app.sessionGeneration,
+                  self.isPageActive,
+                  app.hasActiveMediaSource,
+                  self.detail == nil else { return }
+            await self.load()
         }
     }
 
