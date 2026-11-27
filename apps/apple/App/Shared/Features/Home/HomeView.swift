@@ -412,8 +412,8 @@ struct HomeView: View {
                             }
                         }
                     }
-                    // 卡片进入可视区或文件库元数据更新时解析随机海报封面（有界、凑齐 4 张后稳定不闪）。
-                    .task(id: "\(library.id)-\(app.fileLibrary.metadataRevision)-\(app.libraryCoverURLs(for: library).count)") {
+                    // 卡片进入可视区、会话或元数据更新时解析随机海报封面（有界、凑齐 4 张后稳定不闪）。
+                    .task(id: "\(app.sessionGeneration)-\(library.id)-\(library.primaryImageTag ?? "")-\(app.fileLibrary.metadataRevision)-\(app.libraryCoverURLs(for: library).count)") {
                         await app.resolveLibraryCoverIfNeeded(for: library)
                     }
                 }

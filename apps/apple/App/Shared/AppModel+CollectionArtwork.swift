@@ -126,6 +126,20 @@ extension AppModel {
         libraryCoverArt[library.id] ?? []
     }
 
+    /// 首页媒体库列表到位后，统一为没有独立封面的库补齐 2×2 随机海报拼图（本地文件库与媒体服务器共用）。
+    func resolveMissingLibraryCovers(for libraries: [MediaLibrary], generation: Int) async {
+        guard sessionGeneration == generation else { return }
+        let validIDs = Set(libraries.map(\.id))
+        libraryCoverArt = libraryCoverArt.filter { validIDs.contains($0.key) }
+        libraryCoverAttempted = libraryCoverAttempted.filter {
+            validIDs.contains($0) && (libraryCoverArt[$0]?.count ?? 0) >= Self.libraryCoverCount
+        }
+        for lib in libraries where lib.primaryImageTag == nil && (libraryCoverArt[lib.id]?.count ?? 0) < Self.libraryCoverCount {
+            guard sessionGeneration == generation else { return }
+            await resolveLibraryCoverIfNeeded(for: lib)
+        }
+    }
+
     /// 卡片进入可视区时解析一次该库的封面。**有界、失败不重试**（与合集卡同一套规矩）。
     ///
     /// 服务端对合集库一张图都不给（7 种图片类型全部 404），所以这里用**库里内容的海报**
@@ -194,16 +208,19 @@ extension AppModel {
                 parentID: library.id, kinds: nil, recursive: true,
                 sort: MediaItemsSort(field: .name, ascending: true),
                 watchState: nil, searchTerm: nil)
+            let itemLimit = library.collectionType == .boxsets
+                ? Self.libraryCoverItemLimit
+                : Self.libraryCoverPoolLimit
             guard let topPage = try await metadata.refreshPage(
-                descriptor, startIndex: 0, limit: Self.libraryCoverItemLimit) else {
+                descriptor, startIndex: 0, limit: itemLimit) else {
                 return false
             }
             let top = topPage.value
             guard sessionIsCurrent(generation, server: server) else { return false }
 
-            var posters = top.items.filter { $0.primaryImageTag != nil }
             // 成员请求有没有失败过（决定最后记不记账，见下）。
             var memberLookupFailed = false
+            let urls: [URL]
             // 合集库：库里是「合集」而合集没有图，再往下取一层成员的海报。
             if library.collectionType == .boxsets {
                 var perCollection: [[MediaItem]] = []
@@ -221,7 +238,7 @@ extension AppModel {
                 }
                 // **轮转取**：先每个合集各来一张，再回头取第二张——拼出来能同时代表
                 // 多个合集，而不是被第一个合集的成员占满。
-                posters = []
+                var posters: [MediaItem] = []
                 var index = 0
                 while posters.count < Self.libraryCoverCount,
                       perCollection.contains(where: { $0.count > index }) {
@@ -231,12 +248,22 @@ extension AppModel {
                     }
                     index += 1
                 }
-            }
-            guard sessionIsCurrent(generation, server: server) else { return false }
-
-            let urls = posters.prefix(Self.libraryCoverCount).compactMap { item in
-                try? server.imageURL(itemID: item.id, type: .primary,
-                                     maxWidth: Self.libraryCoverWidth, tag: item.primaryImageTag)
+                guard sessionIsCurrent(generation, server: server) else { return false }
+                urls = posters.prefix(Self.libraryCoverCount).compactMap { item in
+                    try? server.imageURL(itemID: item.id, type: .primary,
+                                         maxWidth: Self.libraryCoverWidth, tag: item.primaryImageTag)
+                }
+            } else {
+                // 非合集无图媒体库（如飞牛影视）：对齐本地媒体库兜底逻辑，从候选海报/背景图中去重随机抽取最多 4 张。
+                var seen: Set<URL> = []
+                let candidates: [URL] = top.items.compactMap { item -> URL? in
+                    let target = item.primaryImageTag != nil
+                        ? item.imageTarget(server, kind: .primary, width: Self.libraryCoverWidth)
+                        : item.imageTarget(server, kind: .backdrop, width: Self.libraryCoverWidth)
+                    guard let url = target.url else { return nil }
+                    return seen.insert(url).inserted ? url : nil
+                }
+                urls = Array(candidates.shuffled().prefix(Self.libraryCoverCount))
             }
             if !urls.isEmpty {
                 libraryCoverArt[library.id] = urls
@@ -250,8 +277,10 @@ extension AppModel {
 
     /// 库卡拼图最多几张。
     static let libraryCoverCount = 4
-    /// 一个库最多列多少顶层条目来找海报。
+    /// 一个库最多列多少顶层条目来找海报（合集库用）。
     static let libraryCoverItemLimit = 12
+    /// 无封面常规库（如飞牛影视）的随机抽样候选池大小。
+    static let libraryCoverPoolLimit = 40
     /// 合集库最多往下钻几个合集（每个一次成员请求）。
     static let libraryCoverCollectionLimit = 4
     /// 库卡封面的取图宽度：与库卡原本请求服务端封面的档位一致（720）。

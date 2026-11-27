@@ -127,6 +127,7 @@ struct PlaybackReport<'a> {
 pub enum ServerKind {
     Jellyfin,
     Emby,
+    FnOs,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -791,8 +792,7 @@ pub fn image_url(
 ) -> Result<Url, JellyfinError> {
     let mut url = normalize_base_url(&profile.base_url)?;
     let prefix = match profile.kind {
-        ServerKind::Jellyfin => "Items",
-        ServerKind::Emby => "Items",
+        ServerKind::Jellyfin | ServerKind::Emby | ServerKind::FnOs => "Items",
     };
     append_path(&mut url, &format!("{prefix}/{item_id}/Images/{image_type}"));
     {
@@ -818,6 +818,7 @@ pub fn user_image_url(
     match profile.kind {
         ServerKind::Jellyfin => append_path(&mut url, "UserImage"),
         ServerKind::Emby => append_path(&mut url, &format!("Users/{user_id}/Images/Primary")),
+        ServerKind::FnOs => return Ok(None),
     }
     {
         let mut query = url.query_pairs_mut();
@@ -1017,6 +1018,7 @@ impl<T: ocp_http::HttpTransport> MediaServerClient<T> {
         let scheme = match self.profile.kind {
             ServerKind::Jellyfin => "MediaBrowser",
             ServerKind::Emby => "Emby",
+            ServerKind::FnOs => "FnOs",
         };
         let mut fields = vec![
             "Client=\"OcPlayer\"".to_owned(),
@@ -1184,7 +1186,7 @@ impl<T: ocp_http::HttpTransport> MediaServerClient<T> {
     }
 
     fn require_quick_connect(&self) -> Result<(), JellyfinError> {
-        if self.profile.kind == ServerKind::Emby {
+        if matches!(self.profile.kind, ServerKind::Emby | ServerKind::FnOs) {
             Err(JellyfinError::QuickConnectDisabled)
         } else {
             Ok(())
@@ -1378,7 +1380,7 @@ impl<T: ocp_http::HttpTransport> MediaServerClient<T> {
     pub async fn libraries(&self) -> Result<Vec<MediaLibrary>, JellyfinError> {
         let path = match self.profile.kind {
             ServerKind::Jellyfin => "UserViews".to_string(),
-            ServerKind::Emby => format!(
+            ServerKind::Emby | ServerKind::FnOs => format!(
                 "Users/{}/Views",
                 self.profile.user_id.as_deref().unwrap_or_default()
             ),
@@ -1414,7 +1416,7 @@ impl<T: ocp_http::HttpTransport> MediaServerClient<T> {
     pub async fn resume_items(&self, limit: i32) -> Result<Vec<MediaItem>, JellyfinError> {
         let path = match self.profile.kind {
             ServerKind::Jellyfin => "UserItems/Resume".to_string(),
-            ServerKind::Emby => format!(
+            ServerKind::Emby | ServerKind::FnOs => format!(
                 "Users/{}/Items/Resume",
                 self.profile.user_id.as_deref().unwrap_or_default()
             ),
@@ -1473,7 +1475,7 @@ impl<T: ocp_http::HttpTransport> MediaServerClient<T> {
     pub async fn random_items(&self, limit: i32) -> Result<Vec<MediaItem>, JellyfinError> {
         let path = match self.profile.kind {
             ServerKind::Jellyfin => "Items".to_string(),
-            ServerKind::Emby => format!(
+            ServerKind::Emby | ServerKind::FnOs => format!(
                 "Users/{}/Items",
                 self.profile.user_id.as_deref().unwrap_or_default()
             ),
@@ -1507,7 +1509,7 @@ impl<T: ocp_http::HttpTransport> MediaServerClient<T> {
         }
         let path = match self.profile.kind {
             ServerKind::Jellyfin => "Items".to_string(),
-            ServerKind::Emby => format!(
+            ServerKind::Emby | ServerKind::FnOs => format!(
                 "Users/{}/Items",
                 self.profile.user_id.as_deref().unwrap_or_default()
             ),
@@ -1581,7 +1583,7 @@ impl<T: ocp_http::HttpTransport> MediaServerClient<T> {
     pub fn item_detail_path(&self, id: &str) -> String {
         match self.profile.kind {
             ServerKind::Jellyfin => format!("Items/{id}"),
-            ServerKind::Emby => format!(
+            ServerKind::Emby | ServerKind::FnOs => format!(
                 "Users/{}/Items/{id}",
                 self.profile.user_id.as_deref().unwrap_or_default()
             ),

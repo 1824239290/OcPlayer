@@ -68,7 +68,7 @@ public enum ItemImageType: String, Sendable {
 ///
 /// Emby 不走这里：它由 `EmbyServer` 用裸 HTTP 实现同一条 `MediaServer` 契约。
 /// 分家的理由见 `MediaServer` 的文档注释（解码契约不兼容）。
-public struct JellyfinServer: MediaServer {
+public struct JellyfinServer: CoreTransportServer {
     /// 会话是**引用类型**，而且必须如此：`JellyfinClient` 的 baseURL 钉在它的
     /// `Configuration` 里（`let`），换地址只能重建客户端，struct 存不下这份
     /// 「按地址缓存的客户端」状态。

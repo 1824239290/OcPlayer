@@ -29,9 +29,11 @@ internal sealed partial class ServerConnectionView : UserControl
         Loaded += (_, _) => { UpdatePalette(); UpdateLayoutWidth(); };
         Unloaded += (_, _) => { _open = false; _lifetime.Cancel(); _operation?.Cancel(); _quick?.Cancel(); PasswordInput.Password = ""; };
         RenderSavedServers();
-        ServerKind.SelectionChanged += (_, _) => { if (_detected is not null) QuickConnect.Visibility = ServerKind.SelectedIndex == 1 ? Visibility.Collapsed : Visibility.Visible; };
-        if (initial is not null) { AddressInput.Text = initial.BaseUrl; UsernameInput.Text = initial.UserName ?? ""; ServerKind.SelectedIndex = initial.Kind == "emby" ? 1 : 0; }
+        ServerKind.SelectionChanged += (_, _) => { if (_detected is not null) QuickConnect.Visibility = SelectedKind() == "jellyfin" ? Visibility.Visible : Visibility.Collapsed; };
+        if (initial is not null) { AddressInput.Text = initial.BaseUrl; UsernameInput.Text = initial.UserName ?? ""; ServerKind.SelectedIndex = KindIndex(initial.Kind); }
     }
+    private string SelectedKind() => ServerKind.SelectedIndex switch { 1 => "emby", 2 => "fnos", _ => "jellyfin" };
+    private static int KindIndex(string? kind) => kind switch { "emby" => 1, "fnos" => 2, _ => 0 };
     private void UpdatePalette()
     {
         var dark = ActualTheme == ElementTheme.Dark;
@@ -65,7 +67,7 @@ internal sealed partial class ServerConnectionView : UserControl
             if (_core.Servers.Get(saved.Id) is not { } profile) continue;
             var row = new Grid { ColumnSpacing = 12 };
             row.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-            row.Children.Add(new FontIcon { Glyph = profile.Kind == "emby" ? "\uE7F4" : "\uE8F1", FontSize = 18, VerticalAlignment = VerticalAlignment.Center, Opacity = .65 });
+            row.Children.Add(new FontIcon { Glyph = profile.Kind == "fnos" ? "\uE714" : profile.Kind == "emby" ? "\uE7F4" : "\uE8F1", FontSize = 18, VerticalAlignment = VerticalAlignment.Center, Opacity = .65 });
             var details = new StackPanel { Spacing = 3 };
             var caption = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
             caption.Children.Add(new TextBlock { Text = saved.Name, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, MaxWidth = 160, TextTrimming = TextTrimming.CharacterEllipsis });
@@ -127,11 +129,11 @@ internal sealed partial class ServerConnectionView : UserControl
     {
         var address = Address();
         ServerProfile profile;
-        try { profile = await MediaServer.Probe(_core.Client, address, ServerKind.SelectedIndex == 1 ? "emby" : "jellyfin", token); }
+        try { profile = await MediaServer.Probe(_core.Client, address, SelectedKind(), token); }
         catch (ServerConnectionException)
         {
             // Some reverse proxies deny public discovery while allowing login.
-            profile = new ServerProfile("", ServerKind.SelectedIndex == 1 ? "emby" : "jellyfin", address);
+            profile = new ServerProfile("", SelectedKind(), address);
             FormDescription.Text = "公共检测不可用，请选择服务器类型后登录。";
         }
         token.ThrowIfCancellationRequested(); if (!_open) return;
@@ -140,9 +142,9 @@ internal sealed partial class ServerConnectionView : UserControl
     private void ShowAccount(ServerProfile profile)
     {
         _detected = profile; ServerName.Text = profile.DisplayName + " · " + profile.DisplayKind;
-        ServerAddress.Text = profile.BaseUrl; ServerKind.SelectedIndex = profile.Kind == "emby" ? 1 : 0;
+        ServerAddress.Text = profile.BaseUrl; ServerKind.SelectedIndex = KindIndex(profile.Kind);
         AddressFields.Visibility = Visibility.Collapsed; AccountFields.Visibility = ChangeAddress.Visibility = Visibility.Visible;
-        QuickConnect.Visibility = profile.Kind == "emby" ? Visibility.Collapsed : Visibility.Visible;
+        QuickConnect.Visibility = profile.Kind == "jellyfin" ? Visibility.Visible : Visibility.Collapsed;
         FormTitle.Text = "登录你的账号";
         ServerKind.Visibility = profile.ResolvedServerId is null ? Visibility.Visible : Visibility.Collapsed;
         FormDescription.Text = profile.ResolvedServerId is not null ? "服务器已连接，使用媒体库账号登录。" : "公共检测不可用，请选择服务器类型后登录。";
@@ -153,7 +155,7 @@ internal sealed partial class ServerConnectionView : UserControl
     internal Task Login() => Run(async token =>
     {
         if (_detected is null) return;
-        var server = await MediaServer.Connect(_core.Client, _detected.BaseUrl, ServerKind.SelectedIndex == 1 ? "emby" : "jellyfin", UsernameInput.Text, PasswordInput.Password,
+        var server = await MediaServer.Connect(_core.Client, _detected.BaseUrl, SelectedKind(), UsernameInput.Text, PasswordInput.Password,
             token, status => { if (_open) ProgressText.Text = status; });
         token.ThrowIfCancellationRequested(); if (!_open) return;
         PasswordInput.Password = ""; await _connected(server);
@@ -173,7 +175,7 @@ internal sealed partial class ServerConnectionView : UserControl
     {
         _quick?.Cancel(); QuickConnect.IsExpanded = false; _detected = null; PasswordInput.Password = "";
         AddressFields.Visibility = Visibility.Visible; AccountFields.Visibility = ChangeAddress.Visibility = QuickConnect.Visibility = Visibility.Collapsed;
-        FormTitle.Text = "连接你的媒体库"; FormDescription.Text = "输入 Jellyfin 或 Emby 服务器地址，开始浏览与播放。";
+        FormTitle.Text = "连接你的媒体库"; FormDescription.Text = "输入 Jellyfin、Emby 或飞牛影视服务器地址，开始浏览与播放。";
         PrimaryAction.Content = "连接服务器"; ConnectionStep.Opacity = 1; AccountStep.Opacity = .55;
         AccountStep.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
         ErrorNotice.IsOpen = false; ErrorNotice.Visibility = Visibility.Collapsed; AddressInput.Focus(FocusState.Programmatic);

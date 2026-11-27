@@ -6,12 +6,32 @@ import Foundation
 public enum ServerKind: String, Codable, Sendable {
     case jellyfin
     case emby
+    case fnos
 
     /// 服务器列表标识上显示的产品名。
     public var displayName: String {
         switch self {
         case .jellyfin: return "Jellyfin"
         case .emby: return "Emby"
+        case .fnos: return "飞牛影视"
+        }
+    }
+
+    /// 服务器图标（SF Symbol）。
+    public var symbolName: String {
+        switch self {
+        case .jellyfin: return "server.rack"
+        case .emby: return "tv"
+        case .fnos: return "play.tv"
+        }
+    }
+
+    /// 按产品类型规范化 API 根地址（Emby 补 `/emby`，飞牛补 `/v`）。
+    public func apiBaseURL(from url: URL) -> URL {
+        switch self {
+        case .jellyfin: url
+        case .emby: MediaServerLogin.embyAPIBaseURL(from: url)
+        case .fnos: MediaServerLogin.fnosAPIBaseURL(from: url)
         }
     }
 }

@@ -28,7 +28,7 @@
                     <StackPanel x:Name="Benefits" Spacing="22">
                         <StackPanel Spacing="5">
                             <TextBlock Text="连接私人媒体库" FontSize="16" FontWeight="SemiBold" />
-                            <TextBlock Text="浏览 Jellyfin 或 Emby 中的电影与剧集。" TextWrapping="Wrap"
+                            <TextBlock Text="浏览 Jellyfin、Emby 或飞牛影视中的电影与剧集。" TextWrapping="Wrap"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
                         <StackPanel Spacing="5">
@@ -54,7 +54,7 @@
                                 <TextBlock x:Name="AccountStep" Text="登录账号" FontSize="12" Opacity="0.55" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                             </StackPanel>
                             <TextBlock x:Name="FormTitle" Text="连接你的媒体库" FontSize="22" FontWeight="SemiBold" />
-                            <TextBlock x:Name="FormDescription" Text="输入 Jellyfin 或 Emby 服务器地址，开始浏览与播放。"
+                            <TextBlock x:Name="FormDescription" Text="输入 Jellyfin、Emby 或飞牛影视服务器地址，开始浏览与播放。"
                                        FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
                         <StackPanel x:Name="AddressFields" Spacing="12">
@@ -81,7 +81,7 @@
                                 </StackPanel>
                             </Border>
                             <ComboBox x:Name="ServerKind" Header="服务器类型" SelectedIndex="0" HorizontalAlignment="Stretch">
-                                <ComboBoxItem Content="Jellyfin" /><ComboBoxItem Content="Emby" />
+                                <ComboBoxItem Content="Jellyfin" /><ComboBoxItem Content="Emby" /><ComboBoxItem Content="飞牛影视" />
                             </ComboBox>
                             <TextBox x:Name="UsernameInput" Header="用户名" PlaceholderText="服务器上的用户名" KeyDown="Account_KeyDown" />
                             <PasswordBox x:Name="PasswordInput" Header="密码" KeyDown="Account_KeyDown" />

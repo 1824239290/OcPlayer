@@ -69,8 +69,22 @@ internal sealed class ServerSubtitleService
                 if (_report.MediaSourceId is { Length: > 0 } expected && sourceId != expected) continue;
                 var language = Text(subtitle, "language");
                 var name = Text(subtitle, "title") ?? language?.ToLowerInvariant() ?? codec!.ToUpperInvariant();
-                var route = $"Videos/{PathSegment(_report.ItemId)}/{PathSegment(sourceId)}/Subtitles/{index}/Stream.{extension}";
-                var address = new Uri(_baseUri, route);
+                var remotePath = Text(subtitle, "remotePath");
+                Uri address;
+                if (remotePath is not null)
+                {
+                    var normalizedRemote = remotePath.StartsWith("/v/", StringComparison.OrdinalIgnoreCase) && _baseUri.AbsolutePath.TrimEnd('/').EndsWith("/v", StringComparison.OrdinalIgnoreCase)
+                        ? remotePath[2..]
+                        : remotePath;
+                    address = normalizedRemote.StartsWith('/')
+                        ? new Uri(new Uri(_baseUri.GetLeftPart(UriPartial.Authority)), _baseUri.AbsolutePath.TrimEnd('/') + normalizedRemote)
+                        : new Uri(_baseUri, normalizedRemote);
+                }
+                else
+                {
+                    var route = $"Videos/{PathSegment(_report.ItemId)}/{PathSegment(sourceId)}/Subtitles/{index}/Stream.{extension}";
+                    address = new Uri(_baseUri, route);
+                }
                 var identity = JsonSerializer.Serialize(new[] { _baseUri.AbsoluteUri, _profile.Id, _profile.UserId ?? "", _report.ItemId, sourceId, index.ToString(System.Globalization.CultureInfo.InvariantCulture), extension });
                 var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
                 result.Add(new(key, name, language, extension, address));
@@ -110,7 +124,8 @@ internal sealed class ServerSubtitleService
                     throw new ServerSubtitleException("服务器字幕下载发生跨站跳转，无法加载。");
                 using var request = new HttpRequestMessage(HttpMethod.Get, address);
                 request.Headers.TryAddWithoutValidation("Authorization", Authorization());
-                request.Headers.TryAddWithoutValidation("X-Emby-Authorization", Authorization());
+                if (_profile.Kind != "fnos")
+                    request.Headers.TryAddWithoutValidation("X-Emby-Authorization", Authorization());
                 using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token).ConfigureAwait(false);
                 if (response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Redirect or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)
                 {
@@ -166,6 +181,7 @@ internal sealed class ServerSubtitleService
 
     private string Authorization()
     {
+        if (_profile.Kind == "fnos") return _profile.Token ?? "";
         static string Clean(string? value) => (value ?? "").Replace("\"", "").Replace("\r", "").Replace("\n", "");
         var scheme = _profile.Kind == "emby" ? "Emby" : "MediaBrowser";
         return $"{scheme} Client=\"OcPlayer\", Device=\"Windows\", DeviceId=\"ocplayer-windows\", Version=\"1.0\", UserId=\"{Clean(_profile.UserId)}\", Token=\"{Clean(_profile.Token)}\"";

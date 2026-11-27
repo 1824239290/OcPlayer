@@ -26,6 +26,12 @@ public enum MediaServerFactory {
                 from: store,
                 sessionConfiguration: sessionConfiguration
             )
+        case .fnos:
+            return FnOsServer.resume(
+                profile: profile,
+                from: store,
+                sessionConfiguration: sessionConfiguration
+            )
         }
     }
 

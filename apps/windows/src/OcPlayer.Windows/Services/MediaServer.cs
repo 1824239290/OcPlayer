@@ -10,7 +10,7 @@ internal sealed record ServerProfile(string Id, string Kind, string BaseUrl, str
 {
     public string[] AllAddresses => (Addresses ?? []).Append(BaseUrl).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     public string DisplayName => string.IsNullOrWhiteSpace(ServerName) ? new Uri(BaseUrl).Authority : ServerName;
-    public string DisplayKind => Kind == "emby" ? "Emby" : "Jellyfin";
+    public string DisplayKind => Kind switch { "emby" => "Emby", "fnos" => "飞牛影视", _ => "Jellyfin" };
 }
 internal sealed record MediaLibrary(string Id, string Name, string Artwork, string CollectionType = "", string[]? CoverPosters = null)
 {
@@ -28,7 +28,7 @@ internal sealed record EndpointStatus(string Address, long? LatencyMs, string? E
 internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
 {
     internal static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-    public ServerProfile Profile { get; private set; } = profile;
+    public ServerProfile Profile { get; private set; } = RegisterImageOrigins(profile);
     public event Action<MediaServer>? AuthenticationExpired;
     public event Action<ServerProfile>? ProfileChanged;
     private BrowserCache _cache => new(Profile);
@@ -50,8 +50,27 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
             UserAgent: RuntimeSettings.Current.EffectiveUserAgent);
         var info = Require(await client.CallJSONAsync("server.probe", JsonSerializer.Serialize(new { profile = candidate }, JsonOptions), token), token);
         var product = NullableString(info, "productName") ?? "";
-        return candidate with { Kind = product.Contains("Emby", StringComparison.OrdinalIgnoreCase) ? "emby" : product.Contains("Jellyfin", StringComparison.OrdinalIgnoreCase) ? "jellyfin" : kind,
+        var detectedKind = product.Contains("fnOS", StringComparison.OrdinalIgnoreCase) || product.Contains("TrimMedia", StringComparison.OrdinalIgnoreCase)
+            ? "fnos"
+            : product.Contains("Emby", StringComparison.OrdinalIgnoreCase)
+                ? "emby"
+                : product.Contains("Jellyfin", StringComparison.OrdinalIgnoreCase)
+                    ? "jellyfin"
+                    : kind;
+        var resolvedBase = detectedKind == "fnos" ? NormalizeFnOsAddress(address) : address;
+        return candidate with { Kind = detectedKind, BaseUrl = resolvedBase,
             ServerName = NullableString(info, "serverName"), ServerVersion = NullableString(info, "version"), ResolvedServerId = NullableString(info, "id") };
+    }
+    public static string NormalizeFnOsAddress(string address)
+    {
+        var normalized = NormalizeAddress(address);
+        var builder = new UriBuilder(normalized);
+        var path = builder.Path.TrimEnd('/');
+        if (path.EndsWith("/api/v1", StringComparison.OrdinalIgnoreCase)) path = path[..^7];
+        else if (path.EndsWith("/api/v2", StringComparison.OrdinalIgnoreCase)) path = path[..^7];
+        if (!path.EndsWith("/v", StringComparison.OrdinalIgnoreCase)) path += "/v";
+        builder.Path = path;
+        return builder.Uri.AbsoluteUri.TrimEnd('/');
     }
     public async Task<EndpointStatus[]> CheckEndpoints(CancellationToken token)
     {
@@ -82,7 +101,19 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         }
         finally { _endpointLock.Release(); }
     }
-    public void UpdateProfile(ServerProfile value) { Profile = value; ProfileChanged?.Invoke(value); }
+    private static ServerProfile RegisterImageOrigins(ServerProfile profile)
+    {
+        if (profile.Kind == "fnos" && !string.IsNullOrWhiteSpace(profile.Token))
+        {
+            foreach (var address in profile.AllAddresses)
+            {
+                if (Uri.TryCreate(address, UriKind.Absolute, out var origin))
+                    ImageDiskCache.RegisterOriginAuthorization(origin, profile.Token);
+            }
+        }
+        return profile;
+    }
+    public void UpdateProfile(ServerProfile value) { Profile = RegisterImageOrigins(value); ProfileChanged?.Invoke(value); }
     public async Task RefreshAvatar(CancellationToken token)
     {
         var info = await Request("server.avatarTag", token: token);
@@ -94,6 +125,7 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
     }
     public bool RestoreHome()
     {
+        RegisterImageOrigins(Profile);
         if (_cache.Read<HomeSnapshot>("home") is not { } cached) return false;
         ApplyHome(cached.Value); HomeUpdatedAt = cached.SavedAt; HomeWarning = $"正在显示缓存内容 · 更新于 {cached.SavedAt.LocalDateTime:g}"; return true;
     }
@@ -154,8 +186,8 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
 
     public static async Task<ServerProfile> Login(OcpCoreClient core, string address, string kind, string username, string password, CancellationToken token)
     {
-        address = NormalizeAddress(address);
-        if (kind is not ("jellyfin" or "emby")) throw new ArgumentException("请选择 Jellyfin 或 Emby。");
+        address = kind == "fnos" ? NormalizeFnOsAddress(address) : NormalizeAddress(address);
+        if (kind is not ("jellyfin" or "emby" or "fnos")) throw new ArgumentException("请选择 Jellyfin、Emby 或飞牛影视。");
         if (string.IsNullOrWhiteSpace(username)) throw new ArgumentException("请输入用户名。");
         var profile = new ServerProfile(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(address))), kind, address);
         var arguments = JsonSerializer.Serialize(new { profile, username, password }, JsonOptions);
@@ -300,9 +332,8 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
 
     public async Task<DemoMedia[]> RandomBackdrops(CancellationToken token)
     {
-        var page = await Request("browse.library", new { startIndex = 0, limit = 24, recursive = true,
-            kinds = new[] { "movie", "series" }, sort = new { field = "random", ascending = true }, watchState = "all" }, token);
-        return page.GetProperty("items").EnumerateArray().Select(Project).Where(x => x.BackdropArtwork.Length > 0).ToArray();
+        var items = await Request("browse.random", new { limit = 24 }, token);
+        return items.EnumerateArray().Select(Project).Where(x => x.BackdropArtwork.Length > 0).ToArray();
     }
 
     internal static string AmbientImage(string source)
@@ -315,9 +346,10 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
     {
         if (!Uri.TryCreate(source, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return source;
         var builder = new UriBuilder(uri);
+        var widthKey = uri.AbsolutePath.Contains("/api/v1/sys/img/", StringComparison.OrdinalIgnoreCase) ? "w" : "maxWidth";
         var query = builder.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries)
-            .Where(x => !x.Split('=', 2)[0].Equals("maxWidth", StringComparison.OrdinalIgnoreCase));
-        builder.Query = string.Join("&", query.Append("maxWidth=" + width));
+            .Where(x => !x.Split('=', 2)[0].Equals(widthKey, StringComparison.OrdinalIgnoreCase));
+        builder.Query = string.Join("&", query.Append($"{widthKey}={width}"));
         return builder.Uri.AbsoluteUri;
     }
 
@@ -466,9 +498,12 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         var source = sources[attempt];
         var sourceId = NullableString(source, "id"); var sessionId = NullableString(info, "playSessionId");
         var url = await Request("server.streamURL", new { itemId = id, mediaSourceId = sourceId, playSessionId = sessionId }, token);
+        var headers = new Dictionary<string, string> { ["User-Agent"] = RuntimeSettings.Current.EffectiveUserAgent };
+        if (Profile.Kind == "fnos" && !string.IsNullOrWhiteSpace(Profile.Token))
+            headers["Authorization"] = Profile.Token;
         return new PlaybackSource(id, media.Title, url.GetProperty("url").GetString()!, Profile.Id + ":" + Profile.UserId,
             playbackMedia.Progress >= 100 ? 0 : playbackMedia.DurationSeconds * playbackMedia.Progress / 100,
-            HttpHeaders: new Dictionary<string, string> { ["User-Agent"] = RuntimeSettings.Current.EffectiveUserAgent },
+            HttpHeaders: headers,
             Report: new PlaybackReport(JsonSerializer.SerializeToElement(Profile, JsonOptions), id, sourceId, sessionId),
             Metadata: new PlaybackMetadata(NullableString(source, "path") ?? NullableString(source, "name") ?? playbackMedia.Title,
                 source.TryGetProperty("size", out var size) && size.TryGetInt64Safe(out var bytes) ? bytes : null,
@@ -510,7 +545,12 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         if (isPlayed) progress = 100;
         var duration = Number(item, "runtimeSeconds");
         var artwork = Image(id, "Primary", NullableString(item, "primaryImageTag"), 720);
-        var backdrop = Image(id, "Backdrop", NullableString(item, "backdropImageTag"), 1280);
+        var ownBackdropTag = NullableString(item, "backdropImageTag");
+        var parentBackdropTag = NullableString(item, "parentBackdropImageTag");
+        var backdropOwner = NullableString(item, "parentBackdropItemID") ?? NullableString(item, "seriesID") ?? id;
+        var backdrop = ownBackdropTag is not null
+            ? Image(id, "Backdrop", ownBackdropTag, 1280)
+            : Image(backdropOwner, "Backdrop", parentBackdropTag, 1280);
         var logoOwner = NullableString(item, "parentLogoItemID");
         var logo = Image(string.IsNullOrWhiteSpace(logoOwner) ? id : logoOwner, "Logo", NullableString(item, "logoImageTag"), 1280);
         var episode = Number(item, "episodeNumber"); var season = Number(item, "seasonNumber");
@@ -548,7 +588,18 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
 
     private string Image(string id, string type, string? tag, int maxWidth = 1280)
     {
-        if (tag is null) return "";
+        if (string.IsNullOrWhiteSpace(tag)) return "";
+        if (Profile.Kind == "fnos")
+        {
+            var baseUrl = NormalizeFnOsAddress(ImageBaseUrl());
+            if (!string.IsNullOrWhiteSpace(Profile.Token) && Uri.TryCreate(baseUrl, UriKind.Absolute, out var origin))
+                ImageDiskCache.RegisterOriginAuthorization(origin, Profile.Token);
+            var trimmed = tag.Trim();
+            if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                return trimmed;
+            var clean = trimmed.TrimStart('/');
+            return maxWidth > 0 ? $"{baseUrl}/api/v1/sys/img/{clean}?w={maxWidth}" : $"{baseUrl}/api/v1/sys/img/{clean}";
+        }
         var url = $"{ImageBaseUrl()}/Items/{Uri.EscapeDataString(id)}/Images/{Uri.EscapeDataString(type)}?tag={Uri.EscapeDataString(tag)}&maxWidth={maxWidth}";
         // BitmapImage cannot supply authentication headers. Keep the token in
         // the in-memory URL; profiles and images are never written to recent files.

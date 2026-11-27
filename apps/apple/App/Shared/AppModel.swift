@@ -1008,9 +1008,13 @@ final class AppModel {
             id: seriesID,
             name: related?.seriesName ?? item.seriesName ?? item.name,
             kind: .series,
-            primaryImageTag: related?.primaryImageTag ?? item.primaryImageTag,
-            thumbImageTag: related?.thumbImageTag ?? item.thumbImageTag,
-            backdropImageTag: related?.backdropImageTag ?? item.backdropImageTag
+            primaryImageTag: related?.seriesPrimaryImageTag ?? item.seriesPrimaryImageTag
+                ?? related?.primaryImageTag ?? item.primaryImageTag,
+            thumbImageTag: related?.seriesThumbImageTag ?? item.seriesThumbImageTag
+                ?? related?.parentThumbImageTag ?? item.parentThumbImageTag
+                ?? related?.thumbImageTag ?? item.thumbImageTag,
+            backdropImageTag: related?.parentBackdropImageTag ?? item.parentBackdropImageTag
+                ?? related?.backdropImageTag ?? item.backdropImageTag
         )
         openDetail(series, source: source)
     }

@@ -867,6 +867,7 @@ dependencies = [
  "chrono",
  "ocp-bangumi",
  "ocp-danmaku",
+ "ocp-fnos",
  "ocp-http",
  "ocp-jellyfin",
  "ocp-library",
@@ -917,6 +918,22 @@ dependencies = [
  "ocp-core",
  "ocp-model",
  "serde_json",
+]
+
+[[package]]
+name = "ocp-fnos"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "md-5",
+ "ocp-http",
+ "ocp-jellyfin",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "url",
 ]
 
 [[package]]

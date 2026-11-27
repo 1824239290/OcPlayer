@@ -2,6 +2,12 @@ import CoreModel
 import Foundation
 import OcPlayerCore
 
+protocol CoreTransportServer: MediaServer {
+    var allowsCoreTransport: Bool { get }
+    func resolveCoreEndpoint() async
+    func failoverCoreEndpoint(from failed: URL) async -> Bool
+}
+
 /// MediaServer facade backed by the shared Rust core for the migrated data paths.
 /// Unsupported operations remain delegated to the existing native implementation,
 /// so the migration can advance without splitting the app's capability surface.
@@ -15,7 +21,11 @@ public final class RustCoreMediaServer: MediaServer, @unchecked Sendable {
             "baseURL": current.baseURL.absoluteString, "userID": current.userID,
             "authorizationHeader": fallback.authorizationHeader,
         ]
-        if let token = Self.extractToken(from: fallback.authorizationHeader) { profile["token"] = token }
+        if current.kind == .fnos {
+            profile["token"] = fallback.authorizationHeader
+        } else if let token = Self.extractToken(from: fallback.authorizationHeader) {
+            profile["token"] = token
+        }
         if let userAgent = ClientIdentity.customUserAgent { profile["userAgent"] = userAgent }
         return profile
     }
@@ -28,8 +38,7 @@ public final class RustCoreMediaServer: MediaServer, @unchecked Sendable {
         // A MediaServer may be an injected in-memory/test implementation. Only
         // concrete network adapters opt into replacement; never turn an abstract
         // server into an unsolicited HTTP request just because Core is enabled.
-        guard libraryPath != nil || (fallback as? JellyfinServer)?.allowsCoreTransport == true
-            || (fallback as? EmbyServer)?.allowsCoreTransport == true else { return nil }
+        guard libraryPath != nil || (fallback as? any CoreTransportServer)?.allowsCoreTransport == true else { return nil }
         do {
             self.core = try OcpCoreClient(
                 config: dataDirectory.map { ["dataDirectory": $0.path] } ?? [:], libraryPath: libraryPath)
@@ -56,15 +65,12 @@ public final class RustCoreMediaServer: MediaServer, @unchecked Sendable {
     }
 
     private func resolveEndpoint() async {
-        if let server = fallback as? JellyfinServer { await server.resolveCoreEndpoint() }
-        else if let server = fallback as? EmbyServer { await server.resolveCoreEndpoint() }
+        if let server = fallback as? any CoreTransportServer { await server.resolveCoreEndpoint() }
     }
 
     private func failover(from failed: URL) async -> Bool {
         if !ServerAddress.isSame(failed, profile.baseURL) { return true }
-        if let server = fallback as? JellyfinServer { return await server.failoverCoreEndpoint(from: failed) }
-        if let server = fallback as? EmbyServer { return await server.failoverCoreEndpoint(from: failed) }
-        return false
+        return await (fallback as? any CoreTransportServer)?.failoverCoreEndpoint(from: failed) ?? false
     }
 
     private func responseAsync(_ method: String, _ arguments: [String: Any] = [:]) async throws -> OcpResponse {
@@ -320,7 +326,8 @@ public final class RustCoreMediaServer: MediaServer, @unchecked Sendable {
         return payload.subtitles.map { subtitle in
             ExternalSubtitle(itemID: itemID, mediaSourceID: subtitle.mediaSourceID,
                 namespace: ExternalSubtitle.namespace(profile: profile), index: subtitle.index,
-                title: subtitle.title, language: subtitle.language, codec: subtitle.codec)
+                title: subtitle.title, language: subtitle.language, codec: subtitle.codec,
+                remotePathOverride: subtitle.remotePath)
         }
     }
     public func downloadSubtitle(_ subtitle: ExternalSubtitle) async throws -> URL { try await fallback.downloadSubtitle(subtitle) }
@@ -413,9 +420,10 @@ private struct RustExternalSubtitle: Decodable {
     let codec: String
     let title: String?
     let language: String?
+    let remotePath: String?
     private enum CodingKeys: String, CodingKey {
         case mediaSourceID = "mediaSourceId"
-        case index, codec, title, language
+        case index, codec, title, language, remotePath
     }
 }
 private struct RustFileInfoPayload: Decodable {

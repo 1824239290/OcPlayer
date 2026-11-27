@@ -129,7 +129,7 @@ struct ServersView: View {
         let activeURL = effectiveURL(for: profile)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                Image(systemName: profile.kind == .emby ? "tv" : "server.rack")
+                Image(systemName: profile.kind.symbolName)
                     .foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {

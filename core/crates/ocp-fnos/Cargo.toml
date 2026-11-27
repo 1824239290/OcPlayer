@@ -1,0 +1,17 @@
+[package]
+name = "ocp-fnos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ocp-http.workspace = true
+ocp-jellyfin.workspace = true
+chrono.workspace = true
+md-5.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
