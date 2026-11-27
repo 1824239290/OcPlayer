@@ -22,18 +22,21 @@ extension MediaRepository {
         }
         // await 落库期间也可能刚退出播放；再次合并当前 actor 的末次进度。
         for remote in incoming {
-            if let progress = localProgress[remote.id], !progress.protects(requestStartedAt: requestStartedAt) {
-                localProgress[remote.id]?.item.playState = remote.playState
-            }
+            let previous = localProgress[remote.id]?.item.playState
             localProgress[remote.id]?.observe(remote, requestStartedAt: requestStartedAt, now: now())
+            if let state = localProgress[remote.id]?.item.playState, state != previous {
+                // 即使条目被续播列表过滤，确认状态仍要同步到详情等内存投影。
+                await applyPlayState(state, forItemID: remote.id, persistToStore: false)
+            }
         }
         merged = mergingLocalProgress(merged, requestStartedAt: requestStartedAt)
         if rail == "resume" {
-            merged.removeAll { localProgress[$0.id]?.confirmedCompletion == true }
+            merged.removeAll { localProgress[$0.id]?.completed == true }
             let ids = Set(merged.map(\.id))
             let missing = localProgress.values.filter {
-                $0.protects(requestStartedAt: requestStartedAt) && !ids.contains($0.item.id)
-                    && $0.item.playState?.played == false && ($0.item.playState?.positionSeconds ?? 0) > 0
+                !$0.completed && $0.protects(requestStartedAt: requestStartedAt) && !ids.contains($0.item.id)
+                    && ($0.item.playState?.played == false || $0.confirmedAt == nil)
+                    && ($0.item.playState?.positionSeconds ?? 0) > 0
             }.sorted { $0.recordedAt > $1.recordedAt }
             for progress in missing {
                 var item = items[progress.item.id]?.value ?? progress.item
@@ -51,7 +54,8 @@ extension MediaRepository {
             catch { RustMediaRepository.report(error); return items }
         }
         return items.map { item in
-            guard let progress = localProgress[item.id], progress.protects(requestStartedAt: requestStartedAt)
+            guard let progress = localProgress[item.id],
+                  progress.protects(requestStartedAt: requestStartedAt) || item.playState == nil
             else { return item }
             var updated = item
             updated.playState = progress.item.playState

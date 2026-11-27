@@ -46,6 +46,15 @@ extension MetadataStore {
             return updated
         }
     }
+
+    static func filteringCompletedResume(
+        _ db: Database, items: [MediaItem], tenant: TenantID
+    ) throws -> [MediaItem] {
+        let completed = Set(try String.fetchAll(db, sql: """
+            SELECT item_id FROM local_progress WHERE tenant_id = ? AND completed = 1
+            """, arguments: [tenant.rawValue]))
+        return items.filter { !completed.contains($0.id) }
+    }
 }
 
 /// 服务端 API 没有进度版本号：本地末次位置保持到一次后发请求读到相同位置，
@@ -55,6 +64,7 @@ struct LocalPlaybackProgress: Sendable {
     var item: MediaItem
     var recordedAt: Date
     var confirmedAt: Date?
+    // 完成记录立即退出续播列表，不必等服务端回读确认；进度与已看标记仍独立保存。
     var completed = false
 
     static func isComplete(position: Double, duration: Double?) -> Bool {
@@ -62,23 +72,29 @@ struct LocalPlaybackProgress: Sendable {
         return position >= max(0, duration - 2)
     }
 
-    var confirmedCompletion: Bool {
-        completed && confirmedAt != nil && item.playState?.played == true
-            && item.playState?.positionSeconds == 0
-    }
-
     func protects(requestStartedAt: Date) -> Bool {
         confirmedAt.map { requestStartedAt <= $0 } ?? true
     }
 
     mutating func observe(_ remote: MediaItem, requestStartedAt: Date, now: Date) {
-        guard confirmedAt == nil, requestStartedAt >= recordedAt,
-              let local = item.playState, let remote = remote.playState else { return }
-        let samePosition = local.played == remote.played
-            && abs(local.positionSeconds - remote.positionSeconds) < 1
+        guard let local = item.playState, let remote = remote.playState else { return }
+        let samePosition = abs(local.positionSeconds - remote.positionSeconds) < 1
+        if !protects(requestStartedAt: requestStartedAt) {
+            // 只把离开片尾的回退、或清零后的重新播放认作重看；向前校正及两秒内的
+            // 片尾抖动仍属于完成。缺少进度字段也不能授权撤销完成状态。
+            let rewound = remote.positionSeconds < local.positionSeconds - 2
+            let restarted = local.positionSeconds == 0 && remote.positionSeconds > 0
+            let clearedCompletion = remote.played && remote.positionSeconds == 0
+            if (rewound || restarted) && remote.percentage < 1 && !clearedCompletion {
+                completed = false
+            }
+            item.playState = remote
+            return
+        }
+        guard confirmedAt == nil, requestStartedAt >= recordedAt else { return }
         // 播完后服务端可能标记已看并把续播位置清零，这是有效确认。
         let finished = completed && remote.played
-        guard samePosition || finished else { return }
+        guard (local.played == remote.played && samePosition) || finished else { return }
         if finished { item.playState = remote }
         confirmedAt = now
     }
@@ -185,7 +201,7 @@ extension MetadataStore {
             let remote = merged[index]
             guard var progress = pending[remote.id] else { continue }
             progress.observe(remote, requestStartedAt: requestStartedAt, now: now)
-            if progress.protects(requestStartedAt: requestStartedAt) {
+            if progress.protects(requestStartedAt: requestStartedAt) || remote.playState == nil {
                 merged[index].playState = progress.item.playState
             }
             // 保存最新元数据与最终采用的状态。item 被淘汰后，保护记录仍能独立合并。
@@ -195,10 +211,10 @@ extension MetadataStore {
             pending[remote.id] = progress
         }
         if rail == "resume" {
-            merged.removeAll { pending[$0.id]?.confirmedCompletion == true }
             var ids = Set(merged.map(\.id))
             let missing = pending.values.filter {
-                $0.protects(requestStartedAt: requestStartedAt) && $0.item.playState?.played == false
+                !$0.completed && $0.protects(requestStartedAt: requestStartedAt)
+                    && ($0.item.playState?.played == false || $0.confirmedAt == nil)
                     && ($0.item.playState?.positionSeconds ?? 0) > 0 && !ids.contains($0.item.id)
             }.sorted { $0.recordedAt > $1.recordedAt }
             for progress in missing where ids.insert(progress.item.id).inserted {

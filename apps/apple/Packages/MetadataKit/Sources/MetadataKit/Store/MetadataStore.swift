@@ -96,13 +96,17 @@ public actor MetadataStore {
         guard !items.isEmpty || rail != nil else { return items }
         let timestamp = Int64(now.timeIntervalSince1970)
         return try database.write { db in
-            let merged = try Self.reconcileIncomingItems(
+            var merged = try Self.reconcileIncomingItems(
                 db, items: items, rail: rail, tenant: tenant,
                 requestStartedAt: requestStartedAt, now: now)
             for item in merged {
                 guard let payload = PayloadCodec.encode(item) else { continue }
                 try Self.upsertItem(db, item: item, payload: payload, tenant: tenant,
                                     timestamp: timestamp, progressFresh: progressFresh)
+            }
+            // 先保存全部条目，再过滤展示列表；否则被移除的已完成条目会丢失服务端确认。
+            if rail == "resume" {
+                merged = try Self.filteringCompletedResume(db, items: merged, tenant: tenant)
             }
             if let rail, let payload = PayloadCodec.encode(RailSnapshot(items: merged)) {
                 try Self.upsertRail(db, rail: rail, payload: payload, tenant: tenant, timestamp: timestamp)
@@ -483,9 +487,13 @@ public actor MetadataStore {
                 let snapshot = PayloadCodec.decode(RailSnapshot.self, from: data,
                                                    storedVersion: row["payload_version"])
             else { return nil }
+            var items = Self.mergingProgress(snapshot.items, states: try Self.projectionPlayStates(
+                db, itemIDs: snapshot.items.map(\.id), tenant: tenant))
+            if rail == "resume" {
+                items = try Self.filteringCompletedResume(db, items: items, tenant: tenant)
+            }
             return CachedRail(
-                items: Self.mergingProgress(snapshot.items, states: try Self.projectionPlayStates(
-                    db, itemIDs: snapshot.items.map(\.id), tenant: tenant)),
+                items: items,
                 fetchedAt: Date(timeIntervalSince1970: TimeInterval(row["fetched_at"] as Int64)))
         }
     }
@@ -575,6 +583,9 @@ public actor MetadataStore {
             for key in Array(byName.keys) {
                 guard var rail = byName[key] else { continue }
                 rail.items = Self.mergingProgress(rail.items, states: states)
+                if key == "resume" {
+                    rail.items = try Self.filteringCompletedResume(db, items: rail.items, tenant: tenant)
+                }
                 byName[key] = rail
             }
             return (libraries, byName)

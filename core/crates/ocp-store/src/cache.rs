@@ -131,12 +131,6 @@ impl LocalProgress {
     fn protects(&self, started: f64) -> bool {
         self.confirmed.is_none_or(|t| started <= t)
     }
-    fn completion(&self) -> bool {
-        self.completed
-            && self.confirmed.is_some()
-            && self.item["playState"]["played"] == true
-            && self.item["playState"]["positionSeconds"].as_f64() == Some(0.0)
-    }
     fn json(&self) -> Value {
         json!({"item":self.item,"recordedAt":self.recorded,"confirmedAt":self.confirmed,"completed":self.completed})
     }
@@ -196,6 +190,20 @@ fn reconcile(
         };
         let local = &record.item["playState"];
         let remote = &item["playState"];
+        if !record.protects(started) && remote.is_object() {
+            let replayed = local["positionSeconds"]
+                .as_f64()
+                .zip(remote["positionSeconds"].as_f64())
+                .is_some_and(|(l, r)| r < l - 2.0 || (l == 0.0 && r > 0.0));
+            let cleared_completion =
+                remote["played"] == true && remote["positionSeconds"].as_f64() == Some(0.0);
+            if replayed
+                && remote["percentage"].as_f64().is_some_and(|p| p < 1.0)
+                && !cleared_completion
+            {
+                record.completed = false;
+            }
+        }
         if record.confirmed.is_none()
             && started >= record.recorded
             && local.is_object()
@@ -214,18 +222,13 @@ fn reconcile(
                 record.confirmed = Some(now);
             }
         }
-        if record.protects(started) {
+        if record.protects(started) || !remote.is_object() {
             item["playState"] = record.item["playState"].clone();
         }
         record.item = item.clone();
         save_local(db, tenant, &id, record)?;
     }
     if rail == Some("resume") {
-        merged.retain(|i| {
-            !pending
-                .get(i["id"].as_str().unwrap_or(""))
-                .is_some_and(LocalProgress::completion)
-        });
         let mut ids: HashSet<String> = merged
             .iter()
             .filter_map(|i| i["id"].as_str().map(str::to_owned))
@@ -233,8 +236,9 @@ fn reconcile(
         let mut missing: Vec<_> = pending
             .into_values()
             .filter(|r| {
-                r.protects(started)
-                    && r.item["playState"]["played"] == false
+                !r.completed
+                    && r.protects(started)
+                    && (r.item["playState"]["played"] == false || r.confirmed.is_none())
                     && r.item["playState"]["positionSeconds"]
                         .as_f64()
                         .unwrap_or(0.0)
@@ -301,7 +305,29 @@ fn snapshot(db: &Connection, tenant: &str, name: &str) -> Result<Option<Value>, 
         )
         .optional()?
         .flatten();
-    project_snapshot(db, tenant, row)
+    let mut row = project_snapshot(db, tenant, row)?;
+    if name == "resume" {
+        if let Some(items) = row
+            .as_mut()
+            .and_then(|r| r["payload"]["items"].as_array_mut())
+        {
+            filter_completed_resume(db, tenant, items)?;
+        }
+    }
+    Ok(row)
+}
+fn filter_completed_resume(
+    db: &Connection,
+    tenant: &str,
+    items: &mut Vec<Value>,
+) -> Result<(), StoreError> {
+    let mut statement =
+        db.prepare("SELECT item_id FROM local_progress WHERE tenant_id=?1 AND completed=1")?;
+    let completed = statement
+        .query_map([tenant], |r| r.get::<_, String>(0))?
+        .collect::<Result<HashSet<_>, _>>()?;
+    items.retain(|i| !completed.contains(i["id"].as_str().unwrap_or("")));
+    Ok(())
 }
 fn project_snapshot(
     db: &Connection,
@@ -381,8 +407,9 @@ fn dispatch(db: &Connection, method: &str, args: &Value) -> Result<Value, StoreE
         "cache.hasContent" => Ok(json!(db.query_row("SELECT 1 FROM item WHERE tenant_id=?1 LIMIT 1",[tenant],|r|r.get::<_,i64>(0)).optional()?.is_some())),
         "cache.saveItems" => {
             let items=array_arg(args,"items")?; let rail=args["rail"].as_str(); let time=now()?;
-            let merged=reconcile(db,tenant,items,rail,time_arg(args,"requestStartedAt")?,time)?;
+            let mut merged=reconcile(db,tenant,items,rail,time_arg(args,"requestStartedAt")?,time)?;
             for item in &merged { upsert_item(db,tenant,item,time as i64,args["progressFresh"].as_bool().unwrap_or(true))?; }
+            if rail==Some("resume") { filter_completed_resume(db,tenant,&mut merged)?; }
             if let Some(name)=rail { save_rail(db,tenant,name,&merged,time as i64)?; }
             Ok(json!(merged))
         }
@@ -426,7 +453,8 @@ fn dispatch(db: &Connection, method: &str, args: &Value) -> Result<Value, StoreE
                 let previous=stored.as_ref().map(|i|&i["playState"]).filter(|p|p.is_object())
                     .or_else(||local.as_ref().map(|r|&r.item["playState"]).filter(|p|p.is_object())).unwrap_or(&supplied["playState"]);
                 let played=previous["played"].as_bool().unwrap_or(false);
-                let percentage=if played {1.0} else { duration.filter(|d|*d>0.0).map(|d|(position/d).clamp(0.0,1.0)).unwrap_or_else(||previous["percentage"].as_f64().unwrap_or(0.0)) };
+                let percentage=duration.filter(|d|*d>0.0).map(|d|(position/d).clamp(0.0,1.0))
+                    .unwrap_or_else(||if played {1.0} else {previous["percentage"].as_f64().unwrap_or(0.0)});
                 let mut state=json!({"played":played,"percentage":percentage,"positionSeconds":position});
                 if let Some(v)=previous.get("unplayedCount") { state["unplayedCount"]=v.clone(); }
                 item["playState"]=state;
