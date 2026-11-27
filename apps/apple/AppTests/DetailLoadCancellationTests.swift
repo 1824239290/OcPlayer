@@ -4,6 +4,34 @@ import JellyfinKit
 @testable import OcPlayer
 import XCTest
 
+private actor DetailLoadGate {
+    private var open = false
+    private var entered = false
+    private var requestContinuation: CheckedContinuation<Void, Never>?
+    private var enteredContinuation: CheckedContinuation<Void, Never>?
+
+    func holdRequest() async {
+        guard !open else { return }
+        await withCheckedContinuation { continuation in
+            requestContinuation = continuation
+            entered = true
+            enteredContinuation?.resume()
+            enteredContinuation = nil
+        }
+    }
+
+    func waitUntilRequestStarts() async {
+        guard !entered else { return }
+        await withCheckedContinuation { enteredContinuation = $0 }
+    }
+
+    func release() {
+        open = true
+        requestContinuation?.resume()
+        requestContinuation = nil
+    }
+}
+
 /// 详情页三条加载路径对「任务取消」的分类：**取消不是失败**。
 ///
 /// 背景（2026-10-11 实测排查）：进剧集详情页后集列表请求被页面层取消（macOS 26 上
@@ -142,6 +170,58 @@ final class DetailLoadCancellationTests: XCTestCase {
         XCTAssertNil(model.loadError, "取消不该写整页错误")
         XCTAssertNil(model.staleNotice, "取消不该被当成「正在展示缓存」")
         XCTAssertFalse(model.isLoading, "取消后加载态应收尾")
+        XCTAssertNotNil(model.detailReloadTask, "首拉取消后应为仍在当前页面的访问安排补拉")
+
+        stub.itemResult = .success(series())
+        await model.detailReloadTask?.value
+        XCTAssertEqual(model.detail?.id, "s-1", "补拉应把首次访问的详情内容加载出来")
+    }
+
+    /// SwiftUI 取消页面任务时，仓储的单飞请求可能仍正常完成；页面任务不能因此丢掉
+    /// 已落仓储的详情，否则首次进入空白、重新进入才会显示缓存。
+    func testDetailFinishingAfterPageTaskCancellationIsRecovered() async throws {
+        let (app, stub) = try await makeApp()
+        let gate = DetailLoadGate()
+        let loadedSeries = series()
+        stub.itemHandler = { _ in
+            await gate.holdRequest()
+            return loadedSeries
+        }
+        stub.seasonsResult = .success([season()])
+        stub.episodesResult = .success([episode(id: "e-1", number: 1)])
+
+        let model = DetailViewModel(item: series())
+        model.attach(app)
+        let firstLoad = Task { await model.load() }
+        await gate.waitUntilRequestStarts()
+        firstLoad.cancel()
+        await gate.release()
+        await firstLoad.value
+
+        XCTAssertNil(model.detail, "已取消的页面任务不应直接提交迟到状态")
+        XCTAssertNotNil(model.detailReloadTask, "迟到结果落库后应重读并恢复页面内容")
+        await model.detailReloadTask?.value
+
+        XCTAssertEqual(model.detail?.id, "s-1")
+        XCTAssertEqual(model.seasons.map(\.id), ["se-1"])
+        XCTAssertEqual(model.episodes.map(\.id), ["e-1"])
+    }
+
+    /// 用户离开详情页后取消待执行的静默补拉，避免后台继续请求旧会话内容。
+    func testDetailReloadStopsWhenPageDisappears() async throws {
+        let (app, stub) = try await makeApp()
+        stub.itemResult = .failure(URLError(URLError.cancelled))
+
+        let model = DetailViewModel(item: series())
+        model.attach(app)
+        await model.load()
+        let reload = try XCTUnwrap(model.detailReloadTask)
+
+        model.pageDidDisappear()
+        await reload.value
+
+        XCTAssertNil(model.detailReloadTask)
+        XCTAssertEqual(stub.callCount("item"), 1, "离页后不应再次请求详情")
     }
 
     // MARK: - 合集成员：同款分类漏洞

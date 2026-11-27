@@ -35,6 +35,8 @@ final class StubMediaServer: MediaServer, @unchecked Sendable {
     var latestResult: Result<[MediaItem], any Error> = .success([])
     /// 详情 / 季 / 集：可注入失败。nil = 用默认空结果。
     var itemResult: Result<MediaItem, any Error>?
+    /// 异步详情响应钩子，用于覆盖页面任务取消与仓储请求完成之间的时序。
+    var itemHandler: (@Sendable (String) async throws -> MediaItem)?
     var seasonsResult: Result<[MediaItem], any Error> = .success([])
     var episodeWindowHandler: (@MainActor (String, String, Int) async throws -> [MediaItem])?
     var playbackInfoHandler: (@MainActor (String) async throws -> PlaybackInfo)?
@@ -124,6 +126,7 @@ final class StubMediaServer: MediaServer, @unchecked Sendable {
     func item(_ id: String) async throws -> MediaItem {
         count("item")
         if let onItemCall { await MainActor.run { onItemCall() } }
+        if let itemHandler { return try await itemHandler(id) }
         if let itemResult { return try itemResult.get() }
         return MediaItem(id: id, name: id, kind: .movie)
     }
