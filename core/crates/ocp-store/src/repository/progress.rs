@@ -17,12 +17,6 @@ impl Record {
     fn protects(&self, started: f64) -> bool {
         self.confirmed_at.is_none_or(|t| started <= t)
     }
-    fn completion(&self) -> bool {
-        self.completed
-            && self.confirmed_at.is_some()
-            && self.item["playState"]["played"] == true
-            && self.item["playState"]["positionSeconds"].as_f64() == Some(0.0)
-    }
 }
 #[derive(Default)]
 pub(super) struct Session {
@@ -96,7 +90,7 @@ pub(super) fn merged(repo: &Repository, values: Vec<Value>, started: f64) -> Vec
                 .progress
                 .records
                 .get(&id(&item).unwrap())
-                .filter(|p| p.protects(started))
+                .filter(|p| p.protects(started) || !item["playState"].is_object())
             {
                 item["playState"] = p.item["playState"].clone();
             }
@@ -110,14 +104,14 @@ pub(super) fn filter_resume(repo: &Repository, values: &mut Vec<Value>) {
             .progress
             .records
             .get(&id(i).unwrap())
-            .is_some_and(Record::completion)
+            .is_some_and(|p| p.completed)
     });
 }
 fn playback_state(position: f64, duration: Option<f64>, played: bool, previous: &Value) -> Value {
-    let percentage = if played {
-        1.0
-    } else if let Some(d) = duration.filter(|d| *d > 0.0) {
+    let percentage = if let Some(d) = duration.filter(|d| *d > 0.0) {
         (position / d).clamp(0.0, 1.0)
+    } else if played {
+        1.0
     } else {
         previous["percentage"].as_f64().unwrap_or(0.0)
     };
@@ -252,6 +246,9 @@ fn apply(
         for rail in ["resume", "nextUp", "latest"] {
             update_first(&mut entry["value"][rail], &lookup, state);
         }
+        if let Some(resume) = entry["value"]["resume"].as_array_mut() {
+            filter_resume(repo, resume);
+        }
         entry["fetchedAt"] = json!(now);
         put(repo, "home", &json!("home"), entry);
     }
@@ -301,9 +298,34 @@ pub(super) fn call(repo: &mut Repository, method: &str, args: &Value) -> Result<
             let values = array(&v, "merged")?;
             let started = clock(&v, "requestStartedAt")?;
             let now = clock(&v, "now")?;
+            if !repo.progress.shutdown
+                && incoming
+                    .iter()
+                    .any(|i| repo.progress.records.contains_key(&id(i).unwrap()))
+            {
+                validate_projections(repo)?;
+            }
+            let mut state_updates = Vec::new();
             for remote in incoming {
-                if let Some(p) = repo.progress.records.get_mut(&id(&remote)?) {
-                    if !p.protects(started) {
+                let item_id = id(&remote)?;
+                if let Some(p) = repo.progress.records.get_mut(&item_id) {
+                    let previous = p.item["playState"].clone();
+                    if !p.protects(started) && remote["playState"].is_object() {
+                        let local_position = p.item["playState"]["positionSeconds"].as_f64();
+                        let remote_position = remote["playState"]["positionSeconds"].as_f64();
+                        let replayed = local_position
+                            .zip(remote_position)
+                            .is_some_and(|(l, r)| r < l - 2.0 || (l == 0.0 && r > 0.0));
+                        let cleared_completion =
+                            remote["playState"]["played"] == true && remote_position == Some(0.0);
+                        if replayed
+                            && remote["playState"]["percentage"]
+                                .as_f64()
+                                .is_some_and(|p| p < 1.0)
+                            && !cleared_completion
+                        {
+                            p.completed = false;
+                        }
                         p.item["playState"] = remote["playState"].clone();
                     }
                     let local = &p.item["playState"];
@@ -326,7 +348,13 @@ pub(super) fn call(repo: &mut Repository, method: &str, args: &Value) -> Result<
                             p.confirmed_at = Some(now);
                         }
                     }
+                    if p.item["playState"] != previous {
+                        state_updates.push((item_id, p.item["playState"].clone()));
+                    }
                 }
+            }
+            for (item_id, state) in state_updates {
+                apply(repo, &item_id, &state, false, now)?;
             }
             let mut values = merged(repo, values, started);
             if v["rail"] == "resume" {
@@ -338,9 +366,10 @@ pub(super) fn call(repo: &mut Repository, method: &str, args: &Value) -> Result<
                     .records
                     .values()
                     .filter(|p| {
-                        p.protects(started)
+                        !p.completed
+                            && p.protects(started)
                             && !ids.contains(&id(&p.item).unwrap())
-                            && p.item["playState"]["played"] == false
+                            && (p.item["playState"]["played"] == false || p.confirmed_at.is_none())
                             && p.item["playState"]["positionSeconds"]
                                 .as_f64()
                                 .unwrap_or(0.0)
@@ -627,7 +656,7 @@ mod tests {
             "incoming",
             json!({"incoming":[completed],"merged":[completed],"rail":"resume","requestStartedAt":9,"now":12}),
         );
-        assert_eq!(older[0]["playState"]["positionSeconds"], 99.0);
+        assert_eq!(older, json!([]));
         let confirmed = invoke(
             &mut r,
             "incoming",
@@ -669,6 +698,56 @@ mod tests {
         assert_eq!(rows[0]["id"], "newer");
         assert_eq!(rows[1]["name"], "Updated title");
         assert_eq!(rows[1]["playState"]["positionSeconds"], 42.0);
+    }
+    #[test]
+    fn completed_resume_stays_removed_until_a_new_local_or_confirmed_remote_replay() {
+        let mut r = Repository::default();
+        let receipt = begin(&mut r, item("movie", 0.0), 100.0, 10.0);
+        finish(&mut r, &receipt, receipt["state"].clone(), Value::Null);
+        for incoming in [
+            json!([]),
+            json!([item("movie", 0.0)]),
+            json!([item("movie", 100.0)]),
+        ] {
+            let rows = invoke(
+                &mut r,
+                "incoming",
+                json!({"incoming":incoming,"merged":incoming,"rail":"resume","requestStartedAt":11,"now":12}),
+            );
+            assert_eq!(rows, json!([]));
+        }
+        for position in [101.0, 100.0, 98.0, 100.0] {
+            let incoming = item("movie", position);
+            let rows = invoke(
+                &mut r,
+                "incoming",
+                json!({"incoming":[incoming],"merged":[incoming],"rail":"resume","requestStartedAt":13,"now":14}),
+            );
+            assert_eq!(rows, json!([]));
+        }
+        let missing = json!({"id":"movie","name":"Missing progress"});
+        let rows = invoke(
+            &mut r,
+            "incoming",
+            json!({"incoming":[missing],"merged":[missing],"rail":"resume","requestStartedAt":13,"now":14}),
+        );
+        assert_eq!(rows, json!([]));
+        let replay = item("movie", 12.0);
+        let rows = invoke(
+            &mut r,
+            "incoming",
+            json!({"incoming":[replay],"merged":[replay],"rail":"resume","requestStartedAt":13,"now":14}),
+        );
+        assert_eq!(rows[0]["playState"]["positionSeconds"], 12.0);
+        begin(&mut r, item("movie", 0.0), 99.0, 15.0);
+        let receipt = begin(&mut r, item("movie", 0.0), 42.0, 16.0);
+        finish(&mut r, &receipt, receipt["state"].clone(), Value::Null);
+        let rows = invoke(
+            &mut r,
+            "incoming",
+            json!({"incoming":[],"merged":[],"rail":"resume","requestStartedAt":17,"now":18}),
+        );
+        assert_eq!(rows[0]["playState"]["positionSeconds"], 42.0);
     }
     #[test]
     fn newer_disk_confirmation_is_adopted_without_reopening_protection_and_preflight_is_atomic() {

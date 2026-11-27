@@ -141,6 +141,75 @@ final class LocalProgressConflictTests: XCTestCase {
         XCTAssertEqual(refreshed.first?.playState, finished.playState)
     }
 
+    func testCompletedPlaybackDoesNotReturnToResumeBeforeServerConfirmation() async throws {
+        for disk in [false, true] {
+            for response in [[], [item(0)], [item(100)]] {
+                let dir = try TemporaryDirectory(); defer { dir.cleanUp() }
+                let server = StubMediaServer()
+                server.resumeResult = .success([item(42)])
+                server.latestResult = .success([item(0)])
+                let store = disk ? try MetadataCache.open(at: dir.url) : nil
+                let repository = MediaRepository(server: server, store: store)
+                _ = await repository.refreshHome()
+                await repository.recordFinalPlaybackProgress(item: item(42), positionSeconds: 100, durationSeconds: 100)
+                let cached = await repository.cachedHome()
+                XCTAssertTrue(cached?.value.resume.isEmpty == true, "完成后内存首页应立即移除续播卡片")
+
+                server.resumeResult = .success(response)
+                let home = await repository.refreshHome()
+                XCTAssertTrue(home.snapshot.value.resume.isEmpty, "旧响应、空列表和 100% 位置都不能补回已播完条目；disk=\(disk)")
+                XCTAssertEqual(home.snapshot.value.latest.first?.playState?.positionSeconds, 100,
+                               "移除续播卡片应保留末次进度")
+                if let store {
+                    let reopened = MediaRepository(server: server, store: store)
+                    let restored = await reopened.cachedHome()
+                    XCTAssertTrue(restored?.value.resume.isEmpty == true)
+                }
+            }
+        }
+    }
+
+    func testCompletedPlaybackStaysRemovedWhenResumeRefreshFailsAndCanBeReplayed() async throws {
+        for disk in [false, true] {
+            let dir = try TemporaryDirectory(); defer { dir.cleanUp() }
+            let server = StubMediaServer()
+            server.resumeResult = .success([item(42)])
+            server.latestResult = .success([item(0)])
+            let store = disk ? try MetadataCache.open(at: dir.url) : nil
+            let repository = MediaRepository(server: server, store: store)
+            _ = await repository.refreshHome()
+            await repository.recordFinalPlaybackProgress(item: item(42), positionSeconds: 99, durationSeconds: 100)
+            server.resumeResult = .failure(JellyfinError(.transport("offline")))
+            let failed = await repository.refreshHome()
+            XCTAssertTrue(failed.snapshot.value.resume.isEmpty)
+            if let store {
+                let reopened = MediaRepository(server: server, store: store)
+                let restored = await reopened.cachedHome()
+                XCTAssertTrue(restored?.value.resume.isEmpty == true, "离线缓存不能恢复已完成的续播卡片")
+            }
+
+            await repository.recordFinalPlaybackProgress(item: item(0), positionSeconds: 12, durationSeconds: 100)
+            server.resumeResult = .success([])
+            let replayed = await repository.refreshHome()
+            XCTAssertEqual(replayed.snapshot.value.resume.first?.playState?.positionSeconds, 12,
+                           "重新播放到一半应正常出现在继续观看")
+        }
+    }
+
+    func testConfirmedCompletionAllowsNewRemoteReplay() async throws {
+        let dir = try TemporaryDirectory(); defer { dir.cleanUp() }
+        let tenant = TenantID(profile: StubMediaServer().profile)
+        let store = try MetadataCache.open(at: dir.url)
+        try await store.recordPlaybackProgress(item: item(0), positionSeconds: 100, durationSeconds: 100,
+                                              tenant: tenant, now: date(10))
+        let confirmed = try await store.saveItemsAndRail([item(100)], rail: "resume", tenant: tenant,
+                                                       now: date(20), requestStartedAt: date(15))
+        XCTAssertTrue(confirmed.isEmpty)
+        let replayed = try await store.saveItemsAndRail([item(12)], rail: "resume", tenant: tenant,
+                                                      now: date(30), requestStartedAt: date(25))
+        XCTAssertEqual(replayed.first?.playState?.positionSeconds, 12)
+    }
+
     func testRepositoryProtectsAllNetworkProjectionsInDiskAndMemoryModes() async throws {
         for disk in [false, true] {
             let dir = try TemporaryDirectory(); defer { dir.cleanUp() }

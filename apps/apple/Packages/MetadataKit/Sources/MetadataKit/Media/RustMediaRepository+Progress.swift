@@ -110,6 +110,6 @@ extension MediaRepository {
             do { return try rust.progress("filterResume", RustMediaRepository.Filter(items: items)) }
             catch { RustMediaRepository.report(error); return items }
         }
-        return items.filter { localProgress[$0.id]?.confirmedCompletion != true }
+        return items.filter { localProgress[$0.id]?.completed != true }
     }
 }

@@ -154,6 +154,7 @@ extension MediaRepository {
         if let entry = homeEntry {
             var content = entry.value
             content.resume = Self.updating(content.resume, itemID: itemID, state: state) ?? content.resume
+            content.resume = filteredCompletedResume(content.resume)
             content.nextUp = Self.updating(content.nextUp, itemID: itemID, state: state) ?? content.nextUp
             content.latest = Self.updating(content.latest, itemID: itemID, state: state) ?? content.latest
             homeEntry = MemoryEntry(value: content, fetchedAt: timestamp)
@@ -197,10 +198,10 @@ extension MediaItem.PlayState {
         previous: Self?
     ) -> Self {
         let percentage: Double
-        if played {
-            percentage = 1
-        } else if let durationSeconds, durationSeconds > 0 {
+        if let durationSeconds, durationSeconds > 0 {
             percentage = min(max(positionSeconds / durationSeconds, 0), 1)
+        } else if played {
+            percentage = 1
         } else {
             percentage = previous?.percentage ?? 0
         }
