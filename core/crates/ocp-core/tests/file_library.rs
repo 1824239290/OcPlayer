@@ -9,7 +9,7 @@ use std::{
 };
 
 struct Fixture {
-    core: Core,
+    core: Option<Core>,
     directory: PathBuf,
     root: PathBuf,
 }
@@ -22,13 +22,21 @@ impl Fixture {
         std::fs::write(root.join("1917 (2019).mkv"), b"video").unwrap();
         let core = Core::new(&json!({"dataDirectory":directory.join("db")}).to_string()).unwrap();
         Self {
-            core,
+            core: Some(core),
             directory,
             root,
         }
     }
     fn call(&self, method: &str, args: Value) -> Value {
-        serde_json::from_str(&self.core.call(method, &args.to_string()).unwrap()).unwrap()
+        serde_json::from_str(
+            &self
+                .core
+                .as_ref()
+                .unwrap()
+                .call(method, &args.to_string())
+                .unwrap(),
+        )
+        .unwrap()
     }
     fn access(&self) -> String {
         let reply = self.call("library.access.prepare", json!({"rootPath":self.root}));
@@ -41,6 +49,7 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
+        drop(self.core.take());
         let _ = std::fs::remove_dir_all(&self.directory);
     }
 }
@@ -73,7 +82,7 @@ const CONFIG: &str = r#"{"images":{"secure_base_url":"https://image.tmdb.org/t/p
 
 #[test]
 fn authenticated_validation_creation_scan_and_playback_cross_public_commands() {
-    let f = Fixture::new();
+    let mut f = Fixture::new();
     let access = f.access();
     let rejected = f.call(
         "library.create",
@@ -138,6 +147,9 @@ fn authenticated_validation_creation_scan_and_playback_cross_public_commands() {
             .as_bool()
             .unwrap()
     );
+    // Close SQLite and join library workers before auditing files: Windows locks
+    // portions of live WAL/shared-memory files against an ordinary file read.
+    drop(f.core.take());
     let secret = b"fixture-secret-key";
     for entry in std::fs::read_dir(f.directory.join("db")).unwrap() {
         let bytes = std::fs::read(entry.unwrap().path()).unwrap();
