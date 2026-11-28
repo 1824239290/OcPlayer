@@ -7,12 +7,17 @@ import AuthenticationServices
 import UIKit
 #endif
 
-#if os(macOS)
 struct BangumiAccountLoginRow: View {
     @Environment(BangumiCoordinator.self) private var bangumi
     @Environment(DanmakuModel.self) private var danmakuModel
+    #if os(macOS)
     @Environment(\.openURL) private var openURL
+    #endif
     @State private var preparing = false
+    #if os(iOS)
+    @State private var authSession: ASWebAuthenticationSession?
+    @State private var presentationProvider = BangumiAuthPresentationProvider()
+    #endif
 
     var body: some View {
         SettingsFieldRow("账号") {
@@ -34,12 +39,17 @@ struct BangumiAccountLoginRow: View {
         bangumi.authError = nil
         do {
             let url = try await BangumiAuthService.buildOAuthURL()
+            #if os(macOS)
             openURL(url, completion: Self.authorizationCompletion(for: bangumi))
+            #else
+            presentAuthSession(url: url)
+            #endif
         } catch {
             bangumi.authError = (error as? BangumiError)?.userMessage ?? error.localizedDescription
         }
     }
 
+    #if os(macOS)
     // macOS can invoke OpenURLAction's completion on the LaunchServices queue.
     // A closure inheriting this View's MainActor isolation traps before its body,
     // even when accepted is true. Keep the callback nonisolated and hop explicitly
@@ -54,8 +64,40 @@ struct BangumiAccountLoginRow: View {
             }
         }
     }
+
+    #else
+    private func presentAuthSession(url: URL) {
+        let session = ASWebAuthenticationSession(
+            url: url,
+            callbackURLScheme: "ocplayer"
+        ) { callbackURL, error in
+            Task { @MainActor in
+                authSession = nil
+                if let error {
+                    if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin { return }
+                    bangumi.authError = "授权失败：\(error.localizedDescription)"
+                    return
+                }
+                guard let callbackURL else {
+                    bangumi.authError = "授权回调为空"
+                    return
+                }
+                await bangumi.handleOAuthCallback(url: callbackURL)
+            }
+        }
+        session.presentationContextProvider = presentationProvider
+        session.prefersEphemeralWebBrowserSession = false
+        authSession = session
+        guard session.start() else {
+            authSession = nil
+            bangumi.authError = "无法打开授权页面，请重试。"
+            return
+        }
+    }
+    #endif
 }
 
+#if os(macOS)
 struct BangumiLoginView: View {
     @Environment(BangumiCoordinator.self) private var bangumi
 
