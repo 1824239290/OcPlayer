@@ -188,11 +188,7 @@ struct BangumiSettingsView: View {
                             confirmSignOut = true
                         }
                     } else {
-                        #if os(macOS)
                         BangumiAccountLoginRow()
-                        #else
-                        KeyValueRow(label: "账号", value: "未登录")
-                        #endif
                     }
                 } else {
                     SettingsNote("关闭后顶栏与详情页的 Bangumi 入口会隐藏；登录状态与条目关联保留。")
