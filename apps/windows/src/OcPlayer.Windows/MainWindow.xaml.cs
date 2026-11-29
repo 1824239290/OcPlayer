@@ -737,13 +737,17 @@ public sealed partial class MainWindow : Window
     }
     private async void OpenLink_Click(object sender, RoutedEventArgs e)
     {
-        var input = new TextBox { PlaceholderText = "https://…、file:///… 或本地文件路径", MinWidth = 340 };
-        var access = new PasswordBox { Header = "AccessToken（可选）" };
-        var fields = new StackPanel { Spacing = 12, Children = { input, access } };
-        var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = "打开直连链接", Content = fields,
-            PrimaryButtonText = "打开", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary, RequestedTheme = Root.RequestedTheme };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-        OpenSource(input.Text.Trim().Trim('"'), access.Password);
+        try
+        {
+            var input = new TextBox { PlaceholderText = "https://…、file:///… 或本地文件路径", MinWidth = 340 };
+            var access = new PasswordBox { Header = "AccessToken（可选）" };
+            var fields = new StackPanel { Spacing = 12, Children = { input, access } };
+            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = "打开直连链接", Content = fields,
+                PrimaryButtonText = "打开", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary, RequestedTheme = Root.RequestedTheme };
+            if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
+            OpenSource(input.Text.Trim().Trim('"'), access.Password);
+        }
+        catch (Exception ex) { Notify("无法打开直连链接：" + ex.Message); }
     }
     private void Server_Click(object sender, RoutedEventArgs e) { if (App.Core?.Servers.Items.Count > 0) Navigate("settings:服务器管理"); else ConnectServer(); }
     private void UpdateServerLabel()

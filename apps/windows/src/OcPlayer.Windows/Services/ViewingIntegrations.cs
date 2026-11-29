@@ -60,9 +60,11 @@ internal sealed partial class ViewingIntegrations
             lock (_bangumiGate) { BeginBangumiOperation(); if (Bangumi is { } current) Save(key, current with { Enabled = enabled }); }
             return;
         }
-        Interlocked.Increment(ref _moviePilotRevision);
-        var account = key == "bangumi" ? Bangumi : MoviePilot;
-        if (account is not null) Save(key, account with { Enabled = enabled });
+        lock (_moviePilotGate)
+        {
+            Interlocked.Increment(ref _moviePilotRevision);
+            if (MoviePilot is { } account) Save(key, account with { Enabled = enabled });
+        }
     }
     public async Task Logout(string key)
     {
@@ -78,13 +80,15 @@ internal sealed partial class ViewingIntegrations
             }
             return;
         }
-        Interlocked.Increment(ref _moviePilotRevision);
-        var vault = new global::Windows.Security.Credentials.PasswordVault();
-        try { vault.Remove(vault.Retrieve(_resource, key)); }
-        catch (System.Runtime.InteropServices.COMException ex) when (ex.HResult == unchecked((int)0x80070490)) { }
-        if (key == "bangumi") Bangumi = null;
-        else if (MoviePilot is { } previous) Save("moviepilot", previous with { AccessToken = "", Password = null, RememberPassword = false, DisplayName = "" });
-        Changed?.Invoke();
+        lock (_moviePilotGate)
+        {
+            Interlocked.Increment(ref _moviePilotRevision);
+            var vault = new global::Windows.Security.Credentials.PasswordVault();
+            try { vault.Remove(vault.Retrieve(_resource, key)); }
+            catch (System.Runtime.InteropServices.COMException ex) when (ex.HResult == unchecked((int)0x80070490)) { }
+            if (MoviePilot is { } previous) Save("moviepilot", previous with { AccessToken = "", Password = null, RememberPassword = false, DisplayName = "" });
+            else Changed?.Invoke();
+        }
         if (key == "moviepilot") await Call("moviepilot.clearSessions", new { }, CancellationToken.None);
     }
     public async Task ConnectBangumi(string api, string accessToken, CancellationToken token)
@@ -110,9 +114,12 @@ internal sealed partial class ViewingIntegrations
         var accessToken = Json.Text(data, "accessToken");
         if (accessToken.Length == 0) throw new InvalidOperationException("MoviePilot 未返回令牌。");
         token.ThrowIfCancellationRequested();
-        if (revision != Interlocked.Read(ref _moviePilotRevision)) throw new OperationCanceledException("登录操作已被新的账号操作替代。", token);
-        rememberPassword = Preference("moviepilot.rememberPassword") == "true";
-        Save("moviepilot", new(address, accessToken, username.Trim(), Json.First(Json.Get(data, "user"), "name", "username"), IsEnabled("moviepilot"), RememberPassword: rememberPassword, Password: rememberPassword ? password : null));
+        lock (_moviePilotGate)
+        {
+            if (revision != Interlocked.Read(ref _moviePilotRevision)) throw new OperationCanceledException("登录操作已被新的账号操作替代。", token);
+            rememberPassword = Preference("moviepilot.rememberPassword") == "true";
+            Save("moviepilot", new(address, accessToken, username.Trim(), Json.First(Json.Get(data, "user"), "name", "username"), IsEnabled("moviepilot"), RememberPassword: rememberPassword, Password: rememberPassword ? password : null));
+        }
     }
     public Task<JsonElement> Bgm(string method, object? args, CancellationToken token) => BangumiRequest(method, args, token);
     /// 放送日历带 TTL：同一天内重复进入页面不再重复请求。

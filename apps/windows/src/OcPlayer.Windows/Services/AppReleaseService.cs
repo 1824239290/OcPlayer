@@ -36,10 +36,15 @@ internal static class AppReleaseService
     public static async Task<AppRelease?> Check(CancellationToken token = default)
     {
         string? feed = Environment.GetEnvironmentVariable("OCP_UPDATE_FEED") ?? "https://api.github.com/repos/1824239290/OcPlayer/releases?per_page=50";
+        if (!Uri.TryCreate(feed, UriKind.Absolute, out var initialUri)
+            || !(initialUri.Scheme == "https" || (initialUri.Scheme == "http" && initialUri.IsLoopback)))
+            throw new InvalidOperationException("更新服务地址必须使用 HTTPS。");
         AppRelease? latest = null;
         var visited = new HashSet<string>(StringComparer.Ordinal);
+        const int maxPages = 20;
         while (feed is not null)
         {
+            if (visited.Count >= maxPages) break;
             if (!visited.Add(feed)) throw new InvalidOperationException("更新服务返回了重复的分页地址。");
             using var request = new HttpRequestMessage(HttpMethod.Get, feed); request.Headers.TryAddWithoutValidation("User-Agent", RuntimeSettings.Current.EffectiveUserAgent);
             using var response = await Http.SendAsync(request, token);
@@ -78,7 +83,7 @@ internal static class AppReleaseService
             data = selected.Value;
         }
         var url = Json.Text(data, "html_url");
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http")) throw new InvalidOperationException("更新服务返回了无效的下载地址。");
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !(uri.Scheme == "https" || (uri.Scheme == "http" && uri.IsLoopback))) throw new InvalidOperationException("更新服务返回了无效的下载地址。");
         return new(NormalizeTag(Json.Text(data, "tag_name")), DateTimeOffset.TryParse(Json.Text(data, "published_at"), out var date) ? date : null, Json.Text(data, "body"), uri.AbsoluteUri);
     }
     private static string NormalizeTag(string value) => value.StartsWith("windows/", StringComparison.Ordinal) ? value["windows/".Length..] : value;

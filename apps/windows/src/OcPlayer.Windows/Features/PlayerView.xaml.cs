@@ -137,16 +137,33 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (_demoMode || _attached || _closed || App.Core is null) return;
         Run(() =>
         {
-            AppDiagnostics.ConfigureNativeTrace();
-            _session = new PlaybackSession(App.Core.Client);
-            InitializeDanmaku();
-            _session.Failed += ShowError; _session.Failure += OnNativeFailure; _session.Ended += OnNativeEnded; _session.VideoDimensionsChanged += OnNativeDimensions;
-            _surface = new SwapChainPanelHost(VideoPanel);
-            _surface.CompositionScaleChanged += (_, _) => ResizeNative();
-            var (width, height, scale) = Geometry();
-            var hwnd = (ulong)WinRT.Interop.WindowNative.GetWindowHandle(_window).ToInt64();
-            _session.Attach(hwnd, width, height, scale); _surface.Bind(_session.GetSwapChain());
-            _attached = true; _attachedRoot = PlayerRoot.XamlRoot; _attachedRoot.Changed += RootChanged; OpenNative();
+            PlaybackSession? session = null;
+            SwapChainPanelHost? surface = null;
+            try
+            {
+                AppDiagnostics.ConfigureNativeTrace();
+                session = new PlaybackSession(App.Core.Client);
+                _session = session;
+                InitializeDanmaku();
+                session.Failed += ShowError; session.Failure += OnNativeFailure; session.Ended += OnNativeEnded; session.VideoDimensionsChanged += OnNativeDimensions;
+                surface = new SwapChainPanelHost(VideoPanel);
+                _surface = surface;
+                surface.CompositionScaleChanged += (_, _) => ResizeNative();
+                var (width, height, scale) = Geometry();
+                var hwnd = (ulong)WinRT.Interop.WindowNative.GetWindowHandle(_window).ToInt64();
+                session.Attach(hwnd, width, height, scale); surface.Bind(session.GetSwapChain());
+                _attached = true; _attachedRoot = PlayerRoot.XamlRoot; _attachedRoot.Changed += RootChanged; OpenNative();
+            }
+            catch
+            {
+                _attached = false;
+                if (_attachedRoot is not null) { _attachedRoot.Changed -= RootChanged; _attachedRoot = null; }
+                if (session is not null) { session.Failed -= ShowError; session.Failure -= OnNativeFailure; session.Ended -= OnNativeEnded; session.VideoDimensionsChanged -= OnNativeDimensions; }
+                _surface = null; _session = null;
+                try { surface?.Dispose(); } catch { }
+                try { session?.Dispose(); } catch { }
+                throw;
+            }
         });
     }
 
@@ -269,26 +286,35 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public void Dispose()
     {
         if (_closed) return;
-        RestoreWindowChrome();
-        DisposeRuntime();
-        _closed = true; _backgroundClock.Stop();
-        if (_renderingSubscribed) CompositionTarget.Rendering -= OnRendering;
-        _renderingSubscribed = false;
-        DisposeDanmaku();
-        DisposeServerSubtitles();
-        DisposeTrackMenus(); DisposeMoreMenu();
-        _singleTap.Stop(); _hudVisibility.Dispose();
-        Run(() => _viewingRecorder?.Flush());
-        _window.AppWindow.Changed -= WindowChanged;
-        _activeMenu?.Hide();
-        VolumeFlyout.Hide();
-        if (_attachedRoot is not null) _attachedRoot.Changed -= RootChanged;
-        if (_session is not null) { _session.Failed -= ShowError; _session.Failure -= OnNativeFailure; _session.Ended -= OnNativeEnded; _session.VideoDimensionsChanged -= OnNativeDimensions; }
-        try { _surface?.Dispose(); }
+        _closed = true;
+        try
+        {
+            try { RestoreWindowChrome(); } catch { }
+            try { DisposeRuntime(); } catch { }
+            try { _backgroundClock.Stop(); } catch { }
+            if (_renderingSubscribed) { try { CompositionTarget.Rendering -= OnRendering; } catch { } }
+            _renderingSubscribed = false;
+            try { DisposeDanmaku(); } catch { }
+            try { DisposeServerSubtitles(); } catch { }
+            try { DisposeTrackMenus(); DisposeMoreMenu(); } catch { }
+            try { _singleTap.Stop(); _hudVisibility.Dispose(); } catch { }
+            Run(() => _viewingRecorder?.Flush());
+            try { _window.AppWindow.Changed -= WindowChanged; } catch { }
+            try { _activeMenu?.Hide(); } catch { }
+            try { VolumeFlyout.Hide(); } catch { }
+            if (_attachedRoot is not null) { try { _attachedRoot.Changed -= RootChanged; } catch { } _attachedRoot = null; }
+            if (_session is not null) { _session.Failed -= ShowError; _session.Failure -= OnNativeFailure; _session.Ended -= OnNativeEnded; _session.VideoDimensionsChanged -= OnNativeDimensions; }
+        }
         finally
         {
-            try { _session?.Dispose(); }
-            finally { if (_session is not null) App.Core?.TrackReports(_session.ReportingCompleted); }
+            var surface = _surface; _surface = null;
+            var session = _session; _session = null;
+            try { surface?.Dispose(); }
+            finally
+            {
+                try { session?.Dispose(); }
+                finally { if (session is not null) App.Core?.TrackReports(session.ReportingCompleted); }
+            }
         }
     }
     private void Run(Action action) { try { action(); } catch (Exception ex) { ShowError(ex.Message); } }

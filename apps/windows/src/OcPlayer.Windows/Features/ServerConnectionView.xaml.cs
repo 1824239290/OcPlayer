@@ -195,7 +195,8 @@ internal sealed partial class ServerConnectionView : UserControl
             ProgressText.Text = "请在已登录的设备中授权此配对码，正在等待…";
             while (true) { await Task.Delay(3000, token); var state = await candidate.Request("server.quickConnect.state", new { secret }, token); if (state.TryGetProperty("authenticated", out var authorized) && authorized.ValueKind == System.Text.Json.JsonValueKind.True) break; }
             var login = await candidate.Request("server.loginQuickConnect", new { secret }, token);
-            var profile = _detected with { Id = _detected.Id + ":" + login.GetProperty("userId").GetString(), UserId = login.GetProperty("userId").GetString(), Token = login.GetProperty("token").GetString(), UserName = login.TryGetProperty("userName", out var name) ? name.GetString() : null };
+            var userId = login.GetProperty("userId").GetString();
+            var profile = _detected with { Id = MediaServer.AddressHash(_detected.BaseUrl) + ":" + userId, UserId = userId, Token = login.GetProperty("token").GetString(), UserName = login.TryGetProperty("userName", out var name) ? name.GetString() : null };
             var server = new MediaServer(_core.Client, profile); await server.Refresh(token);
             token.ThrowIfCancellationRequested(); if (_open) await _connected(server);
         }

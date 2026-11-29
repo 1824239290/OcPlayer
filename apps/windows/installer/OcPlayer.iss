@@ -222,12 +222,9 @@ begin
       WizardForm.DirEdit.Text := Candidate;
       DetectedExistingDir := Candidate;
     end
-    else
+    else if not IsAdminInstallMode then
     begin
-      if IsAdminInstallMode then
-        OtherHive := HKEY_CURRENT_USER
-      else
-        OtherHive := HKEY_LOCAL_MACHINE;
+      OtherHive := HKEY_LOCAL_MACHINE;
 
       if QueryRecordedInstallLocation(OtherHive, Candidate) and
          IsPathCompatibleWithCurrentMode(Candidate) then

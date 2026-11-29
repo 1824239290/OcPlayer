@@ -33,8 +33,21 @@ internal sealed partial class RuntimeSettingsPages
         view.Visibility = AppReleaseService.Latest?.IsNewer == true ? Visibility.Visible : Visibility.Collapsed; Add(updates, view); Add(updates, state);
         var links = Section(page, "");
         Add(links, Action($"开源许可证 · {OpenSourceCatalog.Entries.Length} 项", () => navigate("settings:开源许可证")));
-        Add(links, AsyncAction("项目主页", async () => { await global::Windows.System.Launcher.LaunchUriAsync(new Uri("http://192.168.5.107:8418/jumusu/OcPlayer")); }));
+        Add(links, AsyncAction("项目主页", async () => { await global::Windows.System.Launcher.LaunchUriAsync(new Uri("https://github.com/1824239290/OcPlayer")); }));
         page.Children.Add(Note("This product uses the TMDB API but is not endorsed or certified by TMDB."));
+    }
+    private static readonly SemaphoreSlim DialogGate = new(1, 1);
+    private static async Task<ContentDialogResult?> ShowDialogSafe(ContentDialog dialog)
+    {
+        if (dialog.XamlRoot is null) return null;
+        await DialogGate.WaitAsync();
+        try { return await dialog.ShowAsync(); }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException)
+        {
+            AppDiagnostics.Write("warning", "显示对话框失败：" + ex.Message);
+            return null;
+        }
+        finally { DialogGate.Release(); }
     }
     public static async Task CheckAutomaticUpdate(FrameworkElement owner)
     {
@@ -52,8 +65,10 @@ internal sealed partial class RuntimeSettingsPages
         panel.Children.Add(new TextBlock { Text = string.IsNullOrWhiteSpace(release.Notes) ? "此版本未提供更新日志。" : release.Notes, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
         var dialog = new ContentDialog { XamlRoot = root, Title = "OcPlayer " + release.Version, Content = new ScrollViewer { Content = panel, MaxHeight = 440 },
             PrimaryButtonText = "前往下载", SecondaryButtonText = "忽略此版本", CloseButtonText = "关闭" };
-        var result = await dialog.ShowAsync();
-        if (result == ContentDialogResult.Primary) await global::Windows.System.Launcher.LaunchUriAsync(new Uri(release.DownloadUrl));
+        var result = await ShowDialogSafe(dialog);
+        if (result == ContentDialogResult.Primary && Uri.TryCreate(release.DownloadUrl, UriKind.Absolute, out var downloadUri)
+            && (downloadUri.Scheme == "https" || downloadUri.Scheme == "http" && downloadUri.IsLoopback))
+            await global::Windows.System.Launcher.LaunchUriAsync(downloadUri);
         if (result == ContentDialogResult.Secondary) AppReleaseService.Ignore(release.Version);
     }
     private void Licenses(StackPanel page)
@@ -73,7 +88,7 @@ internal sealed partial class RuntimeSettingsPages
                     panel.Children.Add(home); panel.Children.Add(license);
                     panel.Children.Add(Action("复制许可证文本", () => { var data = new global::Windows.ApplicationModel.DataTransfer.DataPackage(); data.SetText(entry.Text); global::Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data); }));
                     panel.Children.Add(new TextBlock { Text = entry.Text, FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"), FontSize = 12, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
-                    await new ContentDialog { XamlRoot = page.XamlRoot, Title = entry.Name + " " + entry.Version, Content = new ScrollViewer { Content = panel, MaxHeight = 500 }, CloseButtonText = "关闭" }.ShowAsync();
+                    await ShowDialogSafe(new ContentDialog { XamlRoot = page.XamlRoot, Title = entry.Name + " " + entry.Version, Content = new ScrollViewer { Content = panel, MaxHeight = 500 }, CloseButtonText = "关闭" });
                 });
                 button.Content = new TextBlock { Text = $"{entry.Name} · {entry.Version} · {entry.License}", FontSize = 13, TextWrapping = TextWrapping.Wrap };
                 Add(rows, button);
