@@ -61,10 +61,10 @@ jobs:
       run:
         working-directory: .
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
       - name: Select affected platforms
@@ -80,7 +80,7 @@ jobs:
           options=()
           if [[ "$VERIFY_MIGRATION" == "true" ]]; then options+=(--migration); fi
           python scripts/verify-monorepo.py "${options[@]}" --output artifacts/verification/layout.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: repository-layout
           path: artifacts/verification/layout.json
@@ -94,12 +94,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Verify native Apple test-host signing
         working-directory: .
         run: python3 -B -m unittest discover -s scripts/tests -p test_apple_app_fixture.py -v
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: Resolve Erika version
         id: erika-version
@@ -139,7 +139,7 @@ jobs:
       # spm 步 16m59s vs 暖的 4m21s），这是一次性成本，不能靠 fallback 绕过。
       # 旧 `spm-test-v1` 条目（2665 MiB，含两条路径）因此已无用途，可直接删掉。
       - name: Cache macOS DerivedData
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: apps/apple/.local-build/ci-test
           key: monorepo-mac-dd-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.APPLE_TOOLCHAIN }}-${{ hashFiles('apps/apple/OcPlayer.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'apps/apple/Packages/*/Package.resolved', 'core/bindings/apple/OcPlayerCore/Package.swift') }}
@@ -190,7 +190,7 @@ jobs:
 
       - name: Cache release SPM checkouts (main only)
         if: github.ref == 'refs/heads/main'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             apps/apple/.local-build/release/DerivedData/SourcePackages
@@ -217,7 +217,7 @@ jobs:
 
       - name: Upload Core App parity evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: apple-core-parity-app
           path: artifacts/verification/apple-core/app/*.log
@@ -226,7 +226,7 @@ jobs:
 
       - name: Upload test logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-logs-macos
           path: |
@@ -243,9 +243,9 @@ jobs:
     timeout-minutes: 40
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: aarch64-apple-ios-sim,x86_64-apple-ios
 
@@ -279,7 +279,7 @@ jobs:
       # （条目按 ref 隔离，详见 CHANGELOG `BLD-04` 条）。`-v1-` 是失效旋钮：换 runner 镜像 /
       # Xcode 大版本时 bump。
       - name: Cache iOS DerivedData
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: apps/apple/.local-build/ci-test-ios
           key: monorepo-ios-dd-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.APPLE_TOOLCHAIN }}-${{ hashFiles('apps/apple/OcPlayer.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'apps/apple/Packages/*/Package.resolved', 'core/bindings/apple/OcPlayerCore/Package.swift') }}
@@ -346,7 +346,7 @@ jobs:
 
       - name: Upload test logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-logs-ios
           path: |
@@ -392,7 +392,7 @@ jobs:
               apps/apple/Packages/ErikaKit/.build
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Resolve Erika version
         if: matrix.group == 'playback'
@@ -420,7 +420,7 @@ jobs:
       # Paths and keys are distinct per group. Changing paths makes old cache
       # versions incompatible; the first run compiles these groups from scratch.
       - name: Cache SwiftPM builds
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ matrix.cache-paths }}
           key: spm-groups-v1-${{ matrix.group }}-${{ runner.os }}-${{ runner.arch }}-${{ env.APPLE_TOOLCHAIN }}-${{ hashFiles('apps/apple/OcPlayer.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'apps/apple/Packages/*/Package.resolved', 'core/bindings/apple/OcPlayerCore/Package.swift') }}
@@ -452,10 +452,10 @@ jobs:
           done
 
       # Reuse the package builds from the native run for the real-Core run.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         id: rust
       - name: Cache Core package library build
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: core/target
           key: apple-spm-core-v1-${{ matrix.group }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}
@@ -466,7 +466,7 @@ jobs:
         run: ./scripts/verify-macos-core.sh artifacts/verification/apple-core/packages packages
       - name: Upload Core package parity evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: apple-core-parity-packages-${{ matrix.group }}
           path: artifacts/verification/apple-core/packages/*.log
@@ -483,12 +483,12 @@ jobs:
       run:
         working-directory: .
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         id: rust
         with:
           components: rustfmt
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: core/target
           key: monorepo-core-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}
@@ -508,14 +508,14 @@ jobs:
       run:
         working-directory: .
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         id: rust
         with:
           components: rustfmt
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: core/target
           key: monorepo-apple-core-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}
@@ -523,7 +523,7 @@ jobs:
         run: ./scripts/verify-macos-core.sh artifacts/verification/apple-core/contracts contracts
       - name: Upload Core parity evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: apple-core-parity-contracts
           path: |
@@ -546,14 +546,14 @@ jobs:
       run:
         working-directory: .
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         id: rust
         with:
           targets: aarch64-apple-darwin,aarch64-apple-ios
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: core/target
           key: monorepo-apple-pkg-core-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}
@@ -585,7 +585,7 @@ jobs:
           fi
       - name: Upload candidate packages and evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: apple-package-${{ matrix.platform }}
           path: artifacts/verification/apple-packaging/${{ matrix.platform }}/dist/*

@@ -38,7 +38,7 @@ class ReleasePolicyTests(unittest.TestCase):
 
     def test_apple_release_tests_supply_the_real_core_fixture(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        self.assertIn("dtolnay/rust-toolchain@stable", workflow)
+        self.assertIn("dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable", workflow)
         self.assertIn("targets: aarch64-apple-ios-sim,x86_64-apple-ios", workflow)
         self.assertIn("../../scripts/test-apple-app.sh macos", workflow)
         self.assertIn("../../scripts/test-apple-app.sh ios-simulator", workflow)

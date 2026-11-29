@@ -24,7 +24,7 @@ jobs:
       version: ${{ steps.source.outputs.version }}
       tag: ${{ steps.source.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
       - id: source
@@ -51,7 +51,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: windows-release
           path: artifacts
@@ -66,9 +66,12 @@ jobs:
           set -euo pipefail
           mapfile -t installers < <(find artifacts -name '*-Setup.exe' -type f)
           [[ "${#installers[@]}" == 1 ]] || { echo 'Expected one verified Windows installer' >&2; exit 1; }
+          installer="${installers[0]}"
+          checksum_file="$(dirname "$installer")/SHA256SUMS-windows.txt"
+          (cd "$(dirname "$installer")" && sha256sum "$(basename "$installer")" > "$(basename "$checksum_file")")
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release edit "$RELEASE_TAG" --latest=false
-            gh release upload "$RELEASE_TAG" "${installers[0]}" --clobber
+            gh release upload "$RELEASE_TAG" "$installer" "$checksum_file" --clobber
           else
-            gh release create "$RELEASE_TAG" "${installers[0]}" --verify-tag --target "$SOURCE_COMMIT" --title "OcPlayer Windows ${RELEASE_TAG#windows/}" --generate-notes --latest=false
+            gh release create "$RELEASE_TAG" "$installer" "$checksum_file" --verify-tag --target "$SOURCE_COMMIT" --title "OcPlayer Windows ${RELEASE_TAG#windows/}" --generate-notes --latest=false
           fi

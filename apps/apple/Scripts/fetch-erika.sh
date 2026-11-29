@@ -229,9 +229,13 @@ fetch() { # $1 = 包名
     fi
   fi
   if [[ ! -f "$zip" ]] || ! unzip -tqq "$zip" >/dev/null 2>&1; then
+    if [[ -f "$zip" ]]; then
+      echo "· 缓存 $1.zip 已损坏，清理后重新下载 …"
+      rm -f "$zip"
+    fi
     echo "↓ 下载 $1.zip ($REPO @ $TAG) …"
-    curl -fL --progress-bar -C - -o "$zip" "$url"
-    unzip -tqq "$zip" >/dev/null || { echo "✗ $1.zip 校验失败" >&2; exit 1; }
+    curl -fL --progress-bar -o "$zip" "$url"
+    unzip -tqq "$zip" >/dev/null || { rm -f "$zip"; echo "✗ $1.zip 校验失败" >&2; exit 1; }
   fi
   if [[ -f "$PINNED" ]]; then
     local expected actual
@@ -256,6 +260,9 @@ fetch() { # $1 = 包名
   # awk 取成以 / 开头的字段，令 ^/ 规则对任何绝对路径归档必然误报。
   if zipinfo -1 "$zip" | grep -qE '(^|/)\.\.(/|$)|^/'; then
     echo "✗ $1.zip 含可疑路径（zip-slip），拒绝解包" >&2; exit 1
+  fi
+  if zipinfo -l "$zip" | grep -qE '^l'; then
+    echo "✗ $1.zip 含符号链接条目，拒绝解包" >&2; exit 1
   fi
   unzip -qq "$zip" -d "$WORK"
 }

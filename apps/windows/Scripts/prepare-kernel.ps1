@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$KernelRoot = (Join-Path $PSScriptRoot '..\artifacts\liberika-v0.3.8'),
+    [string]$KernelRoot,
     [ValidateSet('x64','ARM64')][string]$Platform = 'x64',
     [string]$NativeArchiveCache,
     [string]$KernelCargoHome = $env:CARGO_HOME,
@@ -11,6 +11,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $workspace = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $pin = Get-Content -LiteralPath "$workspace\Config\Kernel.version.json" -Raw | ConvertFrom-Json
+if (!$KernelRoot) { $KernelRoot = Join-Path $workspace "artifacts\liberika-$($pin.tag)" }
 $source = [IO.Path]::GetFullPath($KernelRoot)
 function Invoke-Checked([string]$Executable, [string[]]$Arguments) {
     & $Executable @Arguments
@@ -26,7 +27,7 @@ if (!(Test-Path -LiteralPath (Join-Path $source '.git'))) {
     Invoke-Checked git @('-C',$source,'checkout','--detach',$pin.tag)
 }
 if ((& git -C $source rev-parse HEAD).Trim() -ne $pin.commit) { throw "Expected liberika $($pin.tag) commit $($pin.commit)." }
-$patch = Join-Path $PSScriptRoot 'patches\liberika-v0.3.8-windows.patch'
+$patch = Join-Path $PSScriptRoot "patches\liberika-$($pin.tag)-windows.patch"
 $savedErrorActionPreference = $ErrorActionPreference
 try {
     $ErrorActionPreference = 'Continue'

@@ -35,7 +35,7 @@ class MigrationGateTests(unittest.TestCase):
     def test_pinned_kernel_checkout_precedes_dependency_cache_restore(self):
         workflow = (ROOT / ".github/workflows/windows-build.yml").read_text(encoding="utf-8")
         checkout = workflow.index("run: ./scripts/prepare-kernel.ps1 -PrepareOnly")
-        cache = workflow.index("      - uses: actions/cache@v4")
+        cache = workflow.index("      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830")
         dependencies = workflow.index("run: ./scripts/prepare-kernel.ps1\n")
         self.assertLess(checkout, cache)
         self.assertLess(cache, dependencies)

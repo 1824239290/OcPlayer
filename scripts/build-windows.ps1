@@ -14,7 +14,8 @@ $ErrorActionPreference = 'Stop'
 $windowsRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\apps\windows'))
 $parameters = @{} + $PSBoundParameters
 $parameters.CoreRoot = $CoreRoot
-$parameters.KernelRoot = if ($KernelRoot) { $KernelRoot } else { Join-Path $windowsRoot 'artifacts\liberika-v0.3.8' }
+$pin = Get-Content -LiteralPath (Join-Path $windowsRoot 'Config\Kernel.version.json') -Raw | ConvertFrom-Json
+$parameters.KernelRoot = if ($KernelRoot) { $KernelRoot } else { Join-Path $windowsRoot "artifacts\liberika-$($pin.tag)" }
 foreach ($pathName in @('CoreRoot', 'KernelRoot', 'LibClangPath', 'KernelCargoHome')) {
     if ($parameters[$pathName]) { $parameters[$pathName] = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($parameters[$pathName]) }
 }

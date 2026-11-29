@@ -97,20 +97,25 @@ normalize_path() {
     local input="$1"
     # 相对路径先接到调用方给的工作目录上（这里统一用仓库根，见下面用法）。
     [[ "$input" != /* ]] && input="$PWD/$input"
+    local -a raw_parts=()
     local -a parts=()
     local IFS='/'
-    for seg in $input; do
+    read -r -a raw_parts <<< "$input"
+    local seg
+    for seg in ${raw_parts[@]+"${raw_parts[@]}"}; do
         case "$seg" in
             ''|'.') continue ;;
             '..')
                 # 已经在根上就忽略（`/..` == `/`），否则弹一层。
-                (( ${#parts[@]} > 0 )) && unset "parts[${#parts[@]}-1]"
+                if (( ${#parts[@]} > 0 )); then
+                    unset "parts[${#parts[@]}-1]"
+                fi
                 ;;
             *) parts+=("$seg") ;;
         esac
     done
     local out=""
-    for seg in "${parts[@]}"; do out="$out/$seg"; done
+    for seg in ${parts[@]+"${parts[@]}"}; do out="$out/$seg"; done
     printf '%s\n' "${out:-/}"
 }
 

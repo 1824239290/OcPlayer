@@ -11,7 +11,7 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 defaults:
   run:
@@ -38,7 +38,7 @@ jobs:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
@@ -72,14 +72,14 @@ jobs:
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "windows_version=$windows_version" >> "$GITHUB_OUTPUT"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         id: rust
         with:
           components: rustfmt
           targets: aarch64-apple-ios-sim,x86_64-apple-ios
 
       - name: Cache Rust Core builds
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: core/target
           key: monorepo-core-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}
@@ -107,7 +107,7 @@ jobs:
       # 同 test.yml：key 去掉 github.sha，并用 `spm-release-` 前缀与 test.yml 的块区分
       # （两者缓存路径不同，key 相同会互相顶掉）。
       - name: Cache SwiftPM builds
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             apps/apple/.local-build/ci-release-test
@@ -118,7 +118,7 @@ jobs:
             monorepo-spm-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.APPLE_TOOLCHAIN }}-
 
       - name: Cache iOS DerivedData
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: apps/apple/.local-build/ci-release-test-ios
           key: monorepo-ios-release-dd-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.APPLE_TOOLCHAIN }}-${{ hashFiles('apps/apple/OcPlayer.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'apps/apple/Packages/*/Package.resolved', 'core/bindings/apple/OcPlayerCore/Package.swift') }}
@@ -178,7 +178,7 @@ jobs:
 
       - name: Upload Core verification logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-core-logs
           path: |
@@ -191,23 +191,25 @@ jobs:
     needs: tests
     runs-on: macos-26
     timeout-minutes: 60
+    permissions:
+      contents: write
     env:
       RELEASE_TAG: ${{ needs.tests.outputs.tag }}
 
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.tests.outputs.commit }}
           fetch-depth: 0
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         id: rust
         with:
           targets: aarch64-apple-darwin
 
       - name: Cache Rust Core builds
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: core/target
           key: monorepo-core-macos-pkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}
@@ -262,7 +264,7 @@ jobs:
       #   它 resolve 一次并把两个平台的 checkouts 写进同一条 `spm-release-v1-…`。
       # 两个 job 用**同一个 key**（同一条里放两个 path），因为播种步骤一次写两份。
       - name: Restore SPM checkouts
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           # ⚠️ **path 列表必须与播种步骤逐字一致**。
           #
@@ -297,7 +299,7 @@ jobs:
         run: Scripts/package-macos.sh "$RELEASE_TAG"
 
       - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: OcPlayer-${{ env.RELEASE_TAG }}-macOS-arm64
           path: apps/apple/dist/*
@@ -352,23 +354,25 @@ jobs:
     needs: [tests, macos]
     runs-on: macos-26
     timeout-minutes: 60
+    permissions:
+      contents: write
     env:
       RELEASE_TAG: ${{ needs.tests.outputs.tag }}
 
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.tests.outputs.commit }}
           fetch-depth: 0
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         id: rust
         with:
           targets: aarch64-apple-ios
 
       - name: Cache Rust Core builds
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: core/target
           key: monorepo-core-ios-pkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}
@@ -406,7 +410,7 @@ jobs:
 
       # `BLD-03`：同 macOS —— 只缓存 checkouts，key 不带 sha 以便从 `main` 播种。
       - name: Restore SPM checkouts
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           # path 列表与 macos job / 播种步骤**逐字一致**（见 macos job 那段注释：
           # version 是 path 列表的哈希，不一致就必然 miss）。
@@ -435,7 +439,7 @@ jobs:
         run: Scripts/package-ios.sh "$RELEASE_TAG"
 
       - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: OcPlayer-${{ env.RELEASE_TAG }}-iOS
           path: apps/apple/dist/*
@@ -468,7 +472,7 @@ jobs:
     env:
       RELEASE_TAG: ${{ needs.tests.outputs.tag }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: OcPlayer-${{ env.RELEASE_TAG }}-Windows-x64
           path: artifacts

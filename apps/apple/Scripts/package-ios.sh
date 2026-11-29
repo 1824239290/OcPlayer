@@ -100,7 +100,14 @@ if [[ -n "${OCP_IOS_CORE_XCFRAMEWORK_PATH:-}" ]]; then
         echo "Missing iOS Rust Core XCFramework: $OCP_IOS_CORE_XCFRAMEWORK_PATH" >&2
         exit 1
     fi
-    if [[ ! -d "$CORE_VENDOR_XCF" ]]; then
+    if [[ -e "$CORE_VENDOR_XCF" ]]; then
+        existing_real="$(cd "$CORE_VENDOR_XCF" 2>/dev/null && pwd -P || true)"
+        override_real="$(cd "$OCP_IOS_CORE_XCFRAMEWORK_PATH" && pwd -P)"
+        if [[ "$existing_real" != "$override_real" ]]; then
+            echo "Refusing to ignore explicit OCP_IOS_CORE_XCFRAMEWORK_PATH while $CORE_VENDOR_XCF already exists; remove $CORE_VENDOR_XCF first" >&2
+            exit 1
+        fi
+    else
         mkdir -p "$(dirname "$CORE_VENDOR_XCF")"
         cp -R "$OCP_IOS_CORE_XCFRAMEWORK_PATH" "$CORE_VENDOR_XCF"
         CREATED_CORE_XCF=1
