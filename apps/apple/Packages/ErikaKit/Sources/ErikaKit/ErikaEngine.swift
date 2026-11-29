@@ -79,6 +79,10 @@ public final class ErikaEngine: PlaybackEngine, @unchecked Sendable {
     /// 与 `_deferredSurface` 存 `PlatformView` 是同一套处理：锁只保护槽位，
     /// 真正使用指针只在主 actor 里（`RenderLoop.start`）。
     private weak var _attachedView: PlatformView?
+    /// 强持有已交给内核的 `CAMetalLayer`，避免 `open()` 期间延迟 `detach()` 时
+    /// SwiftUI 提前释放 `MetalHostView` 导致底层持悬垂指针（UAF）。
+    /// 仅在成功 `detachSurface()` 或引擎释放后放手，并统一回到主线程释放。
+    private var _attachedMetalLayer: CAMetalLayer?
 
     private func storedAttachedView() -> PlatformView? {
         backgroundLock.lock()
@@ -93,6 +97,47 @@ public final class ErikaEngine: PlaybackEngine, @unchecked Sendable {
         backgroundLock.unlock()
     }
 
+    private func setAttachedMetalLayer(_ layer: CAMetalLayer?) {
+        backgroundLock.lock()
+        let previous = _attachedMetalLayer
+        _attachedMetalLayer = layer
+        backgroundLock.unlock()
+        if let previous, previous !== layer {
+            Self.releaseMetalLayerOnMain(previous)
+        }
+    }
+
+    private func takeAttachedMetalLayer() -> CAMetalLayer? {
+        backgroundLock.lock()
+        let layer = _attachedMetalLayer
+        _attachedMetalLayer = nil
+        backgroundLock.unlock()
+        return layer
+    }
+
+    private static func releaseMetalLayerOnMain(_ layer: CAMetalLayer?) {
+        guard let layer else { return }
+        if Thread.isMainThread {
+            withExtendedLifetime(layer) {}
+        } else {
+            let box = UncheckedSendableBox(value: layer)
+            DispatchQueue.main.async {
+                withExtendedLifetime(box.value) {}
+            }
+        }
+    }
+
+    /// 仅供单测校验当前是否仍持有挂载视图/layer 引用。
+    var hasAttachedViewForTesting: Bool {
+        storedAttachedView() != nil
+    }
+
+    var hasRetainedMetalLayerForTesting: Bool {
+        backgroundLock.lock()
+        defer { backgroundLock.unlock() }
+        return _attachedMetalLayer != nil
+    }
+
     // MARK: open 让位契约（改 open / stop / detach 前先读）
 
     /// open 长持主锁期间的让位状态。**独立小锁，绝不与主锁嵌套获取**——
@@ -105,15 +150,24 @@ public final class ErikaEngine: PlaybackEngine, @unchecked Sendable {
     /// open 期间收到的 surface 操作（attach / resize / detach 后写胜出），
     /// open 收尾按最终意图补做一次。detach 与 attach/resize 互斥覆盖。
     private var _deferredSurface: DeferredSurfaceUpdate?
+    /// open 期间登记了 `.detach` 且尚未在 `finishOpening()` 补做完：
+    /// 渲染线程据此在 `open()` 释放主锁到 `renderLoop.stop()` 的空窗跳过 `renderTick`。
+    private var _detachPending = false
     /// open 收尾是否补做过让位的 stop / detach（即这次 open 的成果已被放弃）。
     /// 宿主用它决定是否跳过后续的 play / 参数设置（stop 之后 play 会重头播）。
     private var _openingInterrupted = false
 
+    private var isDetachPending: Bool {
+        yieldLock.lock()
+        defer { yieldLock.unlock() }
+        return _detachPending
+    }
+
 /// open 期间登记的 surface 操作。
 private struct DeferredSurfaceUpdate {
     enum Op {
-        /// layer 已由视图创建，token 与几何一起延后交给内核。
-        case attach(view: PlatformView, layerToken: UInt64)
+        /// layer 已由视图创建，强持有 layer 与 token 及几何一起延后交给内核。
+        case attach(view: PlatformView, layer: CAMetalLayer, layerToken: UInt64)
         case resize
         case detach
     }
@@ -256,6 +310,8 @@ private struct UncheckedSendableBox<T>: @unchecked Sendable {
         renderLoop.stop()
         // 后台档的定时器要显式取消：handler 虽是 weak self，但定时器本身会活到 cancel。
         stopBackgroundTimer()
+        try? presenter.detachSurface()
+        Self.releaseMetalLayerOnMain(takeAttachedMetalLayer())
         continuation.finish()
     }
 
@@ -279,7 +335,7 @@ private struct UncheckedSendableBox<T>: @unchecked Sendable {
     func attach(to view: PlatformView, layer: CAMetalLayer,
                 pixelWidth: Int, pixelHeight: Int, scale: Double) throws {
         let raw = UInt64(UInt(bitPattern: Unmanaged.passUnretained(layer).toOpaque()))
-        if deferSurfaceDuringOpen(.attach(view: view, layerToken: raw),
+        if deferSurfaceDuringOpen(.attach(view: view, layer: layer, layerToken: raw),
                                   pixelWidth: pixelWidth, pixelHeight: pixelHeight, scale: scale) {
             return
         }
@@ -295,6 +351,7 @@ private struct UncheckedSendableBox<T>: @unchecked Sendable {
             throw error
         }
         PlaybackLog.info("attach 成功 size=\(pixelWidth)x\(pixelHeight) scale=\(scale)")
+        setAttachedMetalLayer(layer)
         setAttachedView(view)
         renderLoop.start(on: view)
     }
@@ -336,6 +393,7 @@ private struct UncheckedSendableBox<T>: @unchecked Sendable {
         setAttachedView(nil)
         do {
             try withLock { try presenter.detachSurface() }
+            Self.releaseMetalLayerOnMain(takeAttachedMetalLayer())
             PlaybackLog.info("detach surface 成功")
             return true
         } catch {
@@ -353,26 +411,28 @@ private struct UncheckedSendableBox<T>: @unchecked Sendable {
         defer { yieldLock.unlock() }
         guard _isOpening else { return false }
         switch op {
-        case .attach(let view, let layerToken):
+        case .attach(let view, let layer, let layerToken):
+            _detachPending = false
             _deferredSurface = DeferredSurfaceUpdate(
-                op: .attach(view: view, layerToken: layerToken),
+                op: .attach(view: view, layer: layer, layerToken: layerToken),
                 pixelWidth: pixelWidth,
                 pixelHeight: pixelHeight,
                 scale: scale
             )
         case .resize:
-            if let current = _deferredSurface, case .attach(let view, let layerToken) = current.op {
+            if let current = _deferredSurface, case .attach(let view, let layer, let layerToken) = current.op {
                 // 关键修复：open 期间视图先 attach 再 layout 触发 resize，
-                // 后续的 resize 必须继承已有的 view 和 layerToken，只更新几何尺寸，
+                // 后续的 resize 必须继承已有的 view、layer 和 layerToken，只更新几何尺寸，
                 // 绝不能把 .attach 冲掉替换成纯 .resize！
                 // 否则 view 和 layerToken 丢失，收尾无法挂载 layer 和启动渲染循环。
                 _deferredSurface = DeferredSurfaceUpdate(
-                    op: .attach(view: view, layerToken: layerToken),
+                    op: .attach(view: view, layer: layer, layerToken: layerToken),
                     pixelWidth: pixelWidth,
                     pixelHeight: pixelHeight,
                     scale: scale
                 )
             } else {
+                _detachPending = false
                 _deferredSurface = DeferredSurfaceUpdate(
                     op: .resize,
                     pixelWidth: pixelWidth,
@@ -381,6 +441,7 @@ private struct UncheckedSendableBox<T>: @unchecked Sendable {
                 )
             }
         case .detach:
+            _detachPending = true
             _deferredSurface = DeferredSurfaceUpdate(
                 op: .detach,
                 pixelWidth: 0,
@@ -398,6 +459,7 @@ private struct UncheckedSendableBox<T>: @unchecked Sendable {
         _isOpening = true
         _pendingStop = false
         _deferredSurface = nil
+        _detachPending = false
         _openingInterrupted = false
         yieldLock.unlock()
     }
@@ -423,9 +485,17 @@ private struct UncheckedSendableBox<T>: @unchecked Sendable {
             interruptedBySurface = true
         } else {
             interruptedBySurface = false
+            _detachPending = false
         }
         _openingInterrupted = pendingStop || interruptedBySurface
         yieldLock.unlock()
+        defer {
+            if interruptedBySurface {
+                yieldLock.lock()
+                _detachPending = false
+                yieldLock.unlock()
+            }
+        }
 
         if pendingStop {
             PlaybackLog.info("open 让位收尾：补 stop")
@@ -436,14 +506,20 @@ private struct UncheckedSendableBox<T>: @unchecked Sendable {
         case .detach:
             PlaybackLog.info("open 让位收尾：补 detach")
             renderLoop.stop()
-            try? withLock { try presenter.detachSurface() }
+            setAttachedView(nil)
+            do {
+                try withLock { try presenter.detachSurface() }
+                Self.releaseMetalLayerOnMain(takeAttachedMetalLayer())
+            } catch {
+                PlaybackLog.error("open 让位收尾补 detach 失败 error=\(error)")
+            }
         case .resize:
             PlaybackLog.info("open 让位收尾：补 resize \(surface.pixelWidth)x\(surface.pixelHeight)")
             try? withLock {
                 try presenter.resizeSurface(pixelWidth: surface.pixelWidth,
                                             pixelHeight: surface.pixelHeight, scale: surface.scale)
             }
-        case .attach(let view, let layerToken):
+        case .attach(let view, let layer, let layerToken):
             PlaybackLog.info("open 让位收尾：补 attach \(surface.pixelWidth)x\(surface.pixelHeight) scale=\(surface.scale)")
             do {
                 try withLock {
@@ -460,6 +536,7 @@ private struct UncheckedSendableBox<T>: @unchecked Sendable {
             // Sendable,但真实访问被 @MainActor 闭环限定,盒子只为过并发检查。
             let viewBox = UncheckedSendableBox(value: view)
             let loopBox = UncheckedSendableBox(value: renderLoop)
+            setAttachedMetalLayer(layer)
             setAttachedView(view)
             Task { @MainActor in
                 // **必须复核 surface 还是不是我们刚挂上的那个。**
@@ -1197,6 +1274,9 @@ private struct UncheckedSendableBox<T>: @unchecked Sendable {
         //  - 后台档期间若还有 render_tick 在跑（例如期间重新 attach 起了渲染线程），
         //    放行等于把刚挂起的解码立刻解开，这一档就白切了。
         guard audioOnly == isBackgroundAudioOnly else { return }
+        // open 期间已有 `.detach` 等待补做：跳过 renderTick，避免在 open 解锁与
+        // finishOpening() 停止渲染线程之间的空窗期继续提交帧。
+        if !audioOnly && isDetachPending { return }
         var pending: [PlayerEvent] = []
         // 锁内只攒失败、不落盘；`emitFailures` 在 unlock 之后统一发。见 `RenderFailure`。
         var failures: [RenderFailure] = []
