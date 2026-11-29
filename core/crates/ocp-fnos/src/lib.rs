@@ -902,9 +902,7 @@ impl<T: HttpTransport> FnOsClient<T> {
                     }
                 }
                 let total_known = data.total.filter(|&t| t >= 0).map(|t| t as usize);
-                if batch_len < PAGE_SIZE as usize
-                    || total_known.is_some_and(|t| fetched >= t)
-                {
+                if batch_len < PAGE_SIZE as usize || total_known.is_some_and(|t| fetched >= t) {
                     break;
                 }
             }
@@ -937,13 +935,23 @@ impl<T: HttpTransport> FnOsClient<T> {
                 body
             };
             let first: ItemListData = self
-                .request(Method::POST, "/item/list", &[], Some(make_body(page)), None, true)
+                .request(
+                    Method::POST,
+                    "/item/list",
+                    &[],
+                    Some(make_body(page)),
+                    None,
+                    true,
+                )
                 .await?;
             let total_record_count = first.total;
             let mut combined = first.list;
-            if offset > 0 && combined.len() == limit as usize {
-                if let Ok(second) = self
-                    .request::<ItemListData>(
+            if offset > 0
+                && combined.len() == limit as usize
+                && total_record_count.is_none_or(|t| page.saturating_mul(limit) < t)
+            {
+                let second: ItemListData = self
+                    .request(
                         Method::POST,
                         "/item/list",
                         &[],
@@ -951,10 +959,8 @@ impl<T: HttpTransport> FnOsClient<T> {
                         None,
                         true,
                     )
-                    .await
-                {
-                    combined.extend(second.list);
-                }
+                    .await?;
+                combined.extend(second.list);
             }
             let items: Vec<MediaItem> = combined
                 .iter()

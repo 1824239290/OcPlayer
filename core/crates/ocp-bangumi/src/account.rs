@@ -129,7 +129,8 @@ impl Account {
                 }
                 // Only clear pending_state when the state matches so a stray or
                 // forged callback cannot abort an in-flight login attempt.
-                let accepted = !expired && self.pending_state.as_deref() == Some(req.state.as_str());
+                let accepted =
+                    !expired && self.pending_state.as_deref() == Some(req.state.as_str());
                 if accepted {
                     self.pending_state = None;
                     self.pending_state_created_at = None;
@@ -217,6 +218,7 @@ impl Account {
                 self.exchange = self.exchange.wrapping_add(1);
                 self.retire_refresh();
                 self.pending_state = None;
+                self.pending_state_created_at = None;
                 json!({"accepted":true,"generation":self.generation,"cancelRefresh":true,
                     "cancelRequests":true,"invalidateSession":true})
             }

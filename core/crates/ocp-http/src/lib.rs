@@ -524,7 +524,12 @@ impl<T: HttpTransport> HttpClient<T> {
                             *retryable = false;
                         }
                     }
-                    if preserve_status && (!error.retryable() || attempt + 1 >= attempts) {
+                    let retry_after_exceeded = error
+                        .retry_after()
+                        .is_some_and(|delay| delay > MAX_RETRY_AFTER_SLEEP);
+                    if preserve_status
+                        && (!error.retryable() || retry_after_exceeded || attempt + 1 >= attempts)
+                    {
                         return Ok(response);
                     }
                     // Read only a bounded error payload; never include the request URL.

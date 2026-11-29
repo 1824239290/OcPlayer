@@ -244,24 +244,26 @@ impl BangumiClient {
             .await?)
     }
 
-fn is_allowed_bangumi_origin(base: &Url, target: &Url) -> bool {
-    if target.origin() == base.origin() {
-        return true;
-    }
-    if target.scheme() != base.scheme() || target.port_or_known_default() != base.port_or_known_default() {
-        return false;
-    }
-    match (base.host_str(), target.host_str()) {
-        (Some(bh), Some(th)) => {
-            let bh = bh.to_ascii_lowercase();
-            let th = th.to_ascii_lowercase();
-            let base_root = bh.strip_prefix("api.").or_else(|| bh.strip_prefix("next."));
-            let target_root = th.strip_prefix("api.").or_else(|| th.strip_prefix("next."));
-            base_root.is_some() && base_root == target_root
+    fn is_allowed_bangumi_origin(base: &Url, target: &Url) -> bool {
+        if target.origin() == base.origin() {
+            return true;
         }
-        _ => false,
+        if target.scheme() != base.scheme()
+            || target.port_or_known_default() != base.port_or_known_default()
+        {
+            return false;
+        }
+        match (base.host_str(), target.host_str()) {
+            (Some(bh), Some(th)) => {
+                let bh = bh.to_ascii_lowercase();
+                let th = th.to_ascii_lowercase();
+                let base_root = bh.strip_prefix("api.").or_else(|| bh.strip_prefix("next."));
+                let target_root = th.strip_prefix("api.").or_else(|| th.strip_prefix("next."));
+                base_root.is_some() && base_root == target_root
+            }
+            _ => false,
+        }
     }
-}
 
     /// Complete response projection for Apple credential lifecycle and p1 APIs.
     /// URL and per-request headers are supplied by the host after mirror selection.
@@ -346,11 +348,8 @@ fn is_allowed_bangumi_origin(base: &Url, target: &Url) -> bool {
                     .map(|value| (key.to_string(), value.to_owned()))
             })
             .collect();
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|error| ocp_http::HttpError::Decode(error.without_url()))?;
-        let body = String::from_utf8(bytes.to_vec())
+        let bytes = ocp_http::read_bounded_bytes(response, ocp_http::MAX_RESPONSE_BYTES).await?;
+        let body = String::from_utf8(bytes)
             .map_err(|error| BangumiError::Request(format!("response is not UTF-8: {error}")))?;
         Ok(serde_json::json!({ "status": status, "headers": headers, "body": body }))
     }

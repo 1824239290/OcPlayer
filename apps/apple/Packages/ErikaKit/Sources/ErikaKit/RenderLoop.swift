@@ -59,13 +59,13 @@ final class RenderLoop {
         let installed = stateLock.withLock { () -> Bool in
             guard self.thread == nil else { return false }
             self.thread = renderThread
+            renderThread.start()
             return true
         }
         guard installed else {
             link.invalidate()
             return
         }
-        renderThread.start()
     }
 
     /// 帧率档位。`setTier` 可从任意线程调用，实际生效在渲染线程的下一帧。

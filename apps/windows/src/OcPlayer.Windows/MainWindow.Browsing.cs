@@ -165,22 +165,10 @@ public sealed partial class MainWindow
         return _pageLayout.Scroll(panel, new Thickness(52, 20, 52, 36));
     }
     private ServerProfile? _loginProfile;
-    private readonly SemaphoreSlim _dialogGate = new(1, 1);
     private async Task<ContentDialogResult?> ShowDialogAsync(ContentDialog dialog)
     {
         if (_closing || dialog.XamlRoot is null) return null;
-        await _dialogGate.WaitAsync();
-        try
-        {
-            if (_closing || dialog.XamlRoot is null) return null;
-            return await dialog.ShowAsync();
-        }
-        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException)
-        {
-            AppDiagnostics.Write("warning", "显示对话框失败：" + ex.Message);
-            return null;
-        }
-        finally { _dialogGate.Release(); }
+        return await Features.RuntimeSettingsPages.ShowDialogSafe(dialog);
     }
     private async Task<bool> Confirm(string title, string message, string action = "删除") => await ShowDialogAsync(new ContentDialog
     { XamlRoot = Root.XamlRoot, Title = title, Content = message, PrimaryButtonText = action, CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close }) == ContentDialogResult.Primary;

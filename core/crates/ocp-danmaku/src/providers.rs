@@ -93,9 +93,10 @@ pub(crate) fn decode_response<T: serde::de::DeserializeOwned>(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
-    let base_nonce = nanos
-        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ NONCE_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+    let base_nonce = nanos.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ NONCE_SEQ
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_mul(0xBF58_476D_1CE4_E5B9)
         ^ (bytes.as_ptr() as usize as u64);
     for attempt in 0..16u64 {
         let nonce = base_nonce.wrapping_add(attempt.wrapping_mul(0x94D0_49BB_1331_11EB));

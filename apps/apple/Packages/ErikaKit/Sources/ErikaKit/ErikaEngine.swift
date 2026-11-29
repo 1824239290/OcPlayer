@@ -407,11 +407,17 @@ private struct UncheckedSendableBox<T>: @unchecked Sendable {
     /// open 在飞时登记 surface 操作；返回 true 表示已登记（调用方立即返回，不碰主锁）。
     private func deferSurfaceDuringOpen(_ op: DeferredSurfaceUpdate.Op,
                                         pixelWidth: Int, pixelHeight: Int, scale: Double) -> Bool {
+        var displacedLayer: CAMetalLayer?
         yieldLock.lock()
-        defer { yieldLock.unlock() }
-        guard _isOpening else { return false }
+        guard _isOpening else {
+            yieldLock.unlock()
+            return false
+        }
         switch op {
         case .attach(let view, let layer, let layerToken):
+            if let existing = _deferredSurface, case .attach(_, let previousLayer, _) = existing.op, previousLayer !== layer {
+                displacedLayer = previousLayer
+            }
             _detachPending = false
             _deferredSurface = DeferredSurfaceUpdate(
                 op: .attach(view: view, layer: layer, layerToken: layerToken),
@@ -441,6 +447,9 @@ private struct UncheckedSendableBox<T>: @unchecked Sendable {
                 )
             }
         case .detach:
+            if let existing = _deferredSurface, case .attach(_, let previousLayer, _) = existing.op {
+                displacedLayer = previousLayer
+            }
             _detachPending = true
             _deferredSurface = DeferredSurfaceUpdate(
                 op: .detach,
@@ -449,6 +458,8 @@ private struct UncheckedSendableBox<T>: @unchecked Sendable {
                 scale: 0
             )
         }
+        yieldLock.unlock()
+        Self.releaseMetalLayerOnMain(displacedLayer)
         return true
     }
 
@@ -528,6 +539,7 @@ private struct UncheckedSendableBox<T>: @unchecked Sendable {
                 }
             } catch {
                 PlaybackLog.error("open 让位收尾补 attach 失败 error=\(error)")
+                Self.releaseMetalLayerOnMain(layer)
                 continuation.yield(.failed(code: (error as? ErikaError).map { Int32(bitPattern: $0.status.rawValue) } ?? 0,
                                            message: "画面挂载失败：\(error)"))
                 return

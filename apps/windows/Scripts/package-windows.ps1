@@ -107,7 +107,6 @@ if ($receipt.configuration -ne 'Release') { throw 'Native DLLs must be built in 
 if ((Get-FileHash -LiteralPath (Join-Path $publishDirectory 'ocp_ffi.dll')).Hash -ne $receipt.coreSha256 -or
     (Get-FileHash -LiteralPath (Join-Path $publishDirectory 'erika_capi.dll')).Hash -ne $receipt.erikaSha256) { throw 'Native DLL hashes do not match the build receipt.' }
 $receipt.PSObject.Properties.Remove('kernelRoot')
-$receipt | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $receiptPath -Encoding utf8
 if (!$VcRuntimeDirectory) {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     if (!(Test-Path -LiteralPath $vswhere)) { throw 'Pass -VcRuntimeDirectory pointing to the official MSVC v14 release CRT directory.' }
@@ -146,7 +145,10 @@ if ($CertificateThumbprint) {
             Invoke-Checked $signTool @('sign', '/sha1', $CertificateThumbprint, '/fd', 'SHA256', '/tr', $TimestampUrl, '/td', 'SHA256', $binaryPath)
         }
     }
+    $receipt.coreSha256 = (Get-FileHash -LiteralPath (Join-Path $publishDirectory 'ocp_ffi.dll')).Hash
+    $receipt.erikaSha256 = (Get-FileHash -LiteralPath (Join-Path $publishDirectory 'erika_capi.dll')).Hash
 }
+$receipt | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $receiptPath -Encoding utf8
 $installerBaseName = "OcPlayer-$Version-$Platform($BuildNumber)-Setup"
 $installer = Join-Path $OutputDirectory "$installerBaseName.exe"
 $builtinChineseIsl = Join-Path (Split-Path -Parent $iscc) 'Languages\ChineseSimplified.isl'

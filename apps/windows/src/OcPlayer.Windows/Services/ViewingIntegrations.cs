@@ -106,7 +106,8 @@ internal sealed partial class ViewingIntegrations
     }
     public async Task ConnectMoviePilot(string address, string username, string password, CancellationToken token, bool rememberPassword = false)
     {
-        var revision = Interlocked.Increment(ref _moviePilotRevision);
+        long revision;
+        lock (_moviePilotGate) revision = Interlocked.Increment(ref _moviePilotRevision);
         SetPreference("moviepilot.rememberPassword", rememberPassword ? "true" : "false");
         address = MediaServer.NormalizeAddress(address) + "/";
         if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password)) throw new ArgumentException("请输入账号和密码。");

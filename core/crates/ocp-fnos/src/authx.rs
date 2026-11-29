@@ -121,7 +121,9 @@ pub fn image_url(
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         let parsed = Url::parse(trimmed).map_err(|e| FnOsError::InvalidProfile(e.to_string()))?;
         if !parsed.username().is_empty() || parsed.password().is_some() {
-            return Err(FnOsError::InvalidProfile("image URL must not contain userinfo".into()));
+            return Err(FnOsError::InvalidProfile(
+                "image URL must not contain userinfo".into(),
+            ));
         }
         return Ok(parsed);
     }

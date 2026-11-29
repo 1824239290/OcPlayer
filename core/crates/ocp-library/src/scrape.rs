@@ -62,7 +62,8 @@ impl Store {
             if run.status != "running" {
                 if run.language != language {
                     self.change_scrape_language(&run, language)?;
-                } else if refresh {
+                }
+                if refresh {
                     let tx = rusqlite::Transaction::new_unchecked(
                         &self.db,
                         rusqlite::TransactionBehavior::Immediate,

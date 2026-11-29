@@ -24,7 +24,7 @@ internal sealed record TmdbPreferences(string ApiKey = "", string Language = "zh
         if (!Uri.TryCreate(input, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")
             || uri.Host.Length == 0 || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
             throw new ArgumentException("请输入有效的 HTTP(S) 根地址，不含账号、查询参数或片段。");
-        if (uri.Scheme == "http" && !IsLocalOrPrivateHost(uri.Host))
+        if (uri.Scheme == "http" && !IsLocalOrPrivateHost(uri.DnsSafeHost))
             throw new ArgumentException("公网 TMDB 镜像必须使用 HTTPS。");
         var path = uri.AbsolutePath.TrimEnd('/');
         if (image) path = System.Text.RegularExpressions.Regex.Replace(path, @"/(?:w\d+|h\d+|original)(?:/.*)?$", "");
@@ -38,6 +38,7 @@ internal sealed record TmdbPreferences(string ApiKey = "", string Language = "zh
             || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
             return true;
         if (!System.Net.IPAddress.TryParse(host, out var ip)) return false;
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
         if (System.Net.IPAddress.IsLoopback(ip)) return true;
         var bytes = ip.GetAddressBytes();
         if (bytes.Length == 4)

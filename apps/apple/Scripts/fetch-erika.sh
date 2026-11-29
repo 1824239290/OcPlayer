@@ -258,10 +258,10 @@ fetch() { # $1 = 包名
   # zip-slip 防护：条目路径带 .. 或绝对路径 = 解包逃逸，拒绝。
   # 用 zipinfo -1 只取条目名：unzip -l 的 "Archive: /abs/path.zip" 头行会被
   # awk 取成以 / 开头的字段，令 ^/ 规则对任何绝对路径归档必然误报。
-  if zipinfo -1 "$zip" | grep -qE '(^|/)\.\.(/|$)|^/'; then
+  if zipinfo -1 "$zip" | grep -E '(^|/)\.\.(/|$)|^/' >/dev/null; then
     echo "✗ $1.zip 含可疑路径（zip-slip），拒绝解包" >&2; exit 1
   fi
-  if zipinfo -l "$zip" | grep -qE '^l'; then
+  if zipinfo -l "$zip" | grep -E '^l' >/dev/null; then
     echo "✗ $1.zip 含符号链接条目，拒绝解包" >&2; exit 1
   fi
   unzip -qq "$zip" -d "$WORK"

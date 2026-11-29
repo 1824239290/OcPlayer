@@ -40,7 +40,7 @@ internal static class SettingsBackup
         var data = PlaybackSession.Require(core.Client.Call("settings.backup.decode", new { inputBase64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(json)) }));
         using var canonical = JsonDocument.Parse(Json.Text(data, "backupJSON")); var root = canonical.RootElement;
         using var original = JsonDocument.Parse(json); var windows = Json.Get(original.RootElement, "windows");
-        var p = RuntimeSettings.Current; var d = core.Danmaku.Settings.Current; var t = core.Tmdb.Settings.Current;
+        var p = RuntimeSettings.Current; var originalDanmaku = core.Danmaku.Settings.Current; var d = originalDanmaku; var t = core.Tmdb.Settings.Current;
         var playback = Json.Get(root, "playback"); var danmaku = Json.Get(root, "danmaku"); var tmdb = Json.Get(root, "tmdb"); var mirror = Json.Get(root, "mirror");
         static bool Bool(JsonElement node, string key, bool fallback) => Json.Get(node, key).ValueKind is JsonValueKind.True or JsonValueKind.False ? Json.Get(node, key).GetBoolean() : fallback;
         static string Text(JsonElement node, string key, string fallback) => Json.Get(node, key).ValueKind == JsonValueKind.String ? Json.Text(node, key) : fallback;
@@ -59,10 +59,16 @@ internal static class SettingsBackup
             NetworkBufferMiB = (int)Number(playback, "httpReadAheadMiB", 0) is var ahead && ahead == 0 ? 2 : ahead,
             BackBufferMiB = (int)Number(playback, "httpBackBufferMiB", 0) is var back && back == 0 ? 16 : back
         };
-        if (danmaku.ValueKind == JsonValueKind.Object) d = d with { Enabled = Bool(danmaku, "danmakuEnabled", d.Enabled), AutoLoad = Bool(danmaku, "autoLoad", d.AutoLoad),
-            FontSize = Number(danmaku, "fontSize", d.FontSize), Opacity = Number(danmaku, "opacity", d.Opacity), DisplayArea = Number(danmaku, "displayArea", d.DisplayArea),
-            OutlineWidth = Number(danmaku, "outlineWidth", d.OutlineWidth), ShadowStyle = (int)Number(danmaku, "shadowStyle", d.ShadowStyle),
-            BlockTop = Bool(danmaku, "blockTop", d.BlockTop), BlockBottom = Bool(danmaku, "blockBottom", d.BlockBottom), BlockScroll = Bool(danmaku, "blockScroll", d.BlockScroll), GatewayUrl = Text(danmaku, "dandanplayGatewayURL", d.GatewayUrl) };
+        if (danmaku.ValueKind == JsonValueKind.Object)
+        {
+            var incomingGateway = Text(danmaku, "dandanplayGatewayURL", originalDanmaku.GatewayUrl);
+            var sameGateway = string.Equals(incomingGateway.Trim(), originalDanmaku.GatewayUrl.Trim(), StringComparison.OrdinalIgnoreCase);
+            d = d with { Enabled = Bool(danmaku, "danmakuEnabled", d.Enabled), AutoLoad = Bool(danmaku, "autoLoad", d.AutoLoad),
+                FontSize = Number(danmaku, "fontSize", d.FontSize), Opacity = Number(danmaku, "opacity", d.Opacity), DisplayArea = Number(danmaku, "displayArea", d.DisplayArea),
+                OutlineWidth = Number(danmaku, "outlineWidth", d.OutlineWidth), ShadowStyle = (int)Number(danmaku, "shadowStyle", d.ShadowStyle),
+                BlockTop = Bool(danmaku, "blockTop", d.BlockTop), BlockBottom = Bool(danmaku, "blockBottom", d.BlockBottom), BlockScroll = Bool(danmaku, "blockScroll", d.BlockScroll),
+                GatewayUrl = incomingGateway, ApiKey = sameGateway ? originalDanmaku.ApiKey : "" };
+        }
         if (tmdb.ValueKind == JsonValueKind.Object) t = t with { ApiKey = Text(tmdb, "apiKey", t.ApiKey), Language = Text(tmdb, "language", t.Language),
             PreferText = Bool(tmdb, "preferText", t.PreferText), ReplaceImages = Bool(tmdb, "replaceImages", t.ReplaceImages), ShowMissingEpisodes = Bool(tmdb, "showPlaceholders", t.ShowMissingEpisodes) };
         if (mirror.ValueKind == JsonValueKind.Object) t = t with { UseMirror = Bool(mirror, "tmdbEnabled", t.UseMirror), ApiMirror = Text(mirror, "tmdbAPIBaseURL", t.ApiMirror), ImageMirror = Text(mirror, "tmdbImageBaseURL", t.ImageMirror) };
@@ -72,7 +78,6 @@ internal static class SettingsBackup
         var integrations = core.Integrations.ExportPreferences();
         if (general.ValueKind == JsonValueKind.Object) { integrations["bangumi.enabled"] = Bool(general, "bangumiEnabled", true) ? "true" : "false"; integrations["moviepilot.enabled"] = Bool(general, "moviepilotEnabled", true) ? "true" : "false"; }
         if (mirror.ValueKind == JsonValueKind.Object) { integrations["bangumi.mirror.enabled"] = Bool(mirror, "bangumiEnabled", false) ? "true" : "false"; integrations["bangumi.mirror.root"] = Text(mirror, "bangumiRootDomain", ""); }
-        var localDanmaku = d;
         if (windows.ValueKind == JsonValueKind.Object)
         {
             if (Json.Get(windows, "playback").ValueKind == JsonValueKind.Object) p = JsonSerializer.Deserialize<RuntimePreferences>(Json.Get(windows, "playback").GetRawText()) ?? p;
@@ -81,11 +86,11 @@ internal static class SettingsBackup
                 var imported = JsonSerializer.Deserialize<DanmakuPreferences>(Json.Get(windows, "danmaku").GetRawText());
                 if (imported is not null)
                 {
-                    var sameGateway = string.Equals(imported.GatewayUrl.Trim(), localDanmaku.GatewayUrl.Trim(), StringComparison.OrdinalIgnoreCase);
+                    var sameGateway = string.Equals((imported.GatewayUrl ?? "").Trim(), originalDanmaku.GatewayUrl.Trim(), StringComparison.OrdinalIgnoreCase);
                     d = imported with
                     {
-                        ApiKey = !string.IsNullOrWhiteSpace(imported.ApiKey) ? imported.ApiKey : (sameGateway ? localDanmaku.ApiKey : ""),
-                        AnimeSkipClientId = !string.IsNullOrWhiteSpace(imported.AnimeSkipClientId) ? imported.AnimeSkipClientId : localDanmaku.AnimeSkipClientId
+                        ApiKey = !string.IsNullOrWhiteSpace(imported.ApiKey) ? imported.ApiKey : (sameGateway ? originalDanmaku.ApiKey : ""),
+                        AnimeSkipClientId = !string.IsNullOrWhiteSpace(imported.AnimeSkipClientId) ? imported.AnimeSkipClientId : originalDanmaku.AnimeSkipClientId
                     };
                 }
             }

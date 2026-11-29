@@ -603,10 +603,11 @@ pub fn map_item(item: &FnItem, ctx: MapItemContext<'_>) -> MediaItem {
         .or_else(|| non_empty(&item.file_name))
         .unwrap_or_else(|| "未命名".to_owned());
 
-    let duration_secs = item
-        .duration
-        .filter(|&d| d > 0)
-        .or_else(|| item.runtime.filter(|&r| r > 0).map(|r| r.saturating_mul(60)));
+    let duration_secs = item.duration.filter(|&d| d > 0).or_else(|| {
+        item.runtime
+            .filter(|&r| r > 0)
+            .map(|r| r.saturating_mul(60))
+    });
     let run_time_ticks = duration_secs.map(|s| s.saturating_mul(10_000_000));
 
     let played = item.watched == Some(1) || item.is_watched == Some(1);

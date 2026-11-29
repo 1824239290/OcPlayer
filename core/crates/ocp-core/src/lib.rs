@@ -313,7 +313,9 @@ impl Core {
             let data = if method == "request.prepare" {
                 let now = std::time::Instant::now();
                 requests.retain(|_, control| {
-                    control.running || now.duration_since(control.created_at) < std::time::Duration::from_secs(300)
+                    control.running
+                        || now.duration_since(control.created_at)
+                            < std::time::Duration::from_secs(300)
                 });
                 if requests.contains_key(id) {
                     return Ok(error_response(1002, false, "requestId is already in use"));
@@ -3799,28 +3801,38 @@ fn redact_diagnostic_value(value: &mut Value) {
 }
 
 fn redact_diagnostic_url(raw: &str) -> String {
-    let Some(scheme_pos) = raw.find("://") else {
-        return raw.to_owned();
-    };
-    let scheme = scheme_pos + 3;
-    let authority_end = raw[scheme..]
-        .find(['/', '?', '#'])
-        .map_or(raw.len(), |i| scheme + i);
-    let authority = &raw[scheme..authority_end];
-    let authority = if let Some((_, host)) = authority.rsplit_once('@') {
-        format!("<redacted>@{host}")
-    } else {
-        authority.to_owned()
-    };
-    let suffix = &raw[authority_end..];
-    let suffix = if let Some(query) = suffix.find('?') {
-        format!("{}?<redacted>", &suffix[..query])
-    } else if let Some(fragment) = suffix.find('#') {
-        format!("{}#<redacted>", &suffix[..fragment])
-    } else {
-        suffix.to_owned()
-    };
-    format!("{}{authority}{suffix}", &raw[..scheme])
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(scheme_pos) = rest.find("://") {
+        let token_end = rest[scheme_pos + 3..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ',' | ';'))
+            .map_or(rest.len(), |i| scheme_pos + 3 + i);
+        let scheme = scheme_pos + 3;
+        let authority_end = rest[scheme..token_end]
+            .find(['/', '?', '#'])
+            .map_or(token_end, |i| scheme + i);
+        out.push_str(&rest[..scheme]);
+        let authority = &rest[scheme..authority_end];
+        if let Some((_, host)) = authority.rsplit_once('@') {
+            out.push_str("<redacted>@");
+            out.push_str(host);
+        } else {
+            out.push_str(authority);
+        }
+        let suffix = &rest[authority_end..token_end];
+        if let Some(query) = suffix.find('?') {
+            out.push_str(&suffix[..query]);
+            out.push_str("?<redacted>");
+        } else if let Some(fragment) = suffix.find('#') {
+            out.push_str(&suffix[..fragment]);
+            out.push_str("#<redacted>");
+        } else {
+            out.push_str(suffix);
+        }
+        rest = &rest[token_end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 impl State {

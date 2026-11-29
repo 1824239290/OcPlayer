@@ -36,8 +36,8 @@ internal sealed partial class RuntimeSettingsPages
         Add(links, AsyncAction("项目主页", async () => { await global::Windows.System.Launcher.LaunchUriAsync(new Uri("https://github.com/1824239290/OcPlayer")); }));
         page.Children.Add(Note("This product uses the TMDB API but is not endorsed or certified by TMDB."));
     }
-    private static readonly SemaphoreSlim DialogGate = new(1, 1);
-    private static async Task<ContentDialogResult?> ShowDialogSafe(ContentDialog dialog)
+    internal static readonly SemaphoreSlim DialogGate = new(1, 1);
+    internal static async Task<ContentDialogResult?> ShowDialogSafe(ContentDialog dialog)
     {
         if (dialog.XamlRoot is null) return null;
         await DialogGate.WaitAsync();

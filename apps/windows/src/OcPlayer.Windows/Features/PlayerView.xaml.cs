@@ -157,6 +157,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             catch
             {
                 _attached = false;
+                try { DisposeDanmaku(); } catch { }
                 if (_attachedRoot is not null) { _attachedRoot.Changed -= RootChanged; _attachedRoot = null; }
                 if (session is not null) { session.Failed -= ShowError; session.Failure -= OnNativeFailure; session.Ended -= OnNativeEnded; session.VideoDimensionsChanged -= OnNativeDimensions; }
                 _surface = null; _session = null;

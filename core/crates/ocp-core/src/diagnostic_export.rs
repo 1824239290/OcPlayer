@@ -271,10 +271,18 @@ impl<'a, W: Write> RedactingWriter<'a, W> {
 }
 impl<W: Write> Write for RedactingWriter<'_, W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.pending.extend_from_slice(buf);
-        while let Some(pos) = self.pending.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = self.pending.drain(..=pos).collect();
-            self.flush_line(&line)?;
+        for segment in buf.split_inclusive(|&b| b == b'\n') {
+            if segment.ends_with(b"\n") {
+                if self.pending.is_empty() {
+                    self.flush_line(segment)?;
+                } else {
+                    self.pending.extend_from_slice(segment);
+                    let line = std::mem::take(&mut self.pending);
+                    self.flush_line(&line)?;
+                }
+            } else {
+                self.pending.extend_from_slice(segment);
+            }
         }
         Ok(buf.len())
     }

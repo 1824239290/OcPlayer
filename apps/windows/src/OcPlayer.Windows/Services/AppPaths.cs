@@ -11,7 +11,7 @@ internal static class AppPaths
     {
         if (string.IsNullOrWhiteSpace(path)) return false;
         var trimmed = path.Trim();
-        if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal))
+        if (trimmed.Length >= 2 && (trimmed[0] is '\\' or '/') && (trimmed[1] is '\\' or '/'))
             return true;
         return Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) && uri.IsUnc;
     }

@@ -300,7 +300,9 @@ async fn rejects_smb2_session_encrypt_flag_bypass_and_zero_keys() {
         socket.write_all(&smb2_frame(&neg)).await.unwrap();
 
         // 2. SESSION_SETUP (Type 1) -> MORE_PROCESSING_REQUIRED with minimal NTLM Type 2 challenge.
-        let (cmd, mid) = read_smb_request(&mut socket).await.expect("session setup 1");
+        let (cmd, mid) = read_smb_request(&mut socket)
+            .await
+            .expect("session setup 1");
         assert_eq!(cmd, 0x0001);
         let mut ntlm_challenge = vec![0u8; 56];
         ntlm_challenge[0..8].copy_from_slice(b"NTLMSSP\0");
@@ -318,7 +320,9 @@ async fn rejects_smb2_session_encrypt_flag_bypass_and_zero_keys() {
         socket.write_all(&smb2_frame(&ss1)).await.unwrap();
 
         // 3. SESSION_SETUP (Type 3) -> unsigned STATUS_SUCCESS with SMB2_SESSION_FLAG_IS_ENCRYPT_DATA (0x0004).
-        let (cmd, mid) = read_smb_request(&mut socket).await.expect("session setup 2");
+        let (cmd, mid) = read_smb_request(&mut socket)
+            .await
+            .expect("session setup 2");
         assert_eq!(cmd, 0x0001);
         let mut ss2 = Vec::new();
         ss2.extend_from_slice(&smb2_header(0x0001, 0, 0x0000_0001, 0, mid, 1));
@@ -331,14 +335,14 @@ async fn rejects_smb2_session_encrypt_flag_bypass_and_zero_keys() {
 
         // Client must close immediately and never send a TREE_CONNECT or encrypted transform PDU.
         let mut extra = [0u8; 16];
-        let n = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            socket.read(&mut extra),
-        )
-        .await
-        .unwrap()
-        .unwrap_or(0);
-        assert_eq!(n, 0, "client must reject SMB 2.x IS_ENCRYPT_DATA and send no follow-up PDU");
+        let n = tokio::time::timeout(std::time::Duration::from_secs(2), socket.read(&mut extra))
+            .await
+            .unwrap()
+            .unwrap_or(0);
+        assert_eq!(
+            n, 0,
+            "client must reject SMB 2.x IS_ENCRYPT_DATA and send no follow-up PDU"
+        );
     });
     assert!(p.list("").await.is_err());
     server.await.unwrap();
@@ -380,7 +384,9 @@ async fn rejects_unsigned_smb3_session_setup_when_encryption_required() {
         socket.write_all(&smb2_frame(&neg)).await.unwrap();
 
         // 2. SESSION_SETUP (Type 1) -> Type 2 challenge
-        let (cmd, mid) = read_smb_request(&mut socket).await.expect("session setup 1");
+        let (cmd, mid) = read_smb_request(&mut socket)
+            .await
+            .expect("session setup 1");
         assert_eq!(cmd, 0x0001);
         let mut ntlm_challenge = vec![0u8; 56];
         ntlm_challenge[0..8].copy_from_slice(b"NTLMSSP\0");
@@ -398,7 +404,9 @@ async fn rejects_unsigned_smb3_session_setup_when_encryption_required() {
         socket.write_all(&smb2_frame(&ss1)).await.unwrap();
 
         // 3. SESSION_SETUP (Type 3) -> unsigned STATUS_SUCCESS
-        let (cmd, mid) = read_smb_request(&mut socket).await.expect("session setup 2");
+        let (cmd, mid) = read_smb_request(&mut socket)
+            .await
+            .expect("session setup 2");
         assert_eq!(cmd, 0x0001);
         let mut ss2 = Vec::new();
         ss2.extend_from_slice(&smb2_header(0x0001, 0, 0x0000_0001, 0, mid, 2));
@@ -410,14 +418,14 @@ async fn rejects_unsigned_smb3_session_setup_when_encryption_required() {
         socket.write_all(&smb2_frame(&ss2)).await.unwrap();
 
         let mut extra = [0u8; 16];
-        let n = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            socket.read(&mut extra),
-        )
-        .await
-        .unwrap()
-        .unwrap_or(0);
-        assert_eq!(n, 0, "client must reject unsigned final SESSION_SETUP under required encryption");
+        let n = tokio::time::timeout(std::time::Duration::from_secs(2), socket.read(&mut extra))
+            .await
+            .unwrap()
+            .unwrap_or(0);
+        assert_eq!(
+            n, 0,
+            "client must reject unsigned final SESSION_SETUP under required encryption"
+        );
     });
     assert!(p.list("").await.is_err());
     server.await.unwrap();
