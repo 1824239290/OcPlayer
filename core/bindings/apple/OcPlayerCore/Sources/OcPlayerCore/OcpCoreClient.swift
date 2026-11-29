@@ -154,8 +154,7 @@ private final class OcpNativeAPI: @unchecked Sendable {
 #if canImport(OcPlayerCoreFFI)
         // Direct references retain the static archive even when the app strips
         // unused symbols. Static iOS consumers need no dlopen/dlsym exports.
-        if explicitPath == nil,
-           ProcessInfo.processInfo.environment["OCP_CORE_LIBRARY_PATH", default: ""].isEmpty {
+        if explicitPath == nil, Self.environmentLibraryPath() == nil {
             handle = nil
             ownsHandle = false
             create = ocp_core_create
@@ -179,13 +178,12 @@ private final class OcpNativeAPI: @unchecked Sendable {
             loaded = candidate.withCString { dlopen($0, RTLD_NOW | RTLD_LOCAL) }
             if loaded != nil { break }
         }
-        var ownsHandle = loaded != nil
+        let ownsHandle = false
         if loaded == nil, explicitPath == nil {
             loaded = dlopen(nil, RTLD_NOW)
-            ownsHandle = false
         }
         guard let handle = loaded else {
-            throw OcpCoreError(message: "Rust Core library is unavailable; set OCP_CORE_LIBRARY_PATH or bundle libocp_ffi.dylib")
+            throw OcpCoreError(message: "Rust Core library is unavailable; bundle libocp_ffi.dylib")
         }
         self.handle = handle
         self.ownsHandle = ownsHandle
@@ -195,34 +193,36 @@ private final class OcpNativeAPI: @unchecked Sendable {
             }
             return unsafeBitCast(pointer, to: type)
         }
-        do {
-            create = try symbol("ocp_core_create", as: CoreCreate.self)
-            destroy = try symbol("ocp_core_destroy", as: CoreDestroy.self)
-            abiVersion = try symbol("ocp_core_abi_version", as: AbiVersion.self)
-            call = try symbol("ocp_call", as: Call.self)
-            pollEvent = try symbol("ocp_poll_event", as: PollEvent.self)
-            snapshot = try symbol("ocp_snapshot", as: Snapshot.self)
-            attachSurface = try symbol("ocp_attach_surface", as: AttachSurface.self)
-            resizeSurface = try symbol("ocp_resize_surface", as: ResizeSurface.self)
-            detachSurface = try symbol("ocp_detach_surface", as: DetachSurface.self)
-            renderTick = try symbol("ocp_render_tick", as: RenderTick.self)
-            stringFree = try symbol("ocp_string_free", as: StringFree.self)
-            lastErrorMessage = try symbol("ocp_last_error_message", as: LastErrorMessage.self)
-        } catch {
-            // A partially initialized API has no deinit to release dlopen.
-            if ownsHandle { dlclose(handle) }
-            throw error
-        }
+        // Keep any loaded Rust cdylib mapped for the lifetime of the process:
+        // unloading a Rust dylib whose threads hold TLS destructors (e.g. LAST_ERROR)
+        // causes unmapped-code crashes on thread exit.
+        create = try symbol("ocp_core_create", as: CoreCreate.self)
+        destroy = try symbol("ocp_core_destroy", as: CoreDestroy.self)
+        abiVersion = try symbol("ocp_core_abi_version", as: AbiVersion.self)
+        call = try symbol("ocp_call", as: Call.self)
+        pollEvent = try symbol("ocp_poll_event", as: PollEvent.self)
+        snapshot = try symbol("ocp_snapshot", as: Snapshot.self)
+        attachSurface = try symbol("ocp_attach_surface", as: AttachSurface.self)
+        resizeSurface = try symbol("ocp_resize_surface", as: ResizeSurface.self)
+        detachSurface = try symbol("ocp_detach_surface", as: DetachSurface.self)
+        renderTick = try symbol("ocp_render_tick", as: RenderTick.self)
+        stringFree = try symbol("ocp_string_free", as: StringFree.self)
+        lastErrorMessage = try symbol("ocp_last_error_message", as: LastErrorMessage.self)
     }
 
-    deinit {
-        if ownsHandle, let handle { dlclose(handle) }
+    private static func environmentLibraryPath() -> String? {
+#if DEBUG
+        if let path = ProcessInfo.processInfo.environment["OCP_CORE_LIBRARY_PATH"], !path.isEmpty {
+            return path
+        }
+#endif
+        return nil
     }
 
     static func libraryCandidates(explicitPath: String? = nil) -> [String] {
         var values: [String] = []
         if let explicitPath { return [explicitPath] }
-        if let path = ProcessInfo.processInfo.environment["OCP_CORE_LIBRARY_PATH"], !path.isEmpty { values.append(path) }
+        if let path = environmentLibraryPath() { values.append(path) }
         if let path = Bundle.main.privateFrameworksPath { values.append((path as NSString).appendingPathComponent("libocp_ffi.dylib")) }
         if let path = Bundle.main.path(forResource: "libocp_ffi", ofType: "dylib") { values.append(path) }
         return values
@@ -241,7 +241,7 @@ public final class OcpCoreClient: @unchecked Sendable {
         let native = try OcpNativeAPI(explicitPath: libraryPath)
         api = native
         guard native.abiVersion() == 1 else { throw OcpCoreError(message: "Unsupported OcPlayer Core ABI version") }
-        let data = try JSONSerialization.data(withJSONObject: config)
+        let data = try Self.serializeJSONObject(config)
         let json = String(decoding: data, as: UTF8.self)
         core = json.withCString { native.create($0) }
         guard core != nil else {
@@ -254,8 +254,35 @@ public final class OcpCoreClient: @unchecked Sendable {
     deinit { synchronized { api.destroy(core) } }
 
     public func call(_ method: String, arguments: [String: Any] = [:]) throws -> OcpResponse {
-        let data = try JSONSerialization.data(withJSONObject: arguments)
+        let data = try Self.serializeJSONObject(arguments)
         return try callJSON(method, json: String(decoding: data, as: UTF8.self))
+    }
+
+    private static func serializeJSONObject(_ object: [String: Any]) throws -> Data {
+        guard JSONSerialization.isValidJSONObject(object), containsOnlyFiniteJSONNumbers(object) else {
+            throw OcpCoreError(message: "Invalid JSON payload (unsupported type or non-finite number)")
+        }
+        return try JSONSerialization.data(withJSONObject: object)
+    }
+
+    private static func containsOnlyFiniteJSONNumbers(_ value: Any) -> Bool {
+        if let dict = value as? [String: Any] {
+            return dict.values.allSatisfy(containsOnlyFiniteJSONNumbers)
+        }
+        if let array = value as? [Any] {
+            return array.allSatisfy(containsOnlyFiniteJSONNumbers)
+        }
+        if let number = value as? Double {
+            return number.isFinite
+        }
+        if let number = value as? Float {
+            return number.isFinite
+        }
+        if let number = value as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return true }
+            return number.doubleValue.isFinite
+        }
+        return true
     }
 
     /// Keeps typed Encodable payloads intact at the synchronous ABI boundary.

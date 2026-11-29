@@ -12,7 +12,19 @@ public final class FnOsServer: CoreTransportServer, @unchecked Sendable {
     private let accessToken: String
     private let directory: ServerEndpointDirectory
     private let sessionConfiguration: URLSessionConfiguration
-    private lazy var coreFacade: RustCoreMediaServer? = RustCoreMediaServer(wrapping: self)
+    private let coreFacadeLock = NSLock()
+    private var coreFacadeInitialized = false
+    private var cachedCoreFacade: RustCoreMediaServer?
+
+    private var coreFacade: RustCoreMediaServer? {
+        coreFacadeLock.lock()
+        defer { coreFacadeLock.unlock() }
+        if !coreFacadeInitialized {
+            cachedCoreFacade = RustCoreMediaServer(weakWrapping: self)
+            coreFacadeInitialized = true
+        }
+        return cachedCoreFacade
+    }
 
     var allowsCoreTransport: Bool {
         OcpCoreFeature.supportsNativeTransport(sessionConfiguration)

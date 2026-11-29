@@ -143,7 +143,10 @@ public actor BangumiAPIClient {
         let data = try await gatewayRequest(
             path: "/v1/bangumi/oauth/authorize", method: "GET", query: [("state", state)])
         let payload: BangumiAuthorizeResponse = try decodeResponse(data)
-        guard let url = URL(string: payload.authorizeUrl), !payload.authorizeUrl.isEmpty else {
+        guard let url = URL(string: payload.authorizeUrl), !payload.authorizeUrl.isEmpty,
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(), !host.isEmpty,
+              scheme == "https" || (scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "::1")) else {
             throw BangumiError(notice: "网关返回的授权地址无效")
         }
         // 镜像模式下改走镜像主站：授权页是唯一由用户浏览器打开的地址，
@@ -158,11 +161,10 @@ public actor BangumiAPIClient {
             guard decision.accepted else { throw BangumiError(notice: "授权校验失败，请重新发起登录") }
             exchangeGeneration = decision.generation
         } else {
-            let expected = pendingOAuthState
-            pendingOAuthState = nil
-            guard let expected, state == expected else {
+            guard let expected = pendingOAuthState, state == expected else {
                 throw BangumiError(notice: "授权校验失败，请重新发起登录")
             }
+            pendingOAuthState = nil
             exchangeGeneration = beginOAuthExchange()
         }
         let data = try await gatewayRequest(

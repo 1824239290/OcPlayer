@@ -55,7 +55,9 @@ struct UpdateReleaseSheet: View {
                 .buttonStyle(AppSheetButtonStyle())
             } actions: {
                 Button {
-                    openURL(release.htmlURL)
+                    if release.htmlURL.scheme?.lowercased() == "https" {
+                        openURL(release.htmlURL)
+                    }
                     dismiss()
                 } label: {
                     Label("前往下载", systemImage: "arrow.down.circle")

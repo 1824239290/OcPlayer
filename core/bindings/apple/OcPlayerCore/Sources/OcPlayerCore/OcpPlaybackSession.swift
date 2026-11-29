@@ -37,13 +37,17 @@ public struct OcpPlaybackSnapshot: Decodable, Sendable {
 /// use the same state machine on every platform.
 public final class OcpPlaybackSession: @unchecked Sendable {
     public let client: OcpCoreClient
-    public private(set) var snapshot: OcpPlaybackSnapshot?
+    private let snapshotLock = NSLock()
+    private var _snapshot: OcpPlaybackSnapshot?
+    public var snapshot: OcpPlaybackSnapshot? {
+        snapshotLock.withLock { _snapshot }
+    }
 
     public init?(client: OcpCoreClient? = nil, libraryPath: String? = nil) {
         guard OcpCoreFeature.isEnabled else { return nil }
         do {
             self.client = try client ?? OcpCoreClient(libraryPath: libraryPath)
-            snapshot = try Self.decodePlayback(from: self.client.snapshot(kind: "playback"))
+            _snapshot = try Self.decodePlayback(from: self.client.snapshot(kind: "playback"))
         } catch {
             return nil
         }
@@ -81,7 +85,10 @@ public final class OcpPlaybackSession: @unchecked Sendable {
         try command("playback.position", args: args, fallback: "playback.seek")
     }
     public func setRate(_ rate: Double) throws { try command("playback.setRate", args: ["rate": rate]) }
-    public func refresh() throws { snapshot = try Self.decodePlayback(from: client.snapshot(kind: "playback")) }
+    public func refresh() throws {
+        let latest = try Self.decodePlayback(from: client.snapshot(kind: "playback"))
+        snapshotLock.withLock { _snapshot = latest }
+    }
     public func setMuted(_ muted: Bool) throws { try command("playback.setMuted", args: ["muted": muted]) }
     public func setVolume(_ volume: Double) throws { try command("playback.setVolume", args: ["volume": volume]) }
     public func selectAudio(_ trackID: String?) throws { try command("playback.selectAudio", args: ["trackId": trackID as Any]) }
@@ -98,7 +105,8 @@ public final class OcpPlaybackSession: @unchecked Sendable {
     private func update(with response: OcpResponse) throws {
         guard response.ok else { throw OcpCoreError(message: response.message) }
         if case .object(let object) = response.data, let value = object["playback"] {
-            snapshot = try value.decode(OcpPlaybackSnapshot.self)
+            let latest = try value.decode(OcpPlaybackSnapshot.self)
+            snapshotLock.withLock { _snapshot = latest }
         }
     }
 

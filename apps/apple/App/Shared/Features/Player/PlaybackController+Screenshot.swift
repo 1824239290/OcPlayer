@@ -67,12 +67,17 @@ extension PlaybackController {
     /// RGBA8 缓冲 → PNG Data（截图用，双端同一套 CoreGraphics）。
     /// `nonisolated`：纯函数、不碰任何实例状态，截图编码要在后台任务里跑。
     nonisolated static func pngImage(fromRGBA pixels: [UInt8], width: Int, height: Int) -> Data? {
+        guard width > 0, height > 0 else { return nil }
+        let (bytesPerRow, rowOverflow) = width.multipliedReportingOverflow(by: 4)
+        guard !rowOverflow else { return nil }
+        let (expectedBytes, totalOverflow) = bytesPerRow.multipliedReportingOverflow(by: height)
+        guard !totalOverflow, pixels.count >= expectedBytes else { return nil }
         var data = pixels
         let space = CGColorSpaceCreateDeviceRGB()
         return data.withUnsafeMutableBytes { pointer -> Data? in
             guard let base = pointer.baseAddress,
                   let context = CGContext(data: base, width: width, height: height,
-                                          bitsPerComponent: 8, bytesPerRow: width * 4,
+                                          bitsPerComponent: 8, bytesPerRow: bytesPerRow,
                                           space: space,
                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
                   let image = context.makeImage()

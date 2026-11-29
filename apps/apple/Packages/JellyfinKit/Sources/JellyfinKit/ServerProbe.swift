@@ -95,9 +95,9 @@ public struct ServerProbe: Sendable {
         }
         if usesCoreTransport, let client = RustServerProbe.client {
             return await RustServerProbe.probe(client: client, url: url, timeout: timeout,
-                                              authorization: authorizationHeader, expected: expectedServerID)
+                                              authorization: nil, expected: expectedServerID)
         }
-        return await request(url: url, authorizationHeader: authorizationHeader,
+        return await request(url: url, authorizationHeader: nil,
                              expectedServerID: expectedServerID)
     }
 
@@ -134,9 +134,9 @@ public struct ServerProbe: Sendable {
         var request = URLRequest(url: target)
         request.httpMethod = "GET"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let authorizationHeader {
-            request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        }
+        // `/System/Info/Public` is unauthenticated; never send credentials to an
+        // unverified candidate host during endpoint probing.
+        _ = authorizationHeader
         if let userAgent = ClientIdentity.customUserAgent {
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         }

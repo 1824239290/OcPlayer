@@ -87,9 +87,9 @@ final class ServerProbeTests: XCTestCase {
         }
     }
 
-    func testProbeSendsAuthorizationHeaderWhenProvided() async throws {
+    func testProbeDoesNotSendAuthorizationHeaderToPublicEndpoint() async throws {
         try await TestSupport.withMock { request in
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "MediaBrowser Token=\"tok\"")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
             return MockURLProtocol.ok(#"{"Id":"srv-1"}"#, for: request.url!)
         } with: {
             _ = await probe().probe(url: URL(string: "http://nas.local:8096")!,

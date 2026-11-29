@@ -107,7 +107,28 @@ extension MediaItem {
         guard let server else { return (nil, nil) }
         guard tag != nil else { return (nil, server.authorizationHeader) }
         let url = try? server.imageURL(itemID: targetItemID, type: type, maxWidth: width, tag: tag)
-        return (url, server.authorizationHeader)
+        let authHeader = url.flatMap { Self.isSameOrigin($0, as: server.profile.baseURL) ? server.authorizationHeader : nil }
+        return (url, authHeader)
+    }
+
+    private static func isSameOrigin(_ lhs: URL, as rhs: URL) -> Bool {
+        guard let lhsScheme = lhs.scheme?.lowercased(),
+              let rhsScheme = rhs.scheme?.lowercased(),
+              lhsScheme == rhsScheme,
+              let lhsHost = lhs.host?.lowercased(),
+              let rhsHost = rhs.host?.lowercased(),
+              lhsHost == rhsHost else {
+            return false
+        }
+        func effectivePort(for url: URL, scheme: String) -> Int? {
+            if let port = url.port { return port }
+            switch scheme {
+            case "http": return 80
+            case "https": return 443
+            default: return nil
+            }
+        }
+        return effectivePort(for: lhs, scheme: lhsScheme) == effectivePort(for: rhs, scheme: rhsScheme)
     }
 
     /// 分集缩略图：优先使用集自己的 Thumb / Primary 图。
@@ -148,7 +169,8 @@ extension MediaItem {
         case .backdrop: type = .backdrop
         }
         let url = try? server.imageURL(itemID: choice.itemID, type: type, maxWidth: width, tag: choice.tag)
-        return (url, server.authorizationHeader)
+        let authHeader = url.flatMap { Self.isSameOrigin($0, as: server.profile.baseURL) ? server.authorizationHeader : nil }
+        return (url, authHeader)
     }
 }
 

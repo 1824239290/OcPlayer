@@ -23,6 +23,10 @@ final class PlaybackSecurityScopeLease: @unchecked Sendable {
         self.releaseAction = releaseAction
     }
 
+    deinit {
+        releaseOnce()
+    }
+
     func releaseOnce() {
         let shouldRelease = lock.withLock {
             guard !isReleased else { return false }
