@@ -84,8 +84,13 @@ Filename: "{app}\OcPlayer.Windows.exe"; Description: "{cm:LaunchProgram,OcPlayer
 [Code]
 const
   InnoUninstallSubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{1EDBADE9-AD55-442B-A1DB-752A2A40B549}_is1';
+  LegacyMsiUpgradeCode = '{1EDBADE9-AD55-442B-A1DB-752A2A40B549}';
   InstallerMetaSubkey = 'Software\OcPlayer\Windows\Installer';
   UninstallRootSubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall';
+  MSI_ERROR_SUCCESS = 0;
+
+function MsiEnumRelatedProductsW(lpUpgradeCode: String; dwReserved: Cardinal; iProductIndex: Cardinal; lpProductBuf: String): Cardinal;
+  external 'MsiEnumRelatedProductsW@msi.dll stdcall delayload';
 
 var
   DetectedExistingDir: String;
@@ -259,26 +264,74 @@ begin
   end;
 end;
 
+function IsHexDigit(const Ch: Char): Boolean;
+begin
+  Result := ((Ch >= '0') and (Ch <= '9')) or
+            ((Ch >= 'A') and (Ch <= 'F')) or
+            ((Ch >= 'a') and (Ch <= 'f'));
+end;
+
+function IsStrictGuid(const S: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if Length(S) <> 38 then
+    Exit;
+  if (S[1] <> '{') or (S[38] <> '}') then
+    Exit;
+  for I := 2 to 37 do
+  begin
+    if (I = 10) or (I = 15) or (I = 20) or (I = 25) then
+    begin
+      if S[I] <> '-' then
+        Exit;
+    end
+    else if not IsHexDigit(S[I]) then
+      Exit;
+  end;
+  Result := True;
+end;
+
 procedure TryUninstallLegacyMsiInHive(const RootKey: Integer);
 var
-  Subkeys: TArrayOfString;
+  Index: Cardinal;
+  ProductBuf: String;
+  ProductCode: String;
+  NullPos: Integer;
+  MsiStatus: Cardinal;
+  Candidates: TArrayOfString;
+  Count: Integer;
   I: Integer;
-  SubkeyName: String;
   FullKey: String;
   DisplayName: String;
   Publisher: String;
   WinInstaller: Cardinal;
   ResultCode: Integer;
 begin
-  if not RegGetSubkeyNames(RootKey, UninstallRootSubkey, Subkeys) then
-    Exit;
-
-  for I := 0 to GetArrayLength(Subkeys) - 1 do
+  Count := 0;
+  Index := 0;
+  while Index < 32 do
   begin
-    SubkeyName := Subkeys[I];
-    if (Length(SubkeyName) = 38) and (SubkeyName[1] = '{') and (SubkeyName[38] = '}') then
+    ProductBuf := StringOfChar(#0, 39);
+    try
+      MsiStatus := MsiEnumRelatedProductsW(LegacyMsiUpgradeCode, 0, Index, ProductBuf);
+    except
+      Log('Unable to query Windows Installer related products; skipping legacy MSI check.');
+      Exit;
+    end;
+    if MsiStatus <> MSI_ERROR_SUCCESS then
+      Break;
+
+    NullPos := Pos(#0, ProductBuf);
+    if NullPos > 0 then
+      ProductCode := Copy(ProductBuf, 1, NullPos - 1)
+    else
+      ProductCode := Trim(ProductBuf);
+
+    if IsStrictGuid(ProductCode) then
     begin
-      FullKey := UninstallRootSubkey + '\' + SubkeyName;
+      FullKey := UninstallRootSubkey + '\' + ProductCode;
       if RegQueryDWordValue(RootKey, FullKey, 'WindowsInstaller', WinInstaller) and
          (WinInstaller = 1) and
          RegQueryStringValue(RootKey, FullKey, 'DisplayName', DisplayName) and
@@ -286,13 +339,22 @@ begin
          RegQueryStringValue(RootKey, FullKey, 'Publisher', Publisher) and
          (CompareText(Trim(Publisher), 'OcPlayer') = 0) then
       begin
-        Log('Detected legacy OcPlayer MSI ' + SubkeyName + '; attempting silent removal before Inno Setup install.');
-        if Exec(ExpandConstant('{sys}\msiexec.exe'), '/x ' + SubkeyName + ' /qn /norestart', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-          Log('Legacy MSI removal finished with exit code ' + IntToStr(ResultCode))
-        else
-          Log('Failed to invoke msiexec.exe for legacy MSI ' + SubkeyName);
+        SetArrayLength(Candidates, Count + 1);
+        Candidates[Count] := ProductCode;
+        Count := Count + 1;
       end;
     end;
+    Index := Index + 1;
+  end;
+
+  for I := 0 to Count - 1 do
+  begin
+    ProductCode := Candidates[I];
+    Log('Detected legacy OcPlayer MSI ' + ProductCode + '; attempting silent removal before Inno Setup install.');
+    if Exec(ExpandConstant('{sys}\msiexec.exe'), '/x "' + ProductCode + '" /qn /norestart', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+      Log('Legacy MSI removal finished with exit code ' + IntToStr(ResultCode))
+    else
+      Log('Failed to invoke msiexec.exe for legacy MSI ' + ProductCode);
   end;
 end;
 
@@ -300,8 +362,9 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
   begin
-    TryUninstallLegacyMsiInHive(HKEY_CURRENT_USER);
     if IsAdminInstallMode then
-      TryUninstallLegacyMsiInHive(HKEY_LOCAL_MACHINE);
+      TryUninstallLegacyMsiInHive(HKEY_LOCAL_MACHINE)
+    else
+      TryUninstallLegacyMsiInHive(HKEY_CURRENT_USER);
   end;
 end;

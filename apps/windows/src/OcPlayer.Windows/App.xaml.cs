@@ -32,17 +32,62 @@ public partial class App : Application
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
         var launchArguments = Environment.GetCommandLineArgs();
-        var migration = launchArguments.FirstOrDefault(x => x.StartsWith(AppDataMigration.Argument, StringComparison.Ordinal));
-        if (migration is not null)
+        var callbackIndex = Array.IndexOf(launchArguments, BangumiOAuthBrowser.CallbackArgument);
+        if (callbackIndex >= 0)
         {
-            try { AppDataMigration.Import(migration[AppDataMigration.Argument.Length..], AppPaths.DataDirectory); }
+            try
+            {
+                // Protocol activation must only supply `<exe> --bangumi-oauth-callback <uri>`.
+                // Handle it first and reject extra arguments so an unescaped URI cannot smuggle switches.
+                if (callbackIndex != 1 || launchArguments.Length != 3)
+                    throw new InvalidOperationException("回调参数无效。");
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await BangumiOAuthBrowser.Forward(launchArguments[2], deadline.Token);
+                Exit();
+            }
+            catch
+            {
+                // No Core, credentials or media session is opened in this process.
+                _window = new Window { Title = "Bangumi 授权" };
+                var message = new Microsoft.UI.Xaml.Controls.StackPanel { Spacing = 18, Padding = new Thickness(24) };
+                message.Children.Add(new Microsoft.UI.Xaml.Controls.TextBlock { Text = "登录已取消、过期，或发起登录的窗口已关闭。请回到 OcPlayer 设置重新登录。", TextWrapping = TextWrapping.Wrap });
+                var close = new Microsoft.UI.Xaml.Controls.Button { Content = "关闭" }; close.Click += (_, _) => _window.Close(); message.Children.Add(close);
+                _window.Content = message; _window.AppWindow.ResizeClient(new global::Windows.Graphics.SizeInt32(420, 180)); _window.Activate();
+            }
+            return;
+        }
+        if (launchArguments.Length == 2 && launchArguments[1].StartsWith(AppDataMigration.Argument, StringComparison.Ordinal))
+        {
+            try { AppDataMigration.Import(launchArguments[1][AppDataMigration.Argument.Length..], AppPaths.DataDirectory); }
             catch (Exception ex) { Console.Error.WriteLine(ex.Message); Environment.ExitCode = 1; }
             Exit(); return;
         }
-        var runtimeProbe = launchArguments.FirstOrDefault(x => x.StartsWith("--verify-runtime=", StringComparison.Ordinal));
-        if (runtimeProbe is not null)
+        if (launchArguments.Length == 2 && launchArguments[1].StartsWith("--verify-runtime=", StringComparison.Ordinal))
         {
-            var output = runtimeProbe.Split('=', 2)[1];
+            var output = launchArguments[1].Split('=', 2)[1].Trim();
+            var allowed = true;
+#if !DEBUG
+            allowed = string.Equals(Environment.GetEnvironmentVariable("OCP_ALLOW_RUNTIME_PROBE"), "1", StringComparison.Ordinal);
+#endif
+            if (!allowed || AppPaths.IsUncOrDevicePath(output) || !Path.IsPathFullyQualified(output)
+                || !output.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            {
+                Environment.ExitCode = 1;
+                Exit(); return;
+            }
+            try
+            {
+                var dataDirectory = AppPaths.DataDirectory;
+                output = Path.GetFullPath(output);
+                AppPaths.RejectReparsePoints(output, dataDirectory);
+                Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex.Message);
+                Environment.ExitCode = 1;
+                Exit(); return;
+            }
             try
             {
                 using var runtime = new CoreRuntime("OcPlayer.RuntimeProbe." + Guid.NewGuid().ToString("N"));
@@ -60,32 +105,11 @@ public partial class App : Application
             catch (Exception ex) { File.WriteAllText(output, System.Text.Json.JsonSerializer.Serialize(new { passed = false, error = ex.ToString() })); Environment.ExitCode = 1; }
             Exit(); return;
         }
-        if (launchArguments.Contains(BangumiOAuthBrowser.RegisterArgument))
+        if (launchArguments.Length == 2 && string.Equals(launchArguments[1], BangumiOAuthBrowser.RegisterArgument, StringComparison.Ordinal))
         {
             try { BangumiOAuthBrowser.RegisterProtocol(); }
             catch (Exception ex) { Console.Error.WriteLine(ex.Message); Environment.ExitCode = 1; }
             Exit(); return;
-        }
-        var callbackIndex = Array.IndexOf(launchArguments, BangumiOAuthBrowser.CallbackArgument);
-        if (callbackIndex >= 0)
-        {
-            try
-            {
-                if (callbackIndex + 1 >= launchArguments.Length) throw new InvalidOperationException("缺少回调。");
-                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                await BangumiOAuthBrowser.Forward(launchArguments[callbackIndex + 1], deadline.Token);
-                Exit();
-            }
-            catch
-            {
-                // No Core, credentials or media session is opened in this process.
-                _window = new Window { Title = "Bangumi 授权" };
-                var message = new Microsoft.UI.Xaml.Controls.StackPanel { Spacing = 18, Padding = new Thickness(24) };
-                message.Children.Add(new Microsoft.UI.Xaml.Controls.TextBlock { Text = "登录已取消、过期，或发起登录的窗口已关闭。请回到 OcPlayer 设置重新登录。", TextWrapping = TextWrapping.Wrap });
-                var close = new Microsoft.UI.Xaml.Controls.Button { Content = "关闭" }; close.Click += (_, _) => _window.Close(); message.Children.Add(close);
-                _window.Content = message; _window.AppWindow.ResizeClient(new global::Windows.Graphics.SizeInt32(420, 180)); _window.Activate();
-            }
-            return;
         }
 #if DEBUG
         var cadenceVerification = launchArguments.FirstOrDefault(x => x.StartsWith("--verify-danmaku-cadence="));
