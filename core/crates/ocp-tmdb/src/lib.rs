@@ -109,7 +109,7 @@ impl<T: ocp_http::HttpTransport> TmdbClient<T> {
         http: ocp_http::HttpClient<T>,
     ) -> Self {
         Self {
-            api_key: api_key.into(),
+            api_key: api_key.into().trim().to_owned(),
             api_base: api_base.into(),
             http: http.retry_rate_limits_only(),
         }
@@ -121,7 +121,8 @@ impl<T: ocp_http::HttpTransport> TmdbClient<T> {
         language: &str,
         query: &[(&str, String)],
     ) -> Result<Url, TmdbError> {
-        if self.api_key.trim().is_empty() {
+        let api_key = self.api_key.trim();
+        if api_key.is_empty() {
             return Err(TmdbError::NotConfigured);
         }
         let mut base =
@@ -131,14 +132,19 @@ impl<T: ocp_http::HttpTransport> TmdbClient<T> {
                 "scheme must be http or https".into(),
             ));
         }
+        if base.scheme() == "http" && !ocp_http::is_local_or_private_host(&base) {
+            return Err(TmdbError::InvalidEndpoint(
+                "public TMDB endpoint must use https".into(),
+            ));
+        }
         let prefix = base.path().trim_end_matches('/');
         base.set_path(&format!("{prefix}/{}", path.trim_start_matches('/')));
         {
             let mut pairs = base.query_pairs_mut();
-            if self.api_key.starts_with("eyJ") {
+            if api_key.starts_with("eyJ") {
                 pairs.append_pair("language", language);
             } else {
-                pairs.append_pair("api_key", &self.api_key);
+                pairs.append_pair("api_key", api_key);
                 pairs.append_pair("language", language);
             }
             for (key, value) in query {
@@ -157,8 +163,9 @@ impl<T: ocp_http::HttpTransport> TmdbClient<T> {
         let url = self.endpoint(path, language, query)?;
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
-        if self.api_key.starts_with("eyJ") {
-            let value = HeaderValue::from_str(&format!("Bearer {}", self.api_key))
+        let api_key = self.api_key.trim();
+        if api_key.starts_with("eyJ") {
+            let value = HeaderValue::from_str(&format!("Bearer {api_key}"))
                 .map_err(|e| TmdbError::InvalidEndpoint(e.to_string()))?;
             headers.insert(AUTHORIZATION, value);
         }
@@ -238,10 +245,17 @@ impl<T: ocp_http::HttpTransport> TmdbClient<T> {
         };
         let raw: serde_json::Value = self.get(endpoint, language, &params).await?;
         let raw = object(&raw)?;
-        if strict && !raw.get("results").is_some_and(serde_json::Value::is_array) {
-            return Err(TmdbError::Response(
-                "search response has no results array".into(),
-            ));
+        if strict {
+            let Some(results) = raw.get("results").and_then(serde_json::Value::as_array) else {
+                return Err(TmdbError::Response(
+                    "search response has no results array".into(),
+                ));
+            };
+            if !results.iter().all(serde_json::Value::is_object) {
+                return Err(TmdbError::Response(
+                    "search response contains non-object results".into(),
+                ));
+            }
         }
         Ok(entries(raw, "results")
             .filter_map(|entry| {
@@ -369,8 +383,19 @@ impl<T: ocp_http::HttpTransport> TmdbClient<T> {
             ));
         }
         if strict {
+            let Some(raw_episodes) = raw.get("episodes").and_then(serde_json::Value::as_array)
+            else {
+                return Err(TmdbError::Response(
+                    "season response identity mismatch".into(),
+                ));
+            };
             let mut numbers = std::collections::HashSet::new();
-            for entry in entries(raw, "episodes") {
+            for item in raw_episodes {
+                let Some(entry) = item.as_object() else {
+                    return Err(TmdbError::Response(
+                        "season contains invalid episode entries".into(),
+                    ));
+                };
                 let number = entry
                     .get("episode_number")
                     .and_then(serde_json::Value::as_i64);
@@ -599,8 +624,8 @@ pub fn normalize_title(value: &str) -> String {
 }
 
 pub fn extract_year(value: &str) -> Option<i32> {
-    Regex::new(r"(?P<year>19\d{2}|20\d{2})")
-        .ok()?
+    static YEAR: OnceLock<Regex> = OnceLock::new();
+    YEAR.get_or_init(|| Regex::new(r"(?P<year>19\d{2}|20\d{2})").expect("valid year regex"))
         .captures(value)?
         .name("year")?
         .as_str()
@@ -696,8 +721,15 @@ fn extract_parenthesized_year(value: &str) -> Option<i32> {
 }
 
 pub fn image_url(base: &str, path: Option<&str>, size: &str) -> Option<String> {
-    path.filter(|path| !path.is_empty())
-        .map(|path| format!("{}/{}{}", base.trim_end_matches('/'), size, path))
+    let path = path?.trim();
+    if !path.starts_with('/')
+        || path.contains(['\\', '?', '#', '@', '\0', '\r', '\n'])
+        || path.split('/').any(|seg| matches!(seg, "." | ".."))
+        || path.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    Some(format!("{}/{}{}", base.trim_end_matches('/'), size, path))
 }
 
 fn overlap_score(a: &str, b: &str) -> i32 {

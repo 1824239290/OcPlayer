@@ -368,12 +368,10 @@ fn non_empty(opt: &Option<String>) -> Option<String> {
 
 fn parse_year(item: &FnItem) -> Option<i32> {
     for candidate in [&item.release_date, &item.air_date, &item.first_air_date] {
-        if let Some(s) = candidate.as_deref() {
-            if s.len() >= 4 {
-                if let Ok(year) = s[..4].parse::<i32>() {
-                    if (1800..=2200).contains(&year) {
-                        return Some(year);
-                    }
+        if let Some(prefix) = candidate.as_deref().and_then(|s| s.trim().get(..4)) {
+            if let Ok(year) = prefix.parse::<i32>() {
+                if (1800..=2200).contains(&year) {
+                    return Some(year);
                 }
             }
         }
@@ -608,12 +606,12 @@ pub fn map_item(item: &FnItem, ctx: MapItemContext<'_>) -> MediaItem {
     let duration_secs = item
         .duration
         .filter(|&d| d > 0)
-        .or_else(|| item.runtime.filter(|&r| r > 0).map(|r| r * 60));
-    let run_time_ticks = duration_secs.map(|s| s * 10_000_000);
+        .or_else(|| item.runtime.filter(|&r| r > 0).map(|r| r.saturating_mul(60)));
+    let run_time_ticks = duration_secs.map(|s| s.saturating_mul(10_000_000));
 
     let played = item.watched == Some(1) || item.is_watched == Some(1);
     let ts_secs = item.ts.unwrap_or(0).max(0);
-    let playback_position_ticks = ts_secs * 10_000_000;
+    let playback_position_ticks = ts_secs.saturating_mul(10_000_000);
     let played_percentage = if played {
         100.0
     } else if let Some(dur) = duration_secs.filter(|&d| d > 0) {
@@ -980,7 +978,7 @@ pub fn build_playback_info(play_info: Option<&FnPlayInfo>, streams: &FnStreamLis
                 run_time_ticks: primary_video
                     .and_then(|v| v.duration)
                     .filter(|&d| d > 0)
-                    .map(|d| d * 10_000_000),
+                    .map(|d| d.saturating_mul(10_000_000)),
                 video_range_type: primary_video
                     .and_then(|v| map_video_range_type(v.color_range_type.as_deref())),
                 media_streams,

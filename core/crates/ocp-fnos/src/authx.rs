@@ -32,11 +32,26 @@ fn md5_hex(input: &str) -> String {
 /// - `http://10.0.0.2:5666/v/` -> `http://10.0.0.2:5666/v`
 /// - `https://nas.example.com/proxy` -> `https://nas.example.com/proxy/v`
 /// - `https://nas.example.com/proxy/v/api/v1` -> `https://nas.example.com/proxy/v`
+pub fn validate_path_segment(segment: &str) -> Result<&str, FnOsError> {
+    let trimmed = segment.trim();
+    if trimmed.is_empty()
+        || matches!(trimmed, "." | "..")
+        || trimmed.contains(['/', '\\', '?', '#', '%', '\0', '\r', '\n'])
+    {
+        return Err(FnOsError::InvalidProfile("invalid path segment".into()));
+    }
+    Ok(trimmed)
+}
+
 pub fn normalize_api_base(raw: &str) -> Result<Url, FnOsError> {
     let mut url = Url::parse(raw).map_err(|e| FnOsError::InvalidProfile(e.to_string()))?;
-    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return Err(FnOsError::InvalidProfile(
-            "scheme must be http or https with a host".into(),
+            "scheme must be http or https with a host and no userinfo".into(),
         ));
     }
     url.set_query(None);
@@ -63,8 +78,22 @@ pub fn api_v1_url(
 ) -> Result<Url, FnOsError> {
     let mut url = normalize_api_base(base_url)?;
     let trimmed = api_path.trim_start_matches('/');
-    let full_path = format!("{}/api/v1/{trimmed}", url.path().trim_end_matches('/'));
-    url.set_path(&full_path);
+    if trimmed.contains(['\\', '?', '#', '\0', '\r', '\n'])
+        || trimmed.split('/').any(|seg| matches!(seg, "." | ".."))
+    {
+        return Err(FnOsError::InvalidProfile("invalid API path".into()));
+    }
+    {
+        let mut segments = url
+            .path_segments_mut()
+            .map_err(|_| FnOsError::InvalidProfile("base URL cannot be a base".into()))?;
+        segments.pop_if_empty();
+        segments.push("api");
+        segments.push("v1");
+        for seg in trimmed.split('/').filter(|s| !s.is_empty()) {
+            segments.push(seg);
+        }
+    }
     if !query.is_empty() {
         let mut sorted: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
         sorted.sort_by(|a, b| a.0.cmp(b.0));
@@ -90,15 +119,32 @@ pub fn image_url(
         return Err(FnOsError::InvalidProfile("image path is required".into()));
     }
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        return Url::parse(trimmed).map_err(|e| FnOsError::InvalidProfile(e.to_string()));
+        let parsed = Url::parse(trimmed).map_err(|e| FnOsError::InvalidProfile(e.to_string()))?;
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(FnOsError::InvalidProfile("image URL must not contain userinfo".into()));
+        }
+        return Ok(parsed);
     }
     let mut url = normalize_api_base(base_url)?;
     let clean = trimmed.trim_start_matches('/');
-    let full_path = format!(
-        "{}/api/v1/sys/img/{clean}",
-        url.path().trim_end_matches('/')
-    );
-    url.set_path(&full_path);
+    if clean.contains(['\\', '?', '#', '\0', '\r', '\n'])
+        || clean.split('/').any(|seg| matches!(seg, "." | ".."))
+    {
+        return Err(FnOsError::InvalidProfile("invalid image path".into()));
+    }
+    {
+        let mut segments = url
+            .path_segments_mut()
+            .map_err(|_| FnOsError::InvalidProfile("base URL cannot be a base".into()))?;
+        segments.pop_if_empty();
+        segments.push("api");
+        segments.push("v1");
+        segments.push("sys");
+        segments.push("img");
+        for seg in clean.split('/').filter(|s| !s.is_empty()) {
+            segments.push(seg);
+        }
+    }
     if let Some(width) = max_width.filter(|w| *w > 0) {
         url.query_pairs_mut().append_pair("w", &width.to_string());
     }
@@ -109,16 +155,19 @@ pub fn image_url(
 ///
 /// Requires `Authorization: <token>` header (no `authx` needed).
 pub fn stream_url(base_url: &str, media_guid: &str) -> Result<Url, FnOsError> {
-    let trimmed = media_guid.trim();
-    if trimmed.is_empty() {
-        return Err(FnOsError::InvalidProfile("media guid is required".into()));
-    }
+    let trimmed = validate_path_segment(media_guid)?;
     let mut url = normalize_api_base(base_url)?;
-    let full_path = format!(
-        "{}/api/v1/media/range/{trimmed}",
-        url.path().trim_end_matches('/')
-    );
-    url.set_path(&full_path);
+    {
+        let mut segments = url
+            .path_segments_mut()
+            .map_err(|_| FnOsError::InvalidProfile("base URL cannot be a base".into()))?;
+        segments.pop_if_empty();
+        segments.push("api");
+        segments.push("v1");
+        segments.push("media");
+        segments.push("range");
+        segments.push(trimmed);
+    }
     Ok(url)
 }
 

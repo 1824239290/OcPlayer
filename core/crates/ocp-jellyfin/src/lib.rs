@@ -1546,14 +1546,10 @@ impl<T: ocp_http::HttpTransport> MediaServerClient<T> {
     }
 
     pub async fn mark_played(&self, item_id: &str) -> Result<PlayState, JellyfinError> {
+        let item_id = validate_path_segment(item_id)?;
+        let user_id = validate_path_segment(self.profile.user_id.as_deref().unwrap_or_default())?;
         let mut url = normalize_base_url(&self.profile.base_url)?;
-        append_path(
-            &mut url,
-            &format!(
-                "Users/{}/PlayedItems/{item_id}",
-                self.profile.user_id.as_deref().unwrap_or_default()
-            ),
-        );
+        append_path(&mut url, &format!("Users/{user_id}/PlayedItems/{item_id}"));
         self.http
             .empty(Method::POST, url, self.auth_headers())
             .await?;
@@ -1567,14 +1563,10 @@ impl<T: ocp_http::HttpTransport> MediaServerClient<T> {
     }
 
     pub async fn mark_unplayed(&self, item_id: &str) -> Result<PlayState, JellyfinError> {
+        let item_id = validate_path_segment(item_id)?;
+        let user_id = validate_path_segment(self.profile.user_id.as_deref().unwrap_or_default())?;
         let mut url = normalize_base_url(&self.profile.base_url)?;
-        append_path(
-            &mut url,
-            &format!(
-                "Users/{}/PlayedItems/{item_id}",
-                self.profile.user_id.as_deref().unwrap_or_default()
-            ),
-        );
+        append_path(&mut url, &format!("Users/{user_id}/PlayedItems/{item_id}"));
         self.http
             .empty(Method::DELETE, url, self.auth_headers())
             .await?;
@@ -1762,10 +1754,27 @@ impl<T: ocp_http::HttpTransport> MediaServerClient<T> {
     }
 }
 
+fn validate_path_segment(segment: &str) -> Result<&str, JellyfinError> {
+    let trimmed = segment.trim();
+    if trimmed.is_empty()
+        || matches!(trimmed, "." | "..")
+        || trimmed.contains(['/', '\\', '?', '#', '%', '\0', '\r', '\n'])
+    {
+        return Err(JellyfinError::InvalidProfile("invalid path segment".into()));
+    }
+    Ok(trimmed)
+}
+
 fn append_path(url: &mut Url, path: &str) {
-    let base = url.path().trim_end_matches('/');
     let suffix = path.trim_matches('/');
-    url.set_path(&format!("{base}/{suffix}"));
+    if let Ok(mut segments) = url.path_segments_mut() {
+        segments.pop_if_empty();
+        for seg in suffix.split('/').filter(|s| !s.is_empty()) {
+            if !matches!(seg, "." | "..") {
+                segments.push(seg);
+            }
+        }
+    }
 }
 
 fn seconds_to_ticks(seconds: f64) -> i64 {

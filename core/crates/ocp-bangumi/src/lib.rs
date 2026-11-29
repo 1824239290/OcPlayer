@@ -244,6 +244,25 @@ impl BangumiClient {
             .await?)
     }
 
+fn is_allowed_bangumi_origin(base: &Url, target: &Url) -> bool {
+    if target.origin() == base.origin() {
+        return true;
+    }
+    if target.scheme() != base.scheme() || target.port_or_known_default() != base.port_or_known_default() {
+        return false;
+    }
+    match (base.host_str(), target.host_str()) {
+        (Some(bh), Some(th)) => {
+            let bh = bh.to_ascii_lowercase();
+            let th = th.to_ascii_lowercase();
+            let base_root = bh.strip_prefix("api.").or_else(|| bh.strip_prefix("next."));
+            let target_root = th.strip_prefix("api.").or_else(|| th.strip_prefix("next."));
+            base_root.is_some() && base_root == target_root
+        }
+        _ => false,
+    }
+}
+
     /// Complete response projection for Apple credential lifecycle and p1 APIs.
     /// URL and per-request headers are supplied by the host after mirror selection.
     pub async fn request(
@@ -254,8 +273,23 @@ impl BangumiClient {
         body: Option<serde_json::Value>,
     ) -> Result<serde_json::Value, BangumiError> {
         let url = Url::parse(url)?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(BangumiError::Request("scheme must be http or https".into()));
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(BangumiError::Request(
+                "scheme must be http or https without userinfo".into(),
+            ));
+        }
+        let has_token = self
+            .access_token
+            .as_deref()
+            .is_some_and(|token| !token.is_empty());
+        let allowed_origin = Self::is_allowed_bangumi_origin(&self.base_url, &url);
+        if has_token && !allowed_origin {
+            return Err(BangumiError::Request(
+                "authenticated Bangumi request leaves configured origin".into(),
+            ));
         }
         let method = Method::from_bytes(method.as_bytes())
             .map_err(|error| BangumiError::Request(error.to_string()))?;
@@ -264,20 +298,27 @@ impl BangumiClient {
             reqwest::header::USER_AGENT,
             HeaderValue::from_static("OcPlayer/0.1 (BangumiKit)"),
         );
-        if let Some(token) = self
-            .access_token
-            .as_deref()
-            .filter(|token| !token.is_empty())
-        {
-            headers.insert(
-                AUTHORIZATION,
-                HeaderValue::from_str(&format!("Bearer {token}"))
-                    .map_err(|error| BangumiError::Request(error.to_string()))?,
-            );
+        if allowed_origin {
+            if let Some(token) = self
+                .access_token
+                .as_deref()
+                .filter(|token| !token.is_empty())
+            {
+                headers.insert(
+                    AUTHORIZATION,
+                    HeaderValue::from_str(&format!("Bearer {token}"))
+                        .map_err(|error| BangumiError::Request(error.to_string()))?,
+                );
+            }
         }
         for (key, value) in extra_headers {
             let key = reqwest::header::HeaderName::from_bytes(key.as_bytes())
                 .map_err(|error| BangumiError::Request(error.to_string()))?;
+            if key == reqwest::header::HOST || key == reqwest::header::COOKIE {
+                return Err(BangumiError::Request(
+                    "host/cookie headers must not be overridden".into(),
+                ));
+            }
             let value = HeaderValue::from_str(value)
                 .map_err(|error| BangumiError::Request(error.to_string()))?;
             headers.insert(key, value);

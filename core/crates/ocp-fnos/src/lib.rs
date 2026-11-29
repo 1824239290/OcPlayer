@@ -586,6 +586,7 @@ impl<T: HttpTransport> FnOsClient<T> {
     }
 
     pub async fn item(&self, id: &str) -> Result<MediaItem, FnOsError> {
+        let id = authx::validate_path_segment(id)?;
         let detail_path = format!("/item/{id}");
         let persons_path = format!("/person/list/{id}");
         let detail_fut = self.request::<FnItem>(Method::GET, &detail_path, &[], None, None, true);
@@ -873,46 +874,44 @@ impl<T: HttpTransport> FnOsClient<T> {
             Some(WatchState::Watched | WatchState::Unwatched)
         );
 
-        let (page, page_size, slice_offset) = if needs_watch_filter {
-            (1, 200, start as usize)
-        } else {
-            let page = (start / limit) + 1;
-            let offset = (start % limit) as usize;
-            let fetch_size = if offset > 0 {
-                (limit * 2).min(500)
-            } else {
-                limit
-            };
-            (page, fetch_size, offset)
-        };
-
-        let mut body = json!({
-            "exclude_grouped_video": 1,
-            "tags": { "type": fn_types },
-            "page": page,
-            "page_size": page_size,
-            "sort_column": sort_column,
-            "sort_type": sort_type,
-        });
-        if let Some(parent_id) = query.parent_id.as_deref().filter(|s| !s.is_empty()) {
-            body["ancestor_guid"] = json!(parent_id);
-        }
-
-        let data: ItemListData = self
-            .request(Method::POST, "/item/list", &[], Some(body), None, true)
-            .await?;
-
         if needs_watch_filter {
-            let filtered: Vec<MediaItem> = data
-                .list
-                .iter()
-                .filter(|it| matches_watch_state(it, query.watch_state))
-                .map(|it| map_item(it, MapItemContext::empty(&genres)))
-                .collect();
+            const PAGE_SIZE: i32 = 200;
+            const MAX_PAGES: i32 = 25;
+            let mut filtered: Vec<MediaItem> = Vec::new();
+            let mut fetched = 0usize;
+            for page in 1..=MAX_PAGES {
+                let mut body = json!({
+                    "exclude_grouped_video": 1,
+                    "tags": { "type": fn_types },
+                    "page": page,
+                    "page_size": PAGE_SIZE,
+                    "sort_column": sort_column,
+                    "sort_type": sort_type,
+                });
+                if let Some(parent_id) = query.parent_id.as_deref().filter(|s| !s.is_empty()) {
+                    body["ancestor_guid"] = json!(parent_id);
+                }
+                let data: ItemListData = self
+                    .request(Method::POST, "/item/list", &[], Some(body), None, true)
+                    .await?;
+                let batch_len = data.list.len();
+                fetched += batch_len;
+                for it in &data.list {
+                    if matches_watch_state(it, query.watch_state) {
+                        filtered.push(map_item(it, MapItemContext::empty(&genres)));
+                    }
+                }
+                let total_known = data.total.filter(|&t| t >= 0).map(|t| t as usize);
+                if batch_len < PAGE_SIZE as usize
+                    || total_known.is_some_and(|t| fetched >= t)
+                {
+                    break;
+                }
+            }
             let total = filtered.len() as i32;
             let items = filtered
                 .into_iter()
-                .skip(slice_offset)
+                .skip(start as usize)
                 .take(limit as usize)
                 .collect();
             Ok(MediaItemsPage {
@@ -921,17 +920,52 @@ impl<T: HttpTransport> FnOsClient<T> {
                 total_record_count: Some(total),
             })
         } else {
-            let items: Vec<MediaItem> = data
-                .list
+            let page = (start / limit) + 1;
+            let offset = (start % limit) as usize;
+            let make_body = |p: i32| {
+                let mut body = json!({
+                    "exclude_grouped_video": 1,
+                    "tags": { "type": fn_types },
+                    "page": p,
+                    "page_size": limit,
+                    "sort_column": sort_column,
+                    "sort_type": sort_type,
+                });
+                if let Some(parent_id) = query.parent_id.as_deref().filter(|s| !s.is_empty()) {
+                    body["ancestor_guid"] = json!(parent_id);
+                }
+                body
+            };
+            let first: ItemListData = self
+                .request(Method::POST, "/item/list", &[], Some(make_body(page)), None, true)
+                .await?;
+            let total_record_count = first.total;
+            let mut combined = first.list;
+            if offset > 0 && combined.len() == limit as usize {
+                if let Ok(second) = self
+                    .request::<ItemListData>(
+                        Method::POST,
+                        "/item/list",
+                        &[],
+                        Some(make_body(page + 1)),
+                        None,
+                        true,
+                    )
+                    .await
+                {
+                    combined.extend(second.list);
+                }
+            }
+            let items: Vec<MediaItem> = combined
                 .iter()
-                .skip(slice_offset)
+                .skip(offset)
                 .take(limit as usize)
                 .map(|it| map_item(it, MapItemContext::empty(&genres)))
                 .collect();
             Ok(MediaItemsPage {
                 items,
                 start_index: start,
-                total_record_count: data.total,
+                total_record_count,
             })
         }
     }
@@ -941,33 +975,42 @@ impl<T: HttpTransport> FnOsClient<T> {
         start: i32,
         limit: i32,
     ) -> Result<PlayedItemsPage, FnOsError> {
+        const PAGE_SIZE: i32 = 200;
+        const MAX_PAGES: i32 = 25;
         let start = start.max(0);
         let limit = limit.clamp(1, 500);
-        let body = json!({
-            "exclude_grouped_video": 1,
-            "tags": { "type": ["Movie", "TV", "Video"] },
-            "page": 1,
-            "page_size": 200,
-            "sort_column": "create_time",
-            "sort_type": "DESC",
-        });
-        let data: ItemListData = self
-            .request(Method::POST, "/item/list", &[], Some(body), None, true)
-            .await?;
         let genres = HashMap::new();
-        let watched: Vec<PlayedItem> = data
-            .list
-            .iter()
-            .filter(|it| it.watched == Some(1) || it.is_watched == Some(1))
-            .map(|it| {
-                let item = map_item(it, MapItemContext::empty(&genres));
-                let last_played_at = item.normalized_play_state().last_played_at;
-                PlayedItem {
-                    item,
-                    last_played_at,
+        let mut watched: Vec<PlayedItem> = Vec::new();
+        let mut fetched = 0usize;
+        for page in 1..=MAX_PAGES {
+            let body = json!({
+                "exclude_grouped_video": 1,
+                "tags": { "type": ["Movie", "TV", "Video"] },
+                "page": page,
+                "page_size": PAGE_SIZE,
+                "sort_column": "create_time",
+                "sort_type": "DESC",
+            });
+            let data: ItemListData = self
+                .request(Method::POST, "/item/list", &[], Some(body), None, true)
+                .await?;
+            let batch_len = data.list.len();
+            fetched += batch_len;
+            for it in &data.list {
+                if it.watched == Some(1) || it.is_watched == Some(1) {
+                    let item = map_item(it, MapItemContext::empty(&genres));
+                    let last_played_at = item.normalized_play_state().last_played_at;
+                    watched.push(PlayedItem {
+                        item,
+                        last_played_at,
+                    });
                 }
-            })
-            .collect();
+            }
+            let total_known = data.total.filter(|&t| t >= 0).map(|t| t as usize);
+            if batch_len < PAGE_SIZE as usize || total_known.is_some_and(|t| fetched >= t) {
+                break;
+            }
+        }
         let total = watched.len() as i32;
         let items = watched
             .into_iter()
@@ -982,6 +1025,7 @@ impl<T: HttpTransport> FnOsClient<T> {
     }
 
     pub async fn similar_items(&self, id: &str, limit: i32) -> Result<Vec<MediaItem>, FnOsError> {
+        let id = authx::validate_path_segment(id)?;
         let target: FnItem = self
             .request(Method::GET, &format!("/item/{id}"), &[], None, None, true)
             .await?;

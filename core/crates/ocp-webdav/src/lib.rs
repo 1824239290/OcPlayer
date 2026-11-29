@@ -340,16 +340,14 @@ impl Provider {
             return Err(Error::Range);
         }
         if let Some(expected) = expected_etag {
-            if let Some(actual) = response
+            let actual = response
                 .headers()
                 .get(header::ETAG)
                 .and_then(|v| v.to_str().ok())
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                if actual != expected {
-                    return Err(Error::Range);
-                }
+                .filter(|s| !s.is_empty());
+            if actual != Some(expected) {
+                return Err(Error::Range);
             }
         }
         // Probe consumes its body at the call site, not here; this remains streaming.
@@ -456,7 +454,7 @@ pub fn parse_listing(root: &Url, requested: &Url, xml: &str) -> Result<Vec<Entry
             }
         }
         let mut directory = None;
-        let mut size = None;
+        let mut raw_size: Option<&str> = None;
         let mut modified = 0.0;
         let mut etag = None;
         for propstat in response.children().filter(|n| dav(*n, "propstat")) {
@@ -471,7 +469,7 @@ pub fn parse_listing(root: &Url, requested: &Url, xml: &str) -> Result<Vec<Entry
                 directory = Some(resource.children().any(|n| dav(n, "collection")));
             }
             if let Some(value) = child(prop, "getcontentlength").and_then(|n| n.text()) {
-                size = Some(value.trim().parse::<i64>().map_err(|_| Error::Listing)?);
+                raw_size = Some(value.trim());
             }
             if let Some(value) = child(prop, "getlastmodified").and_then(|n| n.text()) {
                 modified = chrono::DateTime::parse_from_rfc2822(value.trim())
@@ -494,7 +492,10 @@ pub fn parse_listing(root: &Url, requested: &Url, xml: &str) -> Result<Vec<Entry
         let size = if directory {
             0
         } else {
-            size.filter(|n| *n >= 0).ok_or(Error::Listing)?
+            raw_size
+                .and_then(|s| s.parse::<i64>().ok())
+                .filter(|n| *n >= 0)
+                .ok_or(Error::Listing)?
         };
         let relative_path = segments[root_segments.len()..].join("/");
         let entry = Entry {

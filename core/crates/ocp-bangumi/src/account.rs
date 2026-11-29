@@ -10,9 +10,12 @@ pub struct Account {
     refresh: u64,
     active_refresh: Option<(u64, u64)>,
     pending_state: Option<String>,
+    pending_state_created_at: Option<f64>,
     operation: u64,
     identity: u64,
 }
+
+const OAUTH_STATE_TTL_SECONDS: f64 = 600.0;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +30,8 @@ struct ExpectedOperation {
 #[derive(Deserialize)]
 struct OAuthState {
     state: String,
+    #[serde(default)]
+    now: Option<f64>,
 }
 #[derive(Deserialize)]
 struct Commit {
@@ -97,19 +102,37 @@ impl Account {
             "identity.current" => json!(decode::<Expected>(args)?.generation == self.identity),
             "current" => json!(decode::<Expected>(args)?.generation == self.generation),
             "oauth.prepare" => {
-                let state = decode::<OAuthState>(args)?.state;
-                if state.is_empty() || state.len() > 4096 {
+                let req = decode::<OAuthState>(args)?;
+                if req.state.is_empty() || req.state.len() > 4096 {
                     return Err("invalid OAuth state".into());
                 }
-                self.pending_state = Some(state);
+                if let Some(now) = req.now {
+                    if !now.is_finite() {
+                        return Err("invalid OAuth timestamp".into());
+                    }
+                }
+                self.pending_state = Some(req.state);
+                self.pending_state_created_at = req.now;
                 json!(true)
             }
             "oauth.consume" => {
-                let state = decode::<OAuthState>(args)?.state;
-                // Consume before the network await. A replay cannot issue another
-                // token request, and an old completion cannot erase a newer state.
-                let accepted = self.pending_state.take().as_ref() == Some(&state);
+                let req = decode::<OAuthState>(args)?;
+                let expired = match (self.pending_state_created_at, req.now) {
+                    (Some(created), Some(now)) if now.is_finite() => {
+                        now < created || now - created > OAUTH_STATE_TTL_SECONDS
+                    }
+                    _ => false,
+                };
+                if expired {
+                    self.pending_state = None;
+                    self.pending_state_created_at = None;
+                }
+                // Only clear pending_state when the state matches so a stray or
+                // forged callback cannot abort an in-flight login attempt.
+                let accepted = !expired && self.pending_state.as_deref() == Some(req.state.as_str());
                 if accepted {
+                    self.pending_state = None;
+                    self.pending_state_created_at = None;
                     self.exchange = self.exchange.wrapping_add(1);
                 }
                 json!({"accepted":accepted,"generation":self.exchange})

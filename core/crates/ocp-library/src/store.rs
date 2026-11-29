@@ -180,7 +180,20 @@ impl Store {
         root: &Path,
         typ: LibraryType,
     ) -> Result<Library, Error> {
-        if !root.is_absolute() || !source_root.is_absolute() || !root.starts_with(source_root) {
+        let has_dot_segments = |p: &Path| {
+            p.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir | std::path::Component::CurDir
+                )
+            })
+        };
+        if !root.is_absolute()
+            || !source_root.is_absolute()
+            || has_dot_segments(root)
+            || has_dot_segments(source_root)
+            || !root.starts_with(source_root)
+        {
             return Err(Error::Invalid(
                 "library root must be inside the authorized source root".into(),
             ));
@@ -380,7 +393,20 @@ impl Store {
         access_ref: Option<&str>,
         root: &Path,
     ) -> Result<(Library, LibraryRoot), Error> {
-        if !root.is_absolute() || !source_root.is_absolute() || !root.starts_with(source_root) {
+        let has_dot_segments = |p: &Path| {
+            p.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir | std::path::Component::CurDir
+                )
+            })
+        };
+        if !root.is_absolute()
+            || !source_root.is_absolute()
+            || has_dot_segments(root)
+            || has_dot_segments(source_root)
+            || !root.starts_with(source_root)
+        {
             return Err(Error::Invalid(
                 "library root must be inside the authorized source root".into(),
             ));
