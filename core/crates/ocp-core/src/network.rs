@@ -20,15 +20,20 @@ pub(crate) struct MoviePilotPool {
 }
 
 impl MoviePilotPool {
-    fn new() -> Result<Self, CommandError> {
+    fn new(direct: bool) -> Result<Self, CommandError> {
         let jar = Arc::new(reqwest::cookie::Jar::default());
         let build = |idle, total| {
-            reqwest::Client::builder()
+            let mut builder = reqwest::Client::builder()
                 .cookie_provider(jar.clone())
+                .redirect(ocp_http::same_origin_redirect_policy())
                 .pool_max_idle_per_host(2)
                 .connect_timeout(Duration::from_secs(idle))
                 .read_timeout(Duration::from_secs(idle))
-                .timeout(Duration::from_secs(total))
+                .timeout(Duration::from_secs(total));
+            if direct {
+                builder = builder.no_proxy();
+            }
+            builder
                 .build()
                 .map(HttpClient::with_transport)
                 .map_err(|error| CommandError(1500, false, error.without_url().to_string()))
@@ -66,7 +71,7 @@ impl MoviePilotSessions {
                 return Ok((pool, self.generation));
             }
         }
-        let pool = MoviePilotPool::new()?;
+        let pool = MoviePilotPool::new(ocp_http::is_local_or_private_url(base))?;
         // Each login starts with a clean jar. Publishing it under an anonymous
         // key would let unauthenticated commands inherit the logged-in cookie.
         if !login {
@@ -128,6 +133,7 @@ impl NetworkService {
 
     fn build_client(direct: bool) -> Result<reqwest::Client, CommandError> {
         let mut builder = reqwest::Client::builder()
+            .redirect(ocp_http::same_origin_redirect_policy())
             // 并发分页与多接口同时请求时保留足够空闲连接，避免反复 TCP/TLS 握手。
             .pool_max_idle_per_host(8)
             .connect_timeout(Duration::from_secs(10))

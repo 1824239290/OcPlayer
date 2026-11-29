@@ -238,12 +238,18 @@ pub struct Client {
 impl Client {
     pub fn new(base: &str, token: Option<String>) -> Result<Self, MoviePilotError> {
         let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        let direct = ocp_http::is_local_or_private_url(base);
         let build = |idle, timeout| {
-            reqwest::Client::builder()
+            let mut builder = reqwest::Client::builder()
                 .cookie_provider(jar.clone())
+                .redirect(ocp_http::same_origin_redirect_policy())
                 .connect_timeout(std::time::Duration::from_secs(idle))
                 .read_timeout(std::time::Duration::from_secs(idle))
-                .timeout(std::time::Duration::from_secs(timeout))
+                .timeout(std::time::Duration::from_secs(timeout));
+            if direct {
+                builder = builder.no_proxy();
+            }
+            builder
                 .build()
                 .map_err(|error| MoviePilotError::Http(HttpError::Decode(error.without_url())))
         };

@@ -52,6 +52,26 @@ fn attempt(directory: &Path) -> Result<Store, StoreError> {
     Store::open_cache_connection(&directory.join(FILE_NAME))
 }
 
+fn should_rebuild(directory: &Path, error: &StoreError) -> bool {
+    if directory.join(FILE_NAME).is_dir() {
+        return true;
+    }
+    let sqlite_code = match error {
+        StoreError::Sqlite(rusqlite::Error::SqliteFailure(err, _))
+        | StoreError::Sqlite(rusqlite::Error::SqlInputError { error: err, .. }) => Some(err.code),
+        _ => None,
+    };
+    matches!(
+        sqlite_code,
+        Some(
+            rusqlite::ErrorCode::DatabaseCorrupt
+                | rusqlite::ErrorCode::NotADatabase
+                | rusqlite::ErrorCode::SchemaChanged
+                | rusqlite::ErrorCode::Unknown
+        )
+    )
+}
+
 pub fn open(directory: &Path) -> Result<OpenedCache, StoreError> {
     let path = directory.join(FILE_NAME);
     match attempt(directory) {
@@ -61,7 +81,7 @@ pub fn open(directory: &Path) -> Result<OpenedCache, StoreError> {
             first_error: None,
             path,
         }),
-        Err(first) => {
+        Err(first) if should_rebuild(directory, &first) => {
             remove_files(directory);
             let store = attempt(directory)?;
             Ok(OpenedCache {
@@ -71,6 +91,7 @@ pub fn open(directory: &Path) -> Result<OpenedCache, StoreError> {
                 path,
             })
         }
+        Err(error) => Err(error),
     }
 }
 

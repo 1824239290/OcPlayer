@@ -197,9 +197,9 @@ impl Redactor {
     fn new(username: &str) -> Result<Self, Error> {
         let name = regex::escape(username);
         Ok(Self {
-            home:Regex::new(&format!(r#"(?i)(?:file://)?(?:/Users/{name}|/home/{name})(?:/[^\s"'<>]*)?"#)).map_err(|_| Error::Invalid("diagnostic username pattern is too large".into()))?,
+            home:Regex::new(&format!(r#"(?i)(?:file://)?(?:/Users/{name}|/home/{name}|[A-Za-z]:\\Users\\{name})(?:[/\\][^\s"'<>]*)?"#)).map_err(|_| Error::Invalid("diagnostic username pattern is too large".into()))?,
             container:Regex::new(r#"(?i)/(?:var/mobile|private/var/mobile)/Containers/[^\s"'<>]+"#).unwrap(),
-            url:Regex::new(r#"(?i)https?://[^\s"'<>]+"#).unwrap(),
+            url:Regex::new(r#"(?i)[a-z][a-z0-9+.-]*://[^\s"'<>]+"#).unwrap(),
             auth:Regex::new(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+").unwrap(),
             assignment:Regex::new(r#"(?i)("|')?\b(access[_-]?token|refresh[_-]?token|accesstoken|token|authorization|password|passwd|secret|api[_-]?key|apikey|api-key|x-emby-token|x-api-key|client[_-]?secret|cookie|set-cookie)\b("|')?(\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^,\s;&}\]]+)"#).unwrap(),
             jwt:Regex::new(r"\beyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b").unwrap(),
@@ -216,7 +216,7 @@ impl Redactor {
                 let trailing = &raw[token.len()..];
                 let scheme = token.find("://").unwrap() + 3;
                 let authority_end = token[scheme..]
-                    .find('/')
+                    .find(['/', '?', '#'])
                     .map_or(token.len(), |i| scheme + i);
                 let authority = &token[scheme..authority_end];
                 let authority = if let Some((_, host)) = authority.rsplit_once('@') {
@@ -243,14 +243,56 @@ impl Redactor {
             .into_owned()
     }
 }
+struct RedactingWriter<'a, W: Write> {
+    inner: &'a mut W,
+    redactor: &'a Redactor,
+    pending: Vec<u8>,
+}
+impl<'a, W: Write> RedactingWriter<'a, W> {
+    fn new(inner: &'a mut W, redactor: &'a Redactor) -> Self {
+        Self {
+            inner,
+            redactor,
+            pending: Vec::new(),
+        }
+    }
+    fn flush_line(&mut self, line: &[u8]) -> std::io::Result<()> {
+        let text = String::from_utf8_lossy(line);
+        let redacted = self.redactor.redact(&text);
+        self.inner.write_all(redacted.as_bytes())
+    }
+    fn finish(mut self) -> std::io::Result<()> {
+        if !self.pending.is_empty() {
+            let tail = std::mem::take(&mut self.pending);
+            self.flush_line(&tail)?;
+        }
+        Ok(())
+    }
+}
+impl<W: Write> Write for RedactingWriter<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.pending.extend_from_slice(buf);
+        while let Some(pos) = self.pending.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.pending.drain(..=pos).collect();
+            self.flush_line(&line)?;
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
 fn export_into<W: Write>(
     input: &Input,
     output: &mut W,
 ) -> Result<(Vec<String>, Vec<TraceReport>), Error> {
-    output.write_all((input.header_lines.join("\n") + "\n\n").as_bytes())?;
+    let redactor = Redactor::new(&input.username)?;
+    let header = redactor.redact(&(input.header_lines.join("\n") + "\n\n"));
+    output.write_all(header.as_bytes())?;
     let files = log_files(&input.log_directory);
     let mut skipped = Vec::new();
-    let mut writer = Utf8Writer::new(&mut *output);
+    let mut redacting = RedactingWriter::new(&mut *output, &redactor);
+    let mut writer = Utf8Writer::new(&mut redacting);
     if let Some(budget) = input.body_byte_budget {
         let mut remaining = budget.max(0) as u64;
         let mut chunks = Vec::new();
@@ -278,7 +320,7 @@ fn export_into<W: Write>(
         }
     }
     writer.finish()?;
-    let redactor = Redactor::new(&input.username)?;
+    redacting.finish()?;
     let mut reports = Vec::new();
     for trace in &input.traces {
         let Some((text, truncated)) = read_trace_tail(trace) else {
