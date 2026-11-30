@@ -5,6 +5,37 @@
 ## [Unreleased]
 
 
+## [0.4.1] · 2026-11-30 · 本地/WebDAV/SMB 文件媒体库、飞牛影视原生支持、全平台安全加固、Bangumi v0 回退
+
+### 改动
+
+- **新增本地文件夹 / WebDAV / SMB 文件媒体库与 TMDB 刮削**（2026-11-25）。新增 `ocp-library`（`schemaVersion` 5，新增多根目录表 `library_root`，独立 `Library.sqlite`）、`ocp-webdav`、`ocp-smb`（vendored libsmb2 6.2，LGPL-2.1，构建期在副本上打补丁）与 `ocp-resource`（WebDAV / SMB 共用的回环 Range 桥）四个 crate 和 43 条新 Core 命令（42 条 `library.*` 与 `tmdb.access.validate`），把「文件夹」作为与 Jellyfin / Emby 并列的媒体来源接入 AppShell。登录页「文件媒体库与媒体来源…」、设置「媒体来源」与首页菜单打开同一个媒体来源面板，一次只激活一个来源（`aggregation: false`），切换来源即改写首页、搜索、详情与进度的上下文。添加流程为「验证 TMDB → 选来源 → 分类与文件夹」：本地媒体库全局唯一，支持跨磁盘、跨目录一次选择或分次追加多个文件夹，并把多个目录合并进同一分类；WebDAV 支持用户名密码、Bearer Token 与免鉴权，可逐级浏览远程目录；SMB 手填 `smb://主机[:端口]/共享名/`，支持访客、域账号、连接签名（默认开）与 SMB3 加密。后台扫描与 TMDB 刮削可在管理面板暂停、继续、取消和重试失败项，未自动匹配的条目能在详情页、库页或管理面板手动绑定并锁定。首页新增文件库分类、继续观看、接下来看与最近添加四个 rail，库页、详情、搜索、观影与弹幕上下文同步接入，播放计入「我的」观看历史并按文件来源隔离。远程播放在本机 `127.0.0.1` 上开不可猜路径的租约端点，凭据不下发播放器，资源到 `erika_presenter_destroy` 之后才释放。已知边界：不做多来源聚合，无 NFO 解析、外挂字幕与离线海报保留，不跟随跨域签名 CDN 跳转；删除分类或来源只删索引与观看记录，不动视频文件；Windows 端本版只有 C# SDK 绑定，应用内暂不提供入口。合同与验证边界见 `core/docs/file-library-contract.md`。
+
+- **新增「飞牛影视」（fnOS TrimMedia）原生服务器支持**（2026-11-27）。新增 Rust crate `ocp-fnos` 实现 fnOS TrimMedia REST 协议（`/v/api/v1/*` 与 `authx` MD5 签名），登录只需地址、用户名与密码（`POST /v/api/v1/login`，无 Quick Connect），此后请求带裸 `Authorization: <token>`；首页继续观看 / 接下来看 / 最近添加、媒体库、详情、季与集、原画直连播放、外挂字幕下载与看过/未看回写全部映射到既有 `MediaLibrary` / `MediaItem` / `PlaybackInfo` 契约。`ServerKind::FnOs` 接入 `ocp-core` 分发与自动探活（`/System/Info/Public` 失败回退 `/v/api/v1/sys/config`），Apple 新增 `FnOsServer` / `FnOsLoginSession`（登录页文案改为「Jellyfin、Emby 或飞牛影视」，Apple 靠探活识别，Windows 另提供服务器类型下拉），Windows `MediaServer` 同步归一地址、图片 `?w=` 缩放与图片鉴权。无自定义封面的库统一走 4 张海报拼图兜底，剧集详情优先继承季或父级图片。私网、环回、CGNAT、IPv6 ULA 与 `.local` 地址在 Core 中改走 `.no_proxy()` 直连，避免系统代理截断局域网请求（macOS 系统代理会忽略 CIDR 例外）。协议映射见 `docs/FNOS-NATIVE-API-SPEC.md`。已知限制：无 Quick Connect、无章节列表与跳过片段数据、无服务器账号头像。
+
+- **全平台安全与健壮性加固**（2026-11-30）。Core HTTP 层改为同源重定向策略（scheme + host + port 全等、最多 5 跳、拒绝 userinfo）并把响应体上限固定为 32 MiB，超过 30 秒的 `Retry-After` 不再重试；`Media.sqlite` 只在真损坏（`DatabaseCorrupt` / `NotADatabase` / schema 变更）时重建，权限、占用与 IO 错误不再删库；迁移改用 `Immediate` 事务避免并发竞态。诊断包导出由「仅内核 trace 脱敏」改为日志正文与表头逐行脱敏，并补齐 Windows 用户路径、任意协议 URL 与授权头 / 令牌 / 密钥字段规则。libsmb2 在编译期打在构建副本上：iovector 越界、复合 PDU 上限 16、pending padding 越界、SMB3 加密能力与会话签名强制校验、会话建立前只放行 NEGOTIATE / SESSION_SETUP、随机数改用系统 CSPRNG。各服务 crate 收紧输入：fnOS / Jellyfin 路径按 segment 拼接并拒绝 `..`、`/ \ ? # %` 与控制字符；Bangumi 带令牌请求限制在同源或无前缀同根域并拒绝 `Host` / `Cookie` 覆盖；OAuth `state` 增加 600 秒 TTL；TMDB 公网端点强制 HTTPS。Apple 修复延迟 `detach` 期间 `CAMetalLayer` 提前释放的 UAF、截图缓冲区溢出校验与 Core dylib ABI 校验，图片鉴权只在同源时附带，外部 URL 只接受 file scheme。Windows 限制旧版 MSI 卸载只作用于 UpgradeCode 关联产品、收紧协议激活与 `--verify-runtime` 命令行形状与数据目录（拒绝 UNC / 设备路径）、备份不再导出弹幕网关密钥、更新源强制 HTTPS。CI 全部 Actions 固定到 commit SHA，发布工作流默认只读权限，签名覆盖全部原生二进制并附带 `SHA256SUMS-windows.txt`，解包拒绝 zip-slip 与符号链接条目。
+
+- **Bangumi 读取在 `next.bgm.tv` 故障时自动降级官方 v0**（2026-11-30）。`next.bgm.tv/p1` 出现 Cloudflare 源站 5xx 或瞬时网络故障时，搜索、条目详情、章节列表与收藏列表（含 Core 同步的分页）自动改走 `api.bgm.tv/v0`，不再整区不可用；首次失败后进入 60 秒冷却，期间读请求直接走 v0，冷却结束后的第一个读请求重新探测 p1，成功即恢复。两侧每页上限不同（搜索 20、收藏 100、章节 1000），分页按调用方 `limit / offset` 聚合多页以保证窗口精确；4xx 与取消不回退，章节标记等写操作仍走 p1。v0 单集状态 404 仅在首页且服务端明确回答「未收藏」时视为无状态，其余 404 照常抛错，避免同步把本地已看清零。降级期间搜索行没有个人收藏角标，收藏同步改为全量分页。
+
+- **继续观看在本地判定播完时立即移除**（2026-11-27）。此前看完的条目要等服务端回读「已看 + 位置清零」才从「继续观看」消失，上报超时、离线或服务器不清零时会一直挂着。现在本地进度距片尾 ≤ 2 秒即标记完成并立即从列表剔除，详情页与「已看」状态照常更新；之后真正重看（位置回退到片尾前，或清零后重新起播）会自动恢复。`percentage` 改为优先按 `position / duration` 计算、`played` 只作兜底，重看时不再直接显示 100%。Core 进度仓储（`ocp-store`）与 Apple 内存 / 磁盘仓储同步修改，先合并保存全部条目再过滤展示列表，避免已看完条目丢失服务端确认。
+
+- **修复详情页首个请求被取消后一直停在骨架屏**（2026-11-28）。macOS 26 上 SwiftUI 页面 `.task` 被生命周期取消且不会重启，取消后没有任务继续加载、`isLoading` 也不收尾，表现为进入详情页偶发空白、退出再进才恢复；另一种时序是页面任务取消但仓储单飞请求成功，迟到结果落库却被丢弃。现在取消不再当作失败，而是延迟 500 ms、每次访问最多补拉 2 次，并在回到页面首屏成功、真正离页时分别清零与取消。
+
+- **iOS 设置页新增 Bangumi 登录入口**（2026-11-29）。此前 iOS 的「设置 → 服务 → Bangumi → 账号」只显示静态「未登录」，只能去 Bangumi 分区根页面登录；现在直接提供「登录 Bangumi」，用 `ASWebAuthenticationSession` 应用内授权（回调 scheme `ocplayer`），完成即回 App。前置条件不变：仍需先在「设置 → 弹幕」配置网关与带 `bgm:oauth` 权限的 API Key。
+
+- **修复 macOS 开启 VPN 后无法连接局域网媒体服务器**（2026-11-30）。macOS target 缺少 `NSLocalNetworkUsageDescription`（iOS 本就有），Shadowrocket、Tailscale 等网络扩展运行时系统会静默拒绝本地网络访问且不弹授权提示，Jellyfin / Emby / SMB / WebDAV 全部报 `-1009 Local network prohibited`。现已在两个 macOS 配置中声明权限并可正常弹框授权，排障步骤补进 `Docs/TROUBLESHOOTING.md`。
+
+- **发布说明优先取 annotated tag 消息**（2026-11-25）。GitHub Release 的说明不再固定自动生成：annotated tag 带消息时用 tag message 作为正文（首个 `# ` 标题行作为 Release 标题），轻量 tag 或空消息仍回退 `--generate-notes`。
+
+### 升级注意
+
+- **文件媒体库是新增来源，不替代服务器**：与 Jellyfin / Emby 档案共存，但一次只显示一个来源；切换来源会结束当前播放并写完进度。新建文件媒体库前必须先配置并验证 TMDB 凭据，已有索引、元数据快照与观看进度在移除凭据后仍保留。
+- **macOS 目录授权**：移动或改名过的文件夹需要「重新授权」并选中原目录；不要手动删除 `LibraryBookmarks.json`，否则需要逐个目录重新授权。SMB 需要手填共享名（不做网上邻居发现），勾选「要求 SMB3 加密」而服务器不支持时会显式失败，不会静默降级。
+- **继续观看不再等服务端确认**：播完立即从列表消失，重看会自动恢复；「已看」标记与详情页状态照常更新。
+- **Core 网络策略收紧**：只允许同源重定向，依赖 `http → https` 或换域跳转的反向代理会报 `cross-origin redirect is not allowed`；TMDB 自定义镜像的公网地址必须 HTTPS（本机与私网仍允许 http）；服务器探活不再发送 `Authorization`；WebDAV 在服务器不返回 ETag 时不再视为可续传。Bangumi 授权地址同样要求 HTTPS 或环回 http。
+- **Windows**：设置备份不再导出弹幕网关 ApiKey 与 AnimeSkip ClientId，导入时若网关地址变更会清空 ApiKey，换机恢复后可能需要重新填写；旧版 MSI 卸载改为只处理 UpgradeCode 关联产品，非标准注册的旧版需要手动卸载；`OCP_CORE_LIBRARY_PATH` 仅在 DEBUG 生效，数据目录拒绝 UNC 与设备路径。
+- **文件媒体库进度只记在本地**：不上报 Jellyfin / Emby，也不与服务器已看状态互相同步；删除分类或来源只删索引与观看记录，不删视频文件。
+
 ## [0.4.0] · 2026-11-25 · 共享 Rust Core 正式启用、liberika v0.3.8 音频修复版、弹幕内核描边与投影、观影空间
 
 ### 改动
