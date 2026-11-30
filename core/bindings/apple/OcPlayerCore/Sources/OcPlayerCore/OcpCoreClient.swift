@@ -150,7 +150,7 @@ private final class OcpNativeAPI: @unchecked Sendable {
     let stringFree: StringFree
     let lastErrorMessage: LastErrorMessage
 
-    init(explicitPath: String? = nil) throws {
+    init(explicitPath: String? = nil, requireSupportedABI: Bool = true) throws {
 #if canImport(OcPlayerCoreFFI)
         // Direct references retain the static archive even when the app strips
         // unused symbols. Static iOS consumers need no dlopen/dlsym exports.
@@ -169,6 +169,9 @@ private final class OcpNativeAPI: @unchecked Sendable {
             renderTick = ocp_render_tick
             stringFree = ocp_string_free
             lastErrorMessage = ocp_last_error_message
+            if requireSupportedABI && abiVersion() != 1 {
+                throw OcpCoreError(message: "Unsupported OcPlayer Core ABI version")
+            }
             return
         }
 #endif
@@ -178,9 +181,10 @@ private final class OcpNativeAPI: @unchecked Sendable {
             loaded = candidate.withCString { dlopen($0, RTLD_NOW | RTLD_LOCAL) }
             if loaded != nil { break }
         }
-        let ownsHandle = false
+        var ownsHandle = loaded != nil
         if loaded == nil, explicitPath == nil {
             loaded = dlopen(nil, RTLD_NOW)
+            ownsHandle = false
         }
         guard let handle = loaded else {
             throw OcpCoreError(message: "Rust Core library is unavailable; bundle libocp_ffi.dylib")
@@ -193,21 +197,29 @@ private final class OcpNativeAPI: @unchecked Sendable {
             }
             return unsafeBitCast(pointer, to: type)
         }
-        // Keep any loaded Rust cdylib mapped for the lifetime of the process:
-        // unloading a Rust dylib whose threads hold TLS destructors (e.g. LAST_ERROR)
-        // causes unmapped-code crashes on thread exit.
-        create = try symbol("ocp_core_create", as: CoreCreate.self)
-        destroy = try symbol("ocp_core_destroy", as: CoreDestroy.self)
-        abiVersion = try symbol("ocp_core_abi_version", as: AbiVersion.self)
-        call = try symbol("ocp_call", as: Call.self)
-        pollEvent = try symbol("ocp_poll_event", as: PollEvent.self)
-        snapshot = try symbol("ocp_snapshot", as: Snapshot.self)
-        attachSurface = try symbol("ocp_attach_surface", as: AttachSurface.self)
-        resizeSurface = try symbol("ocp_resize_surface", as: ResizeSurface.self)
-        detachSurface = try symbol("ocp_detach_surface", as: DetachSurface.self)
-        renderTick = try symbol("ocp_render_tick", as: RenderTick.self)
-        stringFree = try symbol("ocp_string_free", as: StringFree.self)
-        lastErrorMessage = try symbol("ocp_last_error_message", as: LastErrorMessage.self)
+        // Release rejected libraries (missing symbols or unsupported ABI version)
+        // before any Core instance or Rust TLS is initialized, while keeping accepted
+        // libraries mapped for the lifetime of the process (no dlclose in deinit).
+        do {
+            create = try symbol("ocp_core_create", as: CoreCreate.self)
+            destroy = try symbol("ocp_core_destroy", as: CoreDestroy.self)
+            abiVersion = try symbol("ocp_core_abi_version", as: AbiVersion.self)
+            call = try symbol("ocp_call", as: Call.self)
+            pollEvent = try symbol("ocp_poll_event", as: PollEvent.self)
+            snapshot = try symbol("ocp_snapshot", as: Snapshot.self)
+            attachSurface = try symbol("ocp_attach_surface", as: AttachSurface.self)
+            resizeSurface = try symbol("ocp_resize_surface", as: ResizeSurface.self)
+            detachSurface = try symbol("ocp_detach_surface", as: DetachSurface.self)
+            renderTick = try symbol("ocp_render_tick", as: RenderTick.self)
+            stringFree = try symbol("ocp_string_free", as: StringFree.self)
+            lastErrorMessage = try symbol("ocp_last_error_message", as: LastErrorMessage.self)
+            if requireSupportedABI && abiVersion() != 1 {
+                throw OcpCoreError(message: "Unsupported OcPlayer Core ABI version")
+            }
+        } catch {
+            if ownsHandle { dlclose(handle) }
+            throw error
+        }
     }
 
     private static func environmentLibraryPath() -> String? {
@@ -231,7 +243,7 @@ private final class OcpNativeAPI: @unchecked Sendable {
 
 public final class OcpCoreClient: @unchecked Sendable {
     public static var abiVersion: UInt32 {
-        (try? OcpNativeAPI().abiVersion()) ?? 0
+        (try? OcpNativeAPI(requireSupportedABI: false).abiVersion()) ?? 0
     }
     private let lock = NSLock()
     private let api: OcpNativeAPI

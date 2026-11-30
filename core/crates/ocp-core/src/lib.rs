@@ -3805,7 +3805,9 @@ fn redact_diagnostic_url(raw: &str) -> String {
     let mut rest = raw;
     while let Some(scheme_pos) = rest.find("://") {
         let token_end = rest[scheme_pos + 3..]
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ',' | ';'))
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '\x22' | '\x27' | '<' | '>' | ',' | ';')
+            })
             .map_or(rest.len(), |i| scheme_pos + 3 + i);
         let scheme = scheme_pos + 3;
         let authority_end = rest[scheme..token_end]
