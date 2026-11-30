@@ -1187,6 +1187,13 @@ final class OAuthMockURLProtocol: URLProtocol {
         handlers[host] = handler
     }
 
+    /// 回退测试用完就撤，别把固定官方域名留给后续用例。
+    static func unregister(host: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        handlers[host] = nil
+    }
+
     private static func handler(for host: String?) -> ((URLRequest) throws -> (HTTPURLResponse, Data))? {
         lock.lock()
         defer { lock.unlock() }

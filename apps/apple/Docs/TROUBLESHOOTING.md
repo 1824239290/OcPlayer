@@ -61,6 +61,26 @@ grep -h 'output_mode\|outputModeSwitches\|ErikaHDR' $L | tail -20
 - `output_mode_switches` 变化 / `ErikaHDR: … output mode=…` 行说明显示器侧真的切了输出模式
   （HDR/刷新率重配），那是另一路成因
 
+### 开 VPN 后 Jellyfin / SMB / WebDAV 连不上（`-1009 Local network prohibited`）
+
+```bash
+grep -h 'Local network prohibited' ~/Library/Logs/OcPlayer/*.jsonl | tail
+```
+
+这是 macOS 的**本地网络隐私**判定，不是服务器或路由故障：
+
+- 控制台里能看到 `NSURLErrorDomain Code=-1009`，底层 `_NSURLErrorNWPathKey=unsatisfied
+  (Local network prohibited), interface: en0`；同时 `nehelper` 会记
+  `Local network allowed by preference` / `No team ID found`。
+- 触发条件通常是**有网络扩展/VPN 在跑**（Shadowrocket、Tailscale 等）：系统会按
+  发起请求的 App 检查「本地网络」授权。App 的 `Info.plist` 没有
+  `NSLocalNetworkUsageDescription` 时，macOS 不会弹授权框，而是直接静默拒绝。
+- macOS target 已补上该键（iOS target 早就有）；如果还失败：
+  系统设置 → 隐私与安全性 → 本地网络 → 打开 OcPlayer。
+  本地 ad-hoc 构建每次重签都可能让授权失效，需要重新允许。
+- 别先怀疑 VPN 把 LAN 路由走了：确认 `route -n get <服务器IP>` 走 `en0`、
+  从终端 `curl http://<服务器IP>:8096/System/Info/Public` 能 200，就说明线路没问题。
+
 ### 一直转圈 / 打不开
 
 ```bash
@@ -131,6 +151,23 @@ grep -h '"category":"Bangumi"\|"category":"MoviePilot"' $L | tail -20
 
 自动标看过的**决策**也在里面（「未标记：条目未关联 / 集号匹配不上 / 本集已是看过」），
 失败是 `warning`。
+
+### Bangumi 全报 502（`next.bgm.tv` 源站故障）
+
+```bash
+grep -h '主接口（next）不可用\|v0 回退' $L | tail -20
+```
+
+`next.bgm.tv/p1/*` 的 502 是 Bangumi 新一代接口的**源站**故障（Cloudflare 报
+`origin_bad_gateway`），不是应用或本地网络。BangumiKit 的读路径（搜索 / 详情 /
+章节 / 收藏列表，含 Core 同步的分页）会自动回退到 `api.bgm.tv/v0`
+（镜像开启时是 `api.<mirror>`）：
+
+- 第一次失败记 `主接口（next）不可用，读请求降级到 v0`，随后 60 秒内直接走 v0；
+- 冷却结束后的第一个读请求会重新探测 p1，成功即恢复，不再提示降级；
+- 4xx（未登录 / 参数错误）**不会**降级，避免把真实错误藏起来；
+- 写操作（标记章节）仍走 p1，502 期间可能仍失败；条目收藏的读写本来就走 v0。
+- v0 不支持 `since` 增量，收藏同步会按全量分页；搜索结果缺个人收藏角标。
 
 ### Bangumi 收藏状态被改动 / 进度倒退
 
