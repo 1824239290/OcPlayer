@@ -4,7 +4,7 @@
   <img src="apps/apple/Docs/images/home.jpg" alt="OcPlayer 首页：媒体库、继续观看与海报氛围背景" width="880">
 </p>
 
-为 Jellyfin / Emby 打造的原生播放器，主力支持 **macOS** 与 **iOS / iPadOS**（SwiftUI），仓库内同时维护跨平台共享 Rust Core 与 **Windows** 客户端（WinUI 3 + .NET 10，**目前因测试设备损坏处于搁置状态**）。播放内核基于 Rust 编写的 [liberika](https://github.com/AimesSoft/liberika)（原名 Erika，内置 FFmpeg 解码 + libass 字幕渲染），弹幕接入弹弹play，另集成观影统计、Bangumi 追番与 MoviePilot 找片 / 下载 / 订阅。
+为 Jellyfin / Emby / 飞牛影视打造的原生播放器，也可以把**本地文件夹、WebDAV 与 SMB 共享**直接添加为媒体来源（TMDB 自动刮削）。主力支持 **macOS** 与 **iOS / iPadOS**（SwiftUI），仓库内同时维护跨平台共享 Rust Core 与 **Windows** 客户端（WinUI 3 + .NET 10，**目前因测试设备损坏处于搁置状态**）。播放内核基于 Rust 编写的 [liberika](https://github.com/AimesSoft/liberika)（原名 Erika，内置 FFmpeg 解码 + libass 字幕渲染），弹幕接入弹弹play，另集成观影统计、Bangumi 追番与 MoviePilot 找片 / 下载 / 订阅。
 
 <table>
   <tr>
@@ -19,7 +19,8 @@
 
 ## 功能
 
-- **媒体库** —— 自动识别 Jellyfin / Emby，多台服务器记住并可一键切换；一台服务器可配多条地址（局域网 / Tailscale / 反代域名），自动挑最快可达的那条、不通时自动切换；库内排序、观看状态筛选与多源搜索（媒体库 / Bangumi / MoviePilot）；首页继续观看 / 最近添加 / 媒体库 / 接下来看；详情页带完整媒体信息（分辨率、编码、码率，音轨与字幕逐轨列出）与海报氛围背景
+- **媒体库** —— 自动识别 Jellyfin / Emby / 飞牛影视，多台服务器记住并可一键切换；一台服务器可配多条地址（局域网 / Tailscale / 反代域名），自动挑最快可达的那条、不通时自动切换；库内排序、观看状态筛选与多源搜索（媒体库 / Bangumi / MoviePilot）；首页继续观看 / 最近添加 / 媒体库 / 接下来看；详情页带完整媒体信息（分辨率、编码、码率，音轨与字幕逐轨列出）与海报氛围背景
+- **文件媒体库（本地 / WebDAV / SMB）** —— 把本地文件夹、WebDAV 或 SMB 共享添加为媒体来源：本地库全局唯一，支持跨磁盘、跨目录追加多个文件夹并合并进同一分类；后台扫描后自动刮削 TMDB 海报与简介，未匹配的条目可手动绑定并锁定；与服务器档案共存，一次只显示一个来源，随时在「媒体来源」里切换
 - **播放** —— 硬件解码，ArtCNN 画质增强（可选，对亮度做 2 倍重建），HDR / 杜比视界按屏幕能力输出；倍速、音轨与字幕切换、外挂字幕、字幕外观与字号调整、章节跳转、续播、自动连播与画面截图；进度上报服务器，换设备接着看；片头片尾自动识别 + 悬浮「跳过」按钮（社区标注 / 弹幕报点 / 章节等多来源互补）；原生播放器 HUD 与键盘快捷键
 - **弹幕** —— 开箱即用：内置公共网关，连上就能用；没匹配上可手动搜索选集、导入本地弹幕或调时间偏移，不透明度 / 显示区域 / 字号 / 类型与过滤规则随时调
 - **观影空间（Bangumi 追番 & MoviePilot 找片）** —— 汇总观看时长、活跃度热力图与历史记录；登录 Bangumi 同步收藏、在看进度与每日放送日历，看完自动标记；接入 MoviePilot 按标题搜站点资源、发起下载、管理订阅，下载完自动进媒体库
@@ -33,7 +34,7 @@ Bangumi / MoviePilot 不用可在设置里停用，相关入口会自动隐藏�
 - **macOS**：macOS 26 及以上（Apple Silicon）
 - **iOS / iPadOS**：iOS 26 及以上（iPhone / iPad）
 - **Windows**（当前搁置，测试设备损坏）：Windows 11（最低 Windows 10 1809，x64）
-- **服务器**：Jellyfin 10.x / 12.x、Emby 4.x
+- **服务器**：Jellyfin 10.x / 12.x、Emby 4.x、飞牛影视（fnOS TrimMedia，v1.2.1102 实机验证）；也可以只用本地 / WebDAV / SMB 文件媒体库
 
 ## 下载
 
@@ -48,11 +49,12 @@ Bangumi / MoviePilot 不用可在设置里停用，相关入口会自动隐藏�
 
 ## 快速上手
 
-1. **连接服务器**：首次启动输入 Jellyfin / Emby 的地址与账号密码（Jellyfin 也可用 Quick Connect；Emby 使用账号密码）。多台服务器都会记住，可在设置里切换或指定启动默认。
+1. **连接服务器**：首次启动输入 Jellyfin / Emby / 飞牛影视的地址与账号密码（Jellyfin 也可用 Quick Connect；Emby 与飞牛影视使用账号密码）。多台服务器都会记住，可在设置里切换或指定启动默认。
    同一台服务器可以有多条地址（比如家里的局域网 IP + Tailscale 的 `100.x` 地址）：换地址再登一次会自动并进同一个服务器（不会多出一条），之后 App 自动挑最快可达的那条用；也可以在「设置 → 管理服务器」里增删地址或固定某条地址。
 2. **开始播放**：点海报直接看。看到一半退出，下次从「继续观看」接着放。
 3. **弹幕**：无需配置，播放时自动匹配；没对上就在播放器里手动搜索、调偏移。想自建网关见 [apps/apple/Docs/DEVELOPMENT.md](apps/apple/Docs/DEVELOPMENT.md)。
 4. **追番 / 找片（可选）**：设置里登录 Bangumi、填入 MoviePilot 地址即可。
+5. **文件媒体库（可选）**：没有媒体服务器也能用。登录页选「文件媒体库与媒体来源…」（或设置 → 管理服务器 → 媒体来源），添加本地文件夹、WebDAV 或 SMB 共享即可；首次添加前需要先在设置里配置并验证 TMDB 凭据。
 
 ## 遇到问题？
 

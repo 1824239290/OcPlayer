@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 改动
+
+- **本地网络授权文案与 README 补充飞牛影视 / 文件媒体库**（2026-11-30）。macOS / iOS 的 `NSLocalNetworkUsageDescription` 文案补上飞牛影视（4 处构建配置）；README 的简介、功能列表、兼容服务器与快速上手同步写入文件媒体库（本地 / WebDAV / SMB）与飞牛影视支持。
+
 
 ## [0.4.1] · 2026-11-30 · 本地/WebDAV/SMB 文件媒体库、飞牛影视原生支持、全平台安全加固、Bangumi v0 回退
 

@@ -470,7 +470,7 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接 Jellyfin、Emby、SMB 和 WebDAV 媒体来源并播放局域网内容。";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接 Jellyfin、Emby、飞牛影视、SMB 和 WebDAV 媒体来源并播放局域网内容。";
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.jumusu.OcPlayer;
 				PRODUCT_NAME = OcPlayer;
@@ -491,7 +491,7 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接 Jellyfin、Emby、SMB 和 WebDAV 媒体来源并播放局域网内容。";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接 Jellyfin、Emby、飞牛影视、SMB 和 WebDAV 媒体来源并播放局域网内容。";
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.jumusu.OcPlayer;
 				PRODUCT_NAME = OcPlayer;
@@ -508,7 +508,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = WL6395F66C;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接 Jellyfin、Emby、SMB 和 WebDAV 媒体来源并播放局域网内容。";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接 Jellyfin、Emby、飞牛影视、SMB 和 WebDAV 媒体来源并播放局域网内容。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = NO;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -532,7 +532,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = WL6395F66C;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接 Jellyfin、Emby、SMB 和 WebDAV 媒体来源并播放局域网内容。";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接 Jellyfin、Emby、飞牛影视、SMB 和 WebDAV 媒体来源并播放局域网内容。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = NO;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
