@@ -55,6 +55,9 @@ public enum BangumiCollectionService {
     }
 
     /// 分页拉取当前用户的条目收藏（since 用于增量）。
+    ///
+    /// `next`（p1）不可用时回退到官方 v0；v0 不支持 `since`，回退路径按全量分页，
+    /// 上层拿到的仍是同一页形状，翻页语义不变。
     public static func getSubjectCollections(
         type: BangumiCollectionType = .none,
         subjectType: BangumiSubjectType = .none,
@@ -62,11 +65,37 @@ public enum BangumiCollectionService {
         limit: Int = 100,
         offset: Int = 0
     ) async throws -> BangumiPagedDTO<BangumiSubjectDTO> {
-        let data = try await BangumiAPIClient.shared.request(
-            url: collectionsURL(type: type, subjectType: subjectType, since: since, limit: limit, offset: offset),
-            method: "GET",
-            auth: .required)
-        return try await BangumiAPIClient.shared.decodeResponse(data)
+        try await getSubjectCollections(
+            type: type, subjectType: subjectType, since: since, limit: limit, offset: offset,
+            client: .shared, username: nil)
+    }
+
+    /// 可注入 client / username 的版本（测试用；生产走上面的公开入口）。
+    static func getSubjectCollections(
+        type: BangumiCollectionType,
+        subjectType: BangumiSubjectType,
+        since: Int,
+        limit: Int,
+        offset: Int,
+        client: BangumiAPIClient,
+        username: String?,
+        health: BangumiPrimaryEndpointHealth = .shared
+    ) async throws -> BangumiPagedDTO<BangumiSubjectDTO> {
+        let url = collectionsURL(
+            type: type, subjectType: subjectType, since: since, limit: limit, offset: offset)
+        return try await BangumiReadFallback.run("收藏列表", health: health) {
+            let data = try await client.request(url: url, method: "GET", auth: .required)
+            return try await client.decodeResponse(data)
+        } fallback: {
+            // 只在真正回退时才读 profile：p1 正常时每页都解一次 default 是纯浪费。
+            guard let username = username ?? BangumiV0Compatibility.currentUsername,
+                  !username.isEmpty else {
+                throw BangumiError.notice("缺少 Bangumi 用户名，无法回退 v0 收藏列表")
+            }
+            return try await BangumiV0Compatibility.collections(
+                username: username, type: type, subjectType: subjectType,
+                since: since, limit: limit, offset: offset, client: client)
+        }
     }
 
     /// 单条目收藏态查询 URL。
@@ -191,9 +220,11 @@ public struct BangumiUserCollectionResponse: Codable, Sendable {
     }
 }
 
-/// ISO8601 解析器持有者：`ISO8601DateFormatter` 不是 `Sendable`（静态存储被 Swift 6
-/// 拒绝），但解析本身线程安全——与 `DiagnosticsKit.TimestampFormatters` 同一处理方式。
-private final class BangumiCollectionTimestamp: @unchecked Sendable {
+/// ISO8601 → unix 秒的共享解析器（v0 收藏列表的 `updated_at` 也用它）。
+///
+/// `ISO8601DateFormatter` 不是 `Sendable`（静态存储被 Swift 6 拒绝），但解析本身
+/// 线程安全——与 `DiagnosticsKit.TimestampFormatters` 同一处理方式。
+final class BangumiCollectionTimestamp: @unchecked Sendable {
     static let shared = BangumiCollectionTimestamp()
 
     /// 带小数秒的形态（上游改精度时兜底）。
@@ -217,16 +248,32 @@ private final class BangumiCollectionTimestamp: @unchecked Sendable {
 /// 章节相关的远程 API。
 public enum BangumiEpisodeService {
     /// 拉取条目的全部章节（分页）。
+    ///
+    /// `next`（p1）不可用时回退到官方 v0，并在登录态下把单集收藏态一并合并回来
+    /// （v0 的章节列表不内嵌这个状态）。
     public static func getSubjectEpisodes(
         _ subjectId: Int, limit: Int = 100, offset: Int = 0
+    ) async throws -> BangumiPagedDTO<BangumiEpisodeDTO> {
+        try await getSubjectEpisodes(subjectId, limit: limit, offset: offset, client: .shared)
+    }
+
+    /// 可注入 client 的版本（测试用；生产走上面的公开入口）。
+    static func getSubjectEpisodes(
+        _ subjectId: Int, limit: Int, offset: Int, client: BangumiAPIClient,
+        health: BangumiPrimaryEndpointHealth = .shared
     ) async throws -> BangumiPagedDTO<BangumiEpisodeDTO> {
         let url = BangumiURL.next(path: "p1/subjects/\(subjectId)/episodes")
         let pageURL = url.appending(queryItems: [
             URLQueryItem(name: "limit", value: String(limit)),
             URLQueryItem(name: "offset", value: String(offset)),
         ])
-        let data = try await BangumiAPIClient.shared.request(url: pageURL, method: "GET")
-        return try await BangumiAPIClient.shared.decodeResponse(data)
+        return try await BangumiReadFallback.run("章节列表", health: health) {
+            let data = try await client.request(url: pageURL, method: "GET")
+            return try await client.decodeResponse(data)
+        } fallback: {
+            try await BangumiV0Compatibility.episodes(
+                subjectId, limit: limit, offset: offset, client: client)
+        }
     }
 
     /// 更新单集收藏状态。batch=true 表示「看到此集」批量标记。
@@ -249,17 +296,34 @@ public enum BangumiEpisodeService {
 /// 条目查询（搜索/详情），用于播放器联动时的条目匹配。
 public enum BangumiSubjectService {
     /// 搜索条目（POST，按匹配度排序）。
+    ///
+    /// `next`（p1）不可用时回退到官方 v0 搜索；v0 的结果不带个人收藏状态，
+    /// 搜索行只会少一个收藏角标（本地库/详情页仍能拿到真实状态）。
     public static func search(
         keyword: String, filter: BangumiSubjectType? = nil, limit: Int = 30, offset: Int = 0
+    ) async throws -> BangumiPagedDTO<BangumiSlimSubjectDTO> {
+        try await search(keyword: keyword, filter: filter, limit: limit, offset: offset, client: .shared)
+    }
+
+    /// 可注入 client 的版本（测试用；生产走上面的公开入口）。
+    static func search(
+        keyword: String, filter: BangumiSubjectType?, limit: Int, offset: Int,
+        client: BangumiAPIClient, health: BangumiPrimaryEndpointHealth = .shared
     ) async throws -> BangumiPagedDTO<BangumiSlimSubjectDTO> {
         let url = BangumiURL.next(path: "p1/search/subjects")
         let pageURL = url.appending(queryItems: [
             URLQueryItem(name: "limit", value: String(limit)),
             URLQueryItem(name: "offset", value: String(offset)),
         ])
-        let data = try await BangumiAPIClient.shared.request(
-            url: pageURL, method: "POST", body: searchRequestBody(keyword: keyword, filter: filter))
-        return try await BangumiAPIClient.shared.decodeResponse(data)
+        return try await BangumiReadFallback.run("条目搜索", health: health) {
+            let data = try await client.request(
+                url: pageURL, method: "POST",
+                body: searchRequestBody(keyword: keyword, filter: filter))
+            return try await client.decodeResponse(data)
+        } fallback: {
+            try await BangumiV0Compatibility.search(
+                keyword: keyword, filter: filter, limit: limit, offset: offset, client: client)
+        }
     }
 
     /// 搜索请求体（独立出来便于单测钉住参数形状）。
@@ -280,10 +344,25 @@ public enum BangumiSubjectService {
     }
 
     /// 拉取条目详情。
+    ///
+    /// `next`（p1）不可用时回退到官方 v0；v0 详情不带个人收藏态，与 p1 的行为一致，
+    /// 收藏态由调用方另行回读（`lookupSubjectCollection`）。
     public static func getSubject(_ subjectId: Int) async throws -> BangumiSubjectDTO {
+        try await getSubject(subjectId, client: .shared)
+    }
+
+    /// 可注入 client 的版本（测试用；生产走上面的公开入口）。
+    static func getSubject(
+        _ subjectId: Int, client: BangumiAPIClient,
+        health: BangumiPrimaryEndpointHealth = .shared
+    ) async throws -> BangumiSubjectDTO {
         let url = BangumiURL.next(path: "p1/subjects/\(subjectId)")
-        let data = try await BangumiAPIClient.shared.request(url: url, method: "GET")
-        return try await BangumiAPIClient.shared.decodeResponse(data)
+        return try await BangumiReadFallback.run("条目详情", health: health) {
+            let data = try await client.request(url: url, method: "GET")
+            return try await client.decodeResponse(data)
+        } fallback: {
+            try await BangumiV0Compatibility.subject(subjectId, client: client)
+        }
     }
 }
 
