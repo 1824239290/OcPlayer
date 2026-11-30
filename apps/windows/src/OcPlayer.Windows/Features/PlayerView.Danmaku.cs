@@ -284,6 +284,6 @@ public sealed partial class PlayerView
         ResetDanmakuSource();
         DisposeDanmakuOverlay();
         if (App.Core is { } core) core.Danmaku.Settings.Changed -= DanmakuPreferencesChanged;
-        if (_danmaku is not null) { _danmaku.Changed -= DanmakuChanged; _danmaku.Dispose(); }
+        if (_danmaku is not null) { _danmaku.Changed -= DanmakuChanged; _danmaku.Dispose(); _danmaku = null; }
     }
 }

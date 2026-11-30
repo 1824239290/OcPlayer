@@ -608,7 +608,7 @@ fn dispatch(db: &Connection, method: &str, args: &Value) -> Result<Value, StoreE
         "progressSubject"=>{let subjects=get_subject(db,int(args,"subjectId")?)?.into_iter().collect();Ok(make_progress(db,subjects,int(args,"episodeWindowSize")?)?.into_iter().next().unwrap_or(Value::Null))}
         "progressSubjects"=>{
             let typ=int(args,"progressTab")?;let search=args["search"].as_str().unwrap_or("");let mut sql="SELECT * FROM subjects WHERE ctype=3 AND (?1=0 OR type=?1)".to_owned();let mut keys:Vec<rusqlite::types::Value>=vec![typ.into()];
-            if !search.is_empty(){sql.push_str(" AND (name LIKE ?2 ESCAPE '\\' COLLATE NOCASE OR name_cn LIKE ?2 ESCAPE '\\' COLLATE NOCASE)");keys.push(format!("%{}%",search.replace('%',"\\%").replace('_',"\\_")).into());}
+            if !search.is_empty(){sql.push_str(" AND (name LIKE ?2 ESCAPE '\\' COLLATE NOCASE OR name_cn LIKE ?2 ESCAPE '\\' COLLATE NOCASE)");keys.push(format!("%{}%",search.replace('\\',"\\\\").replace('%',"\\%").replace('_',"\\_")).into());}
             sql.push_str(" ORDER BY collected_at DESC");let mut subjects=query_subjects(db,&sql,rusqlite::params_from_iter(keys))?;let total=subjects.len();
             if args["sortMode"]=="airTime"{subjects.sort_by(|a,b|{let a=a.data["airtime"]["date"].as_str().unwrap_or("");let b=b.data["airtime"]["date"].as_str().unwrap_or("");match(a.is_empty(),b.is_empty()){(true,false)=>std::cmp::Ordering::Greater,(false,true)=>std::cmp::Ordering::Less,_=>b.cmp(a)}});}
             let offset=int(args,"offset")?.max(0) as usize;let limit=int(args,"limit")?.max(0) as usize;

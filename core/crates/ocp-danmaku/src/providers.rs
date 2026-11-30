@@ -84,9 +84,23 @@ pub(crate) fn decode_response<T: serde::de::DeserializeOwned>(
     bytes: &[u8],
     shape: &Value,
 ) -> Result<T, ProviderError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
+
     let bytes = json_utf8(bytes)?;
-    for index in 0..=bytes.len() {
-        let marker = format!("__ocp_invalid_utf8_{index}");
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let base_nonce = nanos.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ NONCE_SEQ
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_mul(0xBF58_476D_1CE4_E5B9)
+        ^ (bytes.as_ptr() as usize as u64);
+    for attempt in 0..16u64 {
+        let nonce = base_nonce.wrapping_add(attempt.wrapping_mul(0x94D0_49BB_1331_11EB));
+        let marker = format!("__ocp_invalid_utf8_{nonce:016x}_{attempt}");
         let Some(sanitized) = lazy_utf8_values(&bytes, &marker)? else {
             continue;
         };

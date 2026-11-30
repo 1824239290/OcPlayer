@@ -529,6 +529,12 @@ extension AppModel {
     /// 本地播放不依赖服务器 —— 登录页挡着就直接越过。
     /// loading 层与 Jellyfin 路径共用：等首帧/保底时长后再撤，避免黑一下再出画。
     func presentLocalFile(_ url: URL) {
+        guard url.isFileURL else {
+            AppDiagnostics.logWarning("拒绝非文件 URL 进入本地播放", fields: [
+                "scheme": .string(url.scheme ?? "nil"),
+            ])
+            return
+        }
         if phase == .onboarding { phase = .ready }
         cancelPlaybackOpen()
         retryPlaybackItem = nil

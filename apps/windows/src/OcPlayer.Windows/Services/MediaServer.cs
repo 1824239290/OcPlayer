@@ -101,14 +101,25 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         }
         finally { _endpointLock.Release(); }
     }
+    internal static string AddressHash(string address) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(NormalizeAddress(address))));
+
     private static ServerProfile RegisterImageOrigins(ServerProfile profile)
     {
         if (profile.Kind == "fnos" && !string.IsNullOrWhiteSpace(profile.Token))
         {
             foreach (var address in profile.AllAddresses)
             {
-                if (Uri.TryCreate(address, UriKind.Absolute, out var origin))
-                    ImageDiskCache.RegisterOriginAuthorization(origin, profile.Token);
+                try
+                {
+                    var normalized = NormalizeFnOsAddress(address);
+                    if (Uri.TryCreate(normalized, UriKind.Absolute, out var origin))
+                    {
+                        var prefix = origin.AbsolutePath.TrimEnd('/') + "/api/v1/sys/img/";
+                        ImageDiskCache.RegisterOriginAuthorization(origin, profile.Token, prefix);
+                    }
+                }
+                catch (ArgumentException) { }
             }
         }
         return profile;
@@ -593,7 +604,7 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         {
             var baseUrl = NormalizeFnOsAddress(ImageBaseUrl());
             if (!string.IsNullOrWhiteSpace(Profile.Token) && Uri.TryCreate(baseUrl, UriKind.Absolute, out var origin))
-                ImageDiskCache.RegisterOriginAuthorization(origin, Profile.Token);
+                ImageDiskCache.RegisterOriginAuthorization(origin, Profile.Token, origin.AbsolutePath.TrimEnd('/') + "/api/v1/sys/img/");
             var trimmed = tag.Trim();
             if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                 return trimmed;

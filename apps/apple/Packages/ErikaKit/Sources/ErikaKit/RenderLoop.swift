@@ -23,7 +23,12 @@ final class RenderLoop {
     /// 延迟为 nil 的两种情况：算不出来（非有限）或超出内核允许的 ±0.25 s——
     /// 那时调用方退回无 timing 的 `render_tick`（内核硬约束，传超界值会被拒）。
     /// 由 `ErikaEngine` 在 init 末尾装上。
-    var onTick: (@Sendable (Double, Double?) -> Void)?
+    private let stateLock = NSLock()
+    private var _onTick: (@Sendable (Double, Double?) -> Void)?
+    var onTick: (@Sendable (Double, Double?) -> Void)? {
+        get { stateLock.withLock { _onTick } }
+        set { stateLock.withLock { _onTick = newValue } }
+    }
     private var thread: RenderThread?
     /// `let` + 内部加锁：暂停档位的开关可以从任意线程写，渲染线程每帧读。
     /// 不挂在 `thread` 上——那个引用会被 `stop()` 从主线程清掉，读写就撞上了。
@@ -32,7 +37,11 @@ final class RenderLoop {
     /// 必须在主线程调用（要摸视图；`NSView.displayLink` 本身就是 main actor 隔离的）。
     @MainActor
     func start(on view: PlatformView) {
-        guard thread == nil, let onTick else { return }
+        let callback: (@Sendable (Double, Double?) -> Void)? = stateLock.withLock {
+            guard thread == nil else { return nil }
+            return _onTick
+        }
+        guard let onTick = callback else { return }
         let proxy = TickProxy(tick: onTick, frameRate: frameRate)
         #if os(macOS)
         let link = view.displayLink(target: proxy, selector: #selector(TickProxy.step(_:)))
@@ -44,11 +53,19 @@ final class RenderLoop {
         // 此刻 link 还没进 runloop、渲染线程也还没启动，读它没有竞争。
         frameRate.prime(defaultRange: link.preferredFrameRateRange)
 
-        let thread = RenderThread(link: link, proxy: proxy)
-        thread.name = "dev.jumusu.OcPlayer.render"
-        thread.qualityOfService = .userInteractive
-        self.thread = thread
-        thread.start()
+        let renderThread = RenderThread(link: link, proxy: proxy)
+        renderThread.name = "dev.jumusu.OcPlayer.render"
+        renderThread.qualityOfService = .userInteractive
+        let installed = stateLock.withLock { () -> Bool in
+            guard self.thread == nil else { return false }
+            self.thread = renderThread
+            renderThread.start()
+            return true
+        }
+        guard installed else {
+            link.invalidate()
+            return
+        }
     }
 
     /// 帧率档位。`setTier` 可从任意线程调用，实际生效在渲染线程的下一帧。
@@ -71,8 +88,12 @@ final class RenderLoop {
 
     /// 停到线程真正退出为止 —— 保证 `detach_surface` 之后不会再来一次 tick。
     func stop() {
-        guard let thread else { return }
-        self.thread = nil
+        let activeThread: RenderThread? = stateLock.withLock {
+            let current = self.thread
+            self.thread = nil
+            return current
+        }
+        guard let thread = activeThread else { return }
         thread.cancel()
         if thread.waitUntilExited(timeout: 1.0) == .timedOut {
             // 线程还卡在 runloop 里没来得及退出：引用必须保住（挂进泄漏池），

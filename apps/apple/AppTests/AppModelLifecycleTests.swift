@@ -423,6 +423,19 @@ final class AppModelLifecycleTests: XCTestCase {
         XCTAssertNil(app.home.error)
     }
 
+    func testPresentLocalFileRejectsNonFileURLSchemes() {
+        let app = AppModel()
+        app.phase = .onboarding
+        app.home.error = nil
+
+        let customURL = URL(string: "ocplayer://anything/etc/passwd")!
+        app.presentLocalFile(customURL)
+
+        XCTAssertEqual(app.phase, .onboarding)
+        XCTAssertNil(app.presentedPlayer)
+        XCTAssertNil(app.playbackPreparation)
+    }
+
     func testPlayerClosePolicyRejectsStaleDismissAfterNewRequest() {
         let oldID = UUID()
         let newID = UUID()

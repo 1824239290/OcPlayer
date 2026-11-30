@@ -20,6 +20,10 @@ struct BackupSummary: Sendable, Equatable {
     var hasGeneral: Bool
     /// 备份里带镜像源配置（设置 → 镜像源的四个键）。
     var hasMirror: Bool
+    var bangumiMirrorRootDomain: String? = nil
+    var tmdbMirrorAPIBaseURL: String? = nil
+    var tmdbMirrorImageBaseURL: String? = nil
+    var dandanplayGatewayURL: String? = nil
     var exportedAtFormatted: String
     var deviceName: String?
 }
@@ -103,6 +107,10 @@ enum ConfigBackupCoordinator {
         return BackupSummary(hasTMDb: core.hasTMDb, tmdbKeyTail: core.tmdbKeyTail,
             tmdbLanguage: core.tmdbLanguage, hasPlayback: core.hasPlayback,
             hasDanmaku: core.hasDanmaku, hasGeneral: core.hasGeneral, hasMirror: core.hasMirror,
+            bangumiMirrorRootDomain: backup.mirror?.bangumiEnabled == true ? normalizedNonEmpty(backup.mirror?.bangumiRootDomain) : nil,
+            tmdbMirrorAPIBaseURL: backup.mirror?.tmdbEnabled == true ? normalizedNonEmpty(backup.mirror?.tmdbAPIBaseURL) : nil,
+            tmdbMirrorImageBaseURL: backup.mirror?.tmdbEnabled == true ? normalizedNonEmpty(backup.mirror?.tmdbImageBaseURL) : nil,
+            dandanplayGatewayURL: normalizedNonEmpty(backup.danmaku?.dandanplayGatewayURL),
             exportedAtFormatted: formatter.string(from: backup.exportedAt), deviceName: core.deviceName)
     }
     static func applyBackup(_ backup: AppConfigBackup, tmdb: TMDbCoordinator,
@@ -504,9 +512,19 @@ enum ConfigBackupCoordinator {
             hasDanmaku: backup.danmaku != nil,
             hasGeneral: backup.general != nil,
             hasMirror: backup.mirror != nil,
+            bangumiMirrorRootDomain: backup.mirror?.bangumiEnabled == true ? normalizedNonEmpty(backup.mirror?.bangumiRootDomain) : nil,
+            tmdbMirrorAPIBaseURL: backup.mirror?.tmdbEnabled == true ? normalizedNonEmpty(backup.mirror?.tmdbAPIBaseURL) : nil,
+            tmdbMirrorImageBaseURL: backup.mirror?.tmdbEnabled == true ? normalizedNonEmpty(backup.mirror?.tmdbImageBaseURL) : nil,
+            dandanplayGatewayURL: normalizedNonEmpty(backup.danmaku?.dandanplayGatewayURL),
             exportedAtFormatted: formatter.string(from: backup.exportedAt),
             deviceName: backup.deviceName
         )
+    }
+
+    nonisolated private static func normalizedNonEmpty(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// 建议文件名（扩展名由 `fileExporter` 按 contentType 补，这里带上便于分享预览）。

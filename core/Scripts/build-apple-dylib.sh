@@ -16,7 +16,7 @@ trap 'rm -rf "$stage_dir"' EXIT
 
 cd "$repo_root"
 export CARGO_INCREMENTAL=0
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/ocplayer-target}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$repo_root/target}"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
 export CARGO_ENCODED_RUSTFLAGS="$(python3 - "$repo_root" <<'PY'
 import os, sys

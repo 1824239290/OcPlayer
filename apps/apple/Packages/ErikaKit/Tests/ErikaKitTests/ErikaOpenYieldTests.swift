@@ -119,4 +119,39 @@ struct ErikaOpenYieldTests {
         engine.finishOpening()
         #expect(!engine.openWasInterrupted)
     }
+
+    @Test("open 期间延迟 detach 会强持有 CAMetalLayer 直到 finishOpening 补断，并清空 attachedView")
+    @MainActor
+    func deferredDetachRetainsMetalLayerUntilFinishOpening() throws {
+        let engine = try ErikaEngine()
+        weak var weakLayer: CAMetalLayer?
+        #if os(macOS)
+        let hostView = AppKit.NSView()
+        #else
+        let hostView = UIKit.UIView()
+        #endif
+
+        try autoreleasepool {
+            let layer = QuartzCore.CAMetalLayer()
+            weakLayer = layer
+            try engine.attach(to: hostView, layer: layer, pixelWidth: 160, pixelHeight: 90, scale: 1)
+            #expect(engine.hasAttachedViewForTesting)
+
+            engine.markOpeningStarted()
+            let detached = engine.detach()
+            #expect(!detached, "open 在飞时 detach 应被延迟")
+        }
+
+        #expect(engine.hasRetainedMetalLayerForTesting, "延迟 detach 未落地前，引擎必须强持有 CAMetalLayer 防止 UAF")
+        #expect(weakLayer != nil, "延迟 detach 未落地前，CAMetalLayer 不得被提前释放")
+
+        autoreleasepool {
+            engine.finishOpening()
+            CATransaction.flush()
+        }
+        #expect(engine.openWasInterrupted)
+        #expect(!engine.hasAttachedViewForTesting, "finishOpening 的 .detach 分支必须清空 attachedView")
+        #expect(!engine.hasRetainedMetalLayerForTesting, "补做 detachSurface 完成后，引擎必须释放对 CAMetalLayer 的强引用")
+        withExtendedLifetime(hostView) {}
+    }
 }

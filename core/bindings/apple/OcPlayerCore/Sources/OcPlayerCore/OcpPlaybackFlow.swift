@@ -78,7 +78,9 @@ public final class OcpPlaybackFlow: @unchecked Sendable {
     }
     private struct Adoption: Decodable { let accepted: Bool; let snapshot: Snapshot }
     public let client: OcpCoreClient
-    public private(set) var snapshot: Snapshot
+    private let snapshotLock = NSLock()
+    private var _snapshot: Snapshot
+    public var snapshot: Snapshot { snapshotLock.withLock { _snapshot } }
 
     public init?(client: OcpCoreClient? = nil, libraryPath: String? = nil) {
         guard OcpCoreFeature.isEnabled else { return nil }
@@ -86,21 +88,25 @@ public final class OcpPlaybackFlow: @unchecked Sendable {
             self.client = try client ?? OcpCoreClient(libraryPath: libraryPath)
             let response = try self.client.call("playbackFlow.snapshot")
             guard response.ok else { return nil }
-            snapshot = try response.decodeData(Snapshot.self)
+            _snapshot = try response.decodeData(Snapshot.self)
         } catch { return nil }
     }
     public func begin(requestID: String, sourceID: String?, alternates: [[String: Any]]) throws {
-        snapshot = try call("begin", ["playbackRequestId": requestID, "sourceId": sourceID as Any, "alternates": alternates], as: Snapshot.self)
+        let latest = try call("begin", ["playbackRequestId": requestID, "sourceId": sourceID as Any, "alternates": alternates], as: Snapshot.self)
+        snapshotLock.withLock { _snapshot = latest }
     }
-    public func invalidate() throws { snapshot = try call("invalidate", as: Snapshot.self) }
+    public func invalidate() throws {
+        let latest = try call("invalidate", as: Snapshot.self)
+        snapshotLock.withLock { _snapshot = latest }
+    }
     public func failed(requestID: String, kind: String, hasItem: Bool) throws -> Decision {
         let decision = try call("failed", ["playbackRequestId": requestID, "kind": kind, "hasItem": hasItem], as: Decision.self)
-        snapshot = decision.snapshot
+        snapshotLock.withLock { _snapshot = decision.snapshot }
         return decision
     }
     public func adopt(fromRequestID: String, generation: UInt64, requestID: String, sourceID: String) throws -> Bool {
         let adoption = try call("adopt", ["fromPlaybackRequestId": fromRequestID, "generation": generation, "playbackRequestId": requestID, "sourceId": sourceID], as: Adoption.self)
-        snapshot = adoption.snapshot
+        snapshotLock.withLock { _snapshot = adoption.snapshot }
         return adoption.accepted
     }
     public func classify(message: String) throws -> Classification { try call("classify", ["message": message], as: Classification.self) }

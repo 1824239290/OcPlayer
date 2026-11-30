@@ -7,9 +7,19 @@ internal static class AppPaths
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OcPlayer", "Windows");
     public static string DataDirectory => ResolveDataDirectory(Environment.GetEnvironmentVariable("OCP_DATA_DIRECTORY"));
 
+    internal static bool IsUncOrDevicePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        var trimmed = path.Trim();
+        if (trimmed.Length >= 2 && (trimmed[0] is '\\' or '/') && (trimmed[1] is '\\' or '/'))
+            return true;
+        return Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) && uri.IsUnc;
+    }
+
     internal static string ResolveDataDirectory(string? value)
     {
         var path = string.IsNullOrWhiteSpace(value) ? DefaultDataDirectory : value.Trim();
+        if (IsUncOrDevicePath(path)) throw new InvalidOperationException("数据目录不能使用网络共享或设备路径。");
         if (!Path.IsPathFullyQualified(path)) throw new InvalidOperationException("数据目录必须是完整的绝对路径。");
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         if (path.Equals(Path.TrimEndingDirectorySeparator(Path.GetPathRoot(path)!), StringComparison.OrdinalIgnoreCase))

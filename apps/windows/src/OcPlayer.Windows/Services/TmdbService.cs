@@ -24,10 +24,30 @@ internal sealed record TmdbPreferences(string ApiKey = "", string Language = "zh
         if (!Uri.TryCreate(input, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")
             || uri.Host.Length == 0 || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
             throw new ArgumentException("请输入有效的 HTTP(S) 根地址，不含账号、查询参数或片段。");
+        if (uri.Scheme == "http" && !IsLocalOrPrivateHost(uri.DnsSafeHost))
+            throw new ArgumentException("公网 TMDB 镜像必须使用 HTTPS。");
         var path = uri.AbsolutePath.TrimEnd('/');
         if (image) path = System.Text.RegularExpressions.Regex.Replace(path, @"/(?:w\d+|h\d+|original)(?:/.*)?$", "");
         if (path.Length == 0) path = image ? "/t/p" : "/3";
         return uri.GetLeftPart(UriPartial.Authority) + path;
+    }
+
+    private static bool IsLocalOrPrivateHost(string host)
+    {
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!System.Net.IPAddress.TryParse(host, out var ip)) return false;
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        if (System.Net.IPAddress.IsLoopback(ip)) return true;
+        var bytes = ip.GetAddressBytes();
+        if (bytes.Length == 4)
+            return bytes[0] == 10
+                || (bytes[0] == 172 && bytes[1] is >= 16 and <= 31)
+                || (bytes[0] == 192 && bytes[1] == 168)
+                || (bytes[0] == 169 && bytes[1] == 254)
+                || (bytes[0] == 100 && bytes[1] is >= 64 and <= 127);
+        return ip.IsIPv6LinkLocal || (bytes.Length == 16 && (bytes[0] & 0xfe) == 0xfc);
     }
 }
 
@@ -86,7 +106,8 @@ internal sealed class TmdbService
         }
     }
     public TmdbBatchProgress? LastBatch { get; private set; }
-    public bool BatchRunning { get; private set; }
+    private int _batchRunning;
+    public bool BatchRunning => Volatile.Read(ref _batchRunning) != 0;
     public TmdbService(OcpCoreClient core, string directory, string credentialResource = "OcPlayer.Windows")
     {
         _core = core; _directory = Path.Combine(directory, "Tmdb"); Directory.CreateDirectory(_directory); Settings = new(credentialResource);
@@ -168,15 +189,26 @@ internal sealed class TmdbService
                     var fallback = await Call("tmdb.season", new { id, seasonNumber = int.Parse(parts[3]) }, token, "en-US");
                     var merged = System.Text.Json.Nodes.JsonNode.Parse(data.GetRawText())!.AsObject();
                     foreach (var field in new[] { "name", "overview", "poster_path" }) if (Json.Text(data, field).Length == 0) merged[field] = Json.Text(fallback, field);
-                    var other = Json.Get(fallback, "episodes"); var byNumber = other.ValueKind == JsonValueKind.Array ? other.EnumerateArray().ToDictionary(x => (int)Json.Number(x, "episode_number")) : [];
+                    var other = Json.Get(fallback, "episodes");
+                    var byNumber = new Dictionary<int, JsonElement>();
+                    if (other.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var item in other.EnumerateArray())
+                        {
+                            if (item.ValueKind == JsonValueKind.Object)
+                                byNumber.TryAdd((int)Json.Number(item, "episode_number"), item);
+                        }
+                    }
                     if (merged["episodes"] is System.Text.Json.Nodes.JsonArray episodeArray) foreach (var episode in episodeArray.OfType<System.Text.Json.Nodes.JsonObject>())
                     {
-                        if (!byNumber.TryGetValue(episode["episode_number"]!.GetValue<int>(), out var translated)) continue;
+                        if (episode["episode_number"] is null || !episode["episode_number"]!.AsValue().TryGetValue<int>(out var episodeNumber)) continue;
+                        if (!byNumber.TryGetValue(episodeNumber, out var translated)) continue;
                         foreach (var field in new[] { "name", "overview", "still_path" }) if (string.IsNullOrEmpty(episode[field]?.GetValue<string>())) episode[field] = Json.Text(translated, field);
                     }
                     data = JsonSerializer.SerializeToElement(merged);
                 }
-                catch (InvalidOperationException) { /* Optional English fallback must not discard primary metadata. */ }
+                catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NullReferenceException or JsonException or FormatException or OverflowException)
+                { /* Optional English fallback must not discard primary metadata. */ }
             }
         }
         cached = new(cacheKey, DateTimeOffset.UtcNow, data); RememberCache(cacheKey, cached); Write(name, cached);
@@ -277,9 +309,9 @@ internal sealed class TmdbService
     }
     public async Task EnrichLibrary(MediaServer server, IProgress<TmdbBatchProgress>? progress, CancellationToken token)
     {
-        if (BatchRunning) throw new InvalidOperationException("已有媒体库补全任务正在执行。");
         if (!Settings.Current.Configured) throw new InvalidOperationException("请先保存 TMDB 凭据。");
-        BatchRunning = true; var state = new TmdbBatchProgress(0, 0, "正在读取媒体库", 0, 0, 0, 0, 0);
+        if (Interlocked.CompareExchange(ref _batchRunning, 1, 0) != 0) throw new InvalidOperationException("已有媒体库补全任务正在执行。");
+        var state = new TmdbBatchProgress(0, 0, "正在读取媒体库", 0, 0, 0, 0, 0);
         void Report() { LastBatch = state; Write("batch.json", state); progress?.Report(state); }
         try
         {
@@ -318,7 +350,7 @@ internal sealed class TmdbService
             state = state with { CurrentTitle = "补全完成" }; Report();
         }
         catch (OperationCanceledException) { state = state with { Cancelled = true, CurrentTitle = "已取消" }; Report(); }
-        finally { BatchRunning = false; }
+        finally { Interlocked.Exchange(ref _batchRunning, 0); }
     }
     public async Task Clear(CancellationToken token = default)
     {

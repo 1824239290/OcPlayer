@@ -99,7 +99,7 @@ usage() {
   --from-image DIR       不启动 App：直接判 DIR 下已截好的 <页面id>.png/.jpg
                          （用于复核别人给的截图，或在不方便开窗时验证判定链路）
   --device NAME|UDID     iOS 模拟器（默认 "iPhone 17 Pro"）
-  --out DIR              产物目录（默认 /tmp/ocplayer-ambience-<时间戳>）
+  --out DIR              产物目录（默认在 TMPDIR 下创建独立临时目录）
   --settle SECONDS       目标页到达后的额外等待秒数，默认 2（等淡入）
                          （"到达"由日志判定：分区页等氛围池装载，深链页等落地标记）
   --route-timeout SEC    深链落地的等待上限，默认 25
@@ -150,8 +150,11 @@ if [[ -n "$APP_OVERRIDE" ]]; then
 fi
 
 STAMP="$(date +%Y%m%d-%H%M%S)"
-[[ -n "$OUT" ]] || OUT="/tmp/ocplayer-ambience-$STAMP"
-mkdir -p "$OUT"
+if [[ -z "$OUT" ]]; then
+    OUT="$(mktemp -d "${TMPDIR:-/tmp}/ocplayer-ambience-$STAMP.XXXXXX")"
+else
+    mkdir -p "$OUT"
+fi
 
 # ---------------------------------------------------------------------------
 # 工具链

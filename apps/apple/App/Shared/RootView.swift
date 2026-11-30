@@ -129,11 +129,15 @@ struct RootView: View {
         // 出画面是"浮现"而不是"闪现"。
         .motion(Motion.slide, value: app.playbackPreparation)
         .onOpenURL { url in
-            if url.scheme == "ocplayer", url.host == "oauth" {
+            if url.scheme?.lowercased() == "ocplayer", url.host?.lowercased() == "oauth" {
                 // 错误由 BangumiCoordinator.authError 承接，登录页会显示出来。
                 Task { await app.handleBangumiOAuthURL(url) }
-            } else {
+            } else if url.isFileURL {
                 app.presentLocalFile(url)
+            } else {
+                AppDiagnostics.logWarning("忽略不支持的外部 URL", fields: [
+                    "scheme": .string(url.scheme ?? "nil"),
+                ])
             }
         }
         // Bangumi / MoviePilot 凭证失效：监听放根视图（401 可能来自任何页面，

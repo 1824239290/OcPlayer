@@ -78,6 +78,7 @@ function Probe-Runtime([string]$Name, [version]$ExpectedVersion) {
     $launch.EnvironmentVariables['DOTNET_ROOT_X64'] = 'Z:\nonexistent-runtime'
     $launch.EnvironmentVariables['OCP_CORE_LIBRARY_PATH'] = ''
     $launch.EnvironmentVariables['OCP_DATA_DIRECTORY'] = $dataDirectory
+    $launch.EnvironmentVariables['OCP_ALLOW_RUNTIME_PROBE'] = '1'
     $launch.Arguments = '--verify-runtime="' + $resultPath + '"'
     $process = [Diagnostics.Process]::Start($launch)
     try { if (!$process.WaitForExit(30000)) { throw 'Installed runtime probe timed out.' }; Assert-Installer ($process.ExitCode -eq 0 -and (Test-Path -LiteralPath $resultPath)) 'installed apphost starts without DOTNET_ROOT or a developer checkout' }

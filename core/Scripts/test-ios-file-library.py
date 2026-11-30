@@ -12,7 +12,7 @@ repository = Path(__file__).resolve().parents[2]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("simulator", help="Booted iOS simulator UDID")
 parser.add_argument("--derived-data", type=Path, default=repository / "artifacts/verification/file-library-ios")
-parser.add_argument("--smb-python", default=os.environ.get("OCP_SMB_TEST_PYTHON", "/tmp/ocp-smb-test-venv/bin/python"),
+parser.add_argument("--smb-python", default=os.environ.get("OCP_SMB_TEST_PYTHON", str(repository / ".venv/ocp-smb-test/bin/python")),
                     help="Python environment containing impacket==0.13.0")
 options = parser.parse_args()
 subprocess.run([options.smb_python, "-c", "import importlib.metadata; assert importlib.metadata.version('impacket') == '0.13.0'"], check=True)

@@ -11,10 +11,10 @@ internal static partial class Program
     private static async Task VerifyStorage(OcpCoreClient core, string data)
     {
         Assert(AppPaths.ResolveDataDirectory("  ") == AppPaths.DefaultDataDirectory, "empty path override resolves to the normal per-user data directory");
-        foreach (var invalid in new[] { "relative-data", Path.GetPathRoot(data)!, AppContext.BaseDirectory })
+        foreach (var invalid in new[] { "relative-data", @"\\attacker.invalid\share\ocplayer", "//attacker.invalid/share/ocplayer", Path.GetPathRoot(data)!, AppContext.BaseDirectory })
         {
             try { AppPaths.ResolveDataDirectory(invalid); throw new Exception("Unsafe data directory accepted"); }
-            catch (InvalidOperationException) { Assert(true, "data paths reject relative, drive-root and install-directory storage"); }
+            catch (InvalidOperationException) { Assert(true, "data paths reject relative, UNC, drive-root and install-directory storage"); }
         }
         Assert(!AppPaths.IsWithin(data + "-other", data), "workspace boundary checks reject sibling paths sharing the same prefix");
         var source = Path.Combine(data, "legacy"); var destination = Path.Combine(data, "migrated");

@@ -50,7 +50,8 @@ internal sealed partial class ViewingIntegrations
             // This attempt consumes exactly one callback. Token exchange is never retried by the host.
             var credentials = await GatewayRequest(gateway, "token", new { code = query.Code }, lifetime.Token);
             var candidate = TokenAccount(new(api, "", "", "", IsEnabled("bangumi"), OAuthGateway: gateway), credentials);
-            var profile = DecodeBangumi(await Request("bangumi.request", candidate, new { url = BangumiDomains.NextApi(api) + "p1/me", httpMethod = "GET" }, lifetime.Token));
+            var nextApi = BangumiDomains.NextApi(api);
+            var profile = DecodeBangumi(await Request("bangumi.request", candidate with { BaseUrl = nextApi }, new { url = nextApi + "p1/me", httpMethod = "GET" }, lifetime.Token));
             var username = Json.Text(profile, "username");
             if (string.IsNullOrWhiteSpace(username)) throw new InvalidOperationException("Bangumi 未返回有效账号，原连接已保留。");
             CommitBangumi(candidate with { UserName = username, DisplayName = Json.First(profile, "nickname", "username"), Avatar = Json.First(Json.Get(profile, "avatar"), "large", "medium", "small") }, revision, lifetime.Token);

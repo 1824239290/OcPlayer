@@ -59,7 +59,7 @@ static class Contracts
     }
     static async Task Mock()
     {
-        using(var client=new OcpCoreClient())
+        using(var client=new OcpCoreClient(libraryPath: Environment.GetEnvironmentVariable("OCP_CORE_LIBRARY_PATH")))
         {
             var exact=client.Call("echo","{\"id\":9223372036854775807,\"negative\":-9223372036854775808,\"text\":\"雪✓🧪\"}");
             Check(exact.Data.GetProperty("id").GetInt64()==long.MaxValue,"Integer lost precision");
@@ -147,7 +147,7 @@ static class Contracts
     }
     static async Task Real(string endpoint)
     {
-        using var core=new OcpCoreClient();
+        using var core=new OcpCoreClient(libraryPath: Environment.GetEnvironmentVariable("OCP_CORE_LIBRARY_PATH"));
         Check(OcpCoreClient.AbiVersion==1 && core.Ping().Ok,"Real Core unavailable");
         Check(core.TryPollEvent(out var ready) && ready!.Kind=="core.ready","Real event channel failed");
         var backup="{\"formatVersion\":1,\"exportedAt\":\"2026-11-14T00:00:00Z\",\"appVersion\":\"fixture\",\"tmdb\":{\"apiKey\":\"key\",\"language\":\"zh-CN\",\"preferText\":true,\"replaceImages\":false,\"showPlaceholders\":true,\"cacheDays\":9007199254740993.0}}";
@@ -213,7 +213,7 @@ static class Contracts
         NativeLibrary.SetDllImportResolver(typeof(Contracts).Assembly,(name,_,_)=>name=="ocp_fixture"?NativeLibrary.Load(Environment.GetEnvironmentVariable("OCP_CORE_LIBRARY_PATH")!):IntPtr.Zero);
         if(args[0]=="mock")await Mock();
         else if(args[0]=="real")await Real(args[1]);
-        else if(args[0]=="missing") {Throws<EntryPointNotFoundException>(()=>new OcpCore());passed.Add("missing ABI exports rejected before creating Core");}
+        else if(args[0]=="missing") {Throws<EntryPointNotFoundException>(()=>new OcpCore(libraryPath: Environment.GetEnvironmentVariable("OCP_CORE_LIBRARY_PATH")));passed.Add("missing ABI exports rejected before creating Core");}
         Console.WriteLine(JsonSerializer.Serialize(new {mode=args[0],checks,contracts=passed.Count,passed,
             windowsRuntimeTested=OperatingSystem.IsWindows(),
             operatingSystem=RuntimeInformation.OSDescription,

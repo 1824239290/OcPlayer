@@ -82,20 +82,44 @@ fn main() {
     );
     patched = patch_once(
         &patched,
+        "        smb2->session_id = 0;\n        smb2->tree_id_top = 0;\n        smb2->tree_id_cur = 0;\n        smb2->tree_id[0] = 0xdeadbeef;\n        memset(smb2->signing_key, 0, SMB2_KEY_SIZE);",
+        "        smb2->session_id = 0;\n        smb2->ocp_session_established = 0;\n        smb2->ocp_server_supports_encryption = 0;\n        smb2->tree_id_top = 0;\n        smb2->tree_id_cur = 0;\n        smb2->tree_id[0] = 0xdeadbeef;\n        memset(smb2->signing_key, 0, SMB2_KEY_SIZE);\n        memset(smb2->serverin_key, 0, SMB2_KEY_SIZE);\n        memset(smb2->serverout_key, 0, SMB2_KEY_SIZE);",
+        "libsmb2.c close_context reset security state",
+    );
+    patched = patch_once(
+        &patched,
+        "        if (rep->session_flags & SMB2_SESSION_FLAG_IS_ENCRYPT_DATA) {\n                smb2->seal = 1;\n                smb2->sign = 0;\n        }",
+        "        int requested_seal = (rep->session_flags & SMB2_SESSION_FLAG_IS_ENCRYPT_DATA) ? 1 : 0;\n        if (requested_seal &&\n            (smb2->dialect < SMB2_VERSION_0300 || !smb2->ocp_server_supports_encryption)) {\n                smb2_set_error(smb2, \"Server requested encryption on unsupported dialect or capabilities\");\n                smb2_close_context(smb2);\n                c_data->cb(smb2, -EACCES, NULL, c_data->cb_data);\n                free_c_data(smb2, c_data);\n                return;\n        }",
+        "libsmb2.c defer session_flags encryption until verified",
+    );
+    patched = patch_once(
+        &patched,
+        "        if (smb2->sign || smb2->seal || smb2->dialect == SMB2_VERSION_0311) {",
+        "        if (smb2->sign || smb2->seal || requested_seal || smb2->dialect == SMB2_VERSION_0311) {",
+        "libsmb2.c session_setup enter key derivation for requested_seal",
+    );
+    patched = patch_once(
+        &patched,
         "                if (smb2->sign && have_valid_session_key == 0) {",
-        "                if ((smb2->sign || smb2->seal) && have_valid_session_key == 0) {",
+        "                if ((smb2->sign || smb2->seal || requested_seal) && have_valid_session_key == 0) {",
         "libsmb2.c seal session key check",
     );
     patched = patch_once(
         &patched,
         "                if (smb2->hdr.flags & SMB2_FLAGS_SIGNED) {\n                        uint8_t signature[16] _U_;\n\n                        memcpy(&signature[0], &smb2->in.iov[1].buf[48], 16);\n                        if (smb2_calc_signature(smb2, &smb2->in.iov[1].buf[48],\n                                                &smb2->in.iov[1],\n                                                smb2->in.niov - 1) < 0) {\n                                c_data->cb(smb2, -EINVAL, NULL, c_data->cb_data);\n                                free_c_data(smb2, c_data);\n                                return;\n                        }\n                        if (memcmp(&signature[0], &smb2->in.iov[1].buf[48], 16)) {\n                                smb2_set_error(smb2, \"Wrong signature in received \"\n                                               \"PDU\");\n                                c_data->cb(smb2, -EINVAL, NULL, c_data->cb_data);\n                                free_c_data(smb2, c_data);\n                                return;\n                        }\n                }",
-        "                if (smb2->hdr.flags & SMB2_FLAGS_SIGNED) {\n                        uint8_t signature[16] _U_;\n\n                        memcpy(&signature[0], &smb2->in.iov[1].buf[48], 16);\n                        if (smb2_calc_signature(smb2, &smb2->in.iov[1].buf[48],\n                                                &smb2->in.iov[1],\n                                                smb2->in.niov - 1) < 0) {\n                                c_data->cb(smb2, -EINVAL, NULL, c_data->cb_data);\n                                free_c_data(smb2, c_data);\n                                return;\n                        }\n                        if (memcmp(&signature[0], &smb2->in.iov[1].buf[48], 16)) {\n                                smb2_set_error(smb2, \"Wrong signature in received \"\n                                               \"PDU\");\n                                c_data->cb(smb2, -EINVAL, NULL, c_data->cb_data);\n                                free_c_data(smb2, c_data);\n                                return;\n                        }\n                } else if (smb2->sign) {\n                        smb2_set_error(smb2, \"Signing required but Session Setup reply was not signed\");\n                        smb2_close_context(smb2);\n                        c_data->cb(smb2, -EACCES, NULL, c_data->cb_data);\n                        free_c_data(smb2, c_data);\n                        return;\n                }",
-        "libsmb2.c session_setup require signed",
+        "                if (smb2->hdr.flags & SMB2_FLAGS_SIGNED) {\n                        uint8_t signature[16] _U_;\n\n                        memcpy(&signature[0], &smb2->in.iov[1].buf[48], 16);\n                        if (smb2_calc_signature(smb2, &smb2->in.iov[1].buf[48],\n                                                &smb2->in.iov[1],\n                                                smb2->in.niov - 1) < 0) {\n                                smb2_close_context(smb2);\n                                c_data->cb(smb2, -EINVAL, NULL, c_data->cb_data);\n                                free_c_data(smb2, c_data);\n                                return;\n                        }\n                        if (memcmp(&signature[0], &smb2->in.iov[1].buf[48], 16)) {\n                                smb2_set_error(smb2, \"Wrong signature in received \"\n                                               \"PDU\");\n                                smb2_close_context(smb2);\n                                c_data->cb(smb2, -EINVAL, NULL, c_data->cb_data);\n                                free_c_data(smb2, c_data);\n                                return;\n                        }\n                } else if (smb2->sign || smb2->seal || requested_seal) {\n                        smb2_set_error(smb2, \"Signing required but Session Setup reply was not signed\");\n                        smb2_close_context(smb2);\n                        c_data->cb(smb2, -EACCES, NULL, c_data->cb_data);\n                        free_c_data(smb2, c_data);\n                        return;\n                }\n                if (smb2->seal || requested_seal) {\n                        if (smb2->dialect < SMB2_VERSION_0300 || !smb2->ocp_server_supports_encryption ||\n                            memcmp(smb2->serverin_key, zero_key, SMB2_KEY_SIZE) == 0 ||\n                            memcmp(smb2->serverout_key, zero_key, SMB2_KEY_SIZE) == 0) {\n                                smb2_set_error(smb2, \"Encryption required but session encryption keys were not derived\");\n                                smb2_close_context(smb2);\n                                c_data->cb(smb2, -EACCES, NULL, c_data->cb_data);\n                                free_c_data(smb2, c_data);\n                                return;\n                        }\n                }\n                if (requested_seal) {\n                        smb2->seal = 1;\n                        smb2->sign = 0;\n                }",
+        "libsmb2.c session_setup require signed and non-zero encryption keys",
+    );
+    patched = patch_once(
+        &patched,
+        "        memset(&req, 0, sizeof(struct smb2_tree_connect_request));",
+        "        smb2->ocp_session_established = 1;\n        memset(&req, 0, sizeof(struct smb2_tree_connect_request));",
+        "libsmb2.c mark session established",
     );
     patched = patch_once(
         &patched,
         "        if (smb2->seal && (smb2->dialect == SMB2_VERSION_0300 ||\n                           smb2->dialect == SMB2_VERSION_0302)) {\n                if(!(rep->capabilities & SMB2_GLOBAL_CAP_ENCRYPTION)) {\n                        smb2_set_error(smb2, \"Encryption requested but server \"\n                                       \"does not support encryption.\");\n                        smb2_close_context(smb2);\n                        c_data->cb(smb2, -ENOMEM, NULL, c_data->cb_data);\n                        free_c_data(smb2, c_data);\n                        return;\n                }\n        }",
-        "        if (smb2->seal) {\n                if (smb2->dialect < SMB2_VERSION_0300 ||\n                    ((smb2->dialect == SMB2_VERSION_0300 || smb2->dialect == SMB2_VERSION_0302) &&\n                     !(rep->capabilities & SMB2_GLOBAL_CAP_ENCRYPTION)) ||\n                    (smb2->dialect >= SMB2_VERSION_0311 && smb2->cypher == 0)) {\n                        smb2_set_error(smb2, \"Encryption requested but server \"\n                                       \"does not support encryption.\");\n                        smb2_close_context(smb2);\n                        c_data->cb(smb2, -ENOMEM, NULL, c_data->cb_data);\n                        free_c_data(smb2, c_data);\n                        return;\n                }\n        }",
+        "        smb2->ocp_server_supports_encryption =\n                ((smb2->dialect == SMB2_VERSION_0300 || smb2->dialect == SMB2_VERSION_0302) &&\n                 (rep->capabilities & SMB2_GLOBAL_CAP_ENCRYPTION)) ||\n                (smb2->dialect >= SMB2_VERSION_0311 && smb2->cypher != 0);\n        if (smb2->seal) {\n                if (smb2->dialect < SMB2_VERSION_0300 || !smb2->ocp_server_supports_encryption) {\n                        smb2_set_error(smb2, \"Encryption requested but server \"\n                                       \"does not support encryption.\");\n                        smb2_close_context(smb2);\n                        c_data->cb(smb2, -ENOMEM, NULL, c_data->cb_data);\n                        free_c_data(smb2, c_data);\n                        return;\n                }\n        }",
         "libsmb2.c negotiate encryption enforcement",
     );
     patched = patch_once(
@@ -112,11 +136,23 @@ fn main() {
     );
     fs::write(out.join("libsmb2.c"), patched).unwrap();
     let private = fs::read_to_string("vendor/libsmb2/include/libsmb2-private.h").unwrap();
-    let private = patch_once(
+    let mut private = patch_once(
         &private,
         "struct smb2dir {",
         "struct smb2dir {\n        uint32_t entries_seen;",
         "libsmb2-private.h entries_seen",
+    );
+    private = patch_once(
+        &private,
+        "struct smb2_io_vectors {\n        size_t num_done;\n        size_t total_size;\n        int niov;\n        struct smb2_iovec iov[SMB2_MAX_VECTORS];\n};",
+        "struct smb2_io_vectors {\n        size_t num_done;\n        size_t total_size;\n        int niov;\n        uint32_t compound_count;\n        struct smb2_iovec iov[SMB2_MAX_VECTORS];\n};",
+        "libsmb2-private.h io_vectors compound_count",
+    );
+    private = patch_once(
+        &private,
+        "        uint16_t dialect;",
+        "        uint16_t dialect;\n        uint8_t ocp_session_established;\n        uint8_t ocp_server_supports_encryption;",
+        "libsmb2-private.h session security flags",
     );
     fs::write(out.join("libsmb2-private.h"), private).unwrap();
     let query = fs::read_to_string("vendor/libsmb2/lib/smb2-cmd-query-directory.c").unwrap();
@@ -201,38 +237,68 @@ fn main() {
                 let source = fs::read_to_string(&path).unwrap();
                 let mut patched = patch_once(
                     &source,
-                    "smb2->spl = be32toh(smb2->spl);",
-                    "smb2->spl = be32toh(smb2->spl);\n                if (smb2->spl < 64 || smb2->spl > 8 * 1024 * 1024) { smb2_set_error(smb2, \"SMB packet exceeds client limits\"); return -1; }",
-                    "socket.c spl cap",
+                    "        /* Copy all the current vectors to our work vector */\n        niov = smb2->in.niov;\n        for (i = 0; i < niov; i++) {",
+                    "        /* Copy all the current vectors to our work vector */\n        niov = smb2->in.niov;\n        if (niov <= 0 || niov > SMB2_MAX_VECTORS) {\n                smb2_set_error(smb2, \"Invalid io vector count\");\n                return -1;\n        }\n        for (i = 0; i < niov; i++) {",
+                    "socket.c niov bounds check",
+                );
+                patched = patch_once(
+                    &patched,
+                    "        /* Skip the vectors we have already read */\n        while (num_done >= tmpiov->iov_len) {\n                num_done -= tmpiov->iov_len;\n                tmpiov++;\n                niov--;\n        }",
+                    "        /* Skip the vectors we have already read */\n        while (niov > 0 && num_done >= tmpiov->iov_len) {\n                num_done -= tmpiov->iov_len;\n                tmpiov++;\n                niov--;\n        }\n        if (niov <= 0) {\n                smb2_set_error(smb2, \"No remaining io vectors to read\");\n                return -1;\n        }",
+                    "socket.c skip loop niov guard",
+                );
+                patched = patch_once(
+                    &patched,
+                    "                smb2->spl = be32toh(smb2->spl);\n                smb2->recv_state = SMB2_RECV_HEADER;\n                smb2_add_iovector(smb2, &smb2->in, &smb2->header[0],\n                                  SMB2_HEADER_SIZE, NULL);",
+                    "                smb2->spl = be32toh(smb2->spl);\n                if (smb2->spl < 64 || smb2->spl > 8 * 1024 * 1024) { smb2_set_error(smb2, \"SMB packet exceeds client limits\"); return -1; }\n                smb2->recv_state = SMB2_RECV_HEADER;\n                if (smb2_add_iovector(smb2, &smb2->in, &smb2->header[0],\n                                      SMB2_HEADER_SIZE, NULL) == NULL) { return -1; }",
+                    "socket.c spl cap and header iov check",
                 );
                 patched = patch_once(
                     &patched,
                     "                        smb2_add_iovector(smb2, &smb2->in,\n                                          malloc(len),\n                                          len, free);",
-                    "                        void *trfm_buf = malloc(len);\n                        if (trfm_buf == NULL) { smb2_set_error(smb2, \"Failed to allocate transform buffer\"); return -1; }\n                        smb2_add_iovector(smb2, &smb2->in,\n                                          trfm_buf,\n                                          len, free);",
-                    "socket.c trfm malloc check",
+                    "                        if (len < 0 || len > (int)smb2->spl) { smb2_set_error(smb2, \"Invalid transform payload length\"); return -1; }\n                        void *trfm_buf = malloc(len);\n                        if (trfm_buf == NULL) { smb2_set_error(smb2, \"Failed to allocate transform buffer\"); return -1; }\n                        if (smb2_add_iovector(smb2, &smb2->in,\n                                              trfm_buf,\n                                              len, free) == NULL) { return -1; }",
+                    "socket.c trfm malloc and iov check",
                 );
                 patched = patch_once(
                     &patched,
                     "                if (smb2_decode_header(smb2, &smb2->in.iov[smb2->in.niov - 1],\n                                       &smb2->hdr) != 0) {\n                        smb2_set_error(smb2, \"Failed to decode smb2 \"\n                                       \"header: %s\", smb2_get_error(smb2));\n                        return -1;\n                }",
-                    "                if (smb2_decode_header(smb2, &smb2->in.iov[smb2->in.niov - 1],\n                                       &smb2->hdr) != 0) {\n                        smb2_set_error(smb2, \"Failed to decode smb2 \"\n                                       \"header: %s\", smb2_get_error(smb2));\n                        return -1;\n                }\n                if (smb2->seal && !smb2->enc &&\n                    smb2->hdr.command != SMB2_NEGOTIATE &&\n                    smb2->hdr.command != SMB2_SESSION_SETUP) {\n                        smb2_set_error(smb2, \"Encryption required but received unencrypted PDU\");\n                        return -1;\n                }",
-                    "socket.c seal plaintext reject",
+                    "                if (smb2_decode_header(smb2, &smb2->in.iov[smb2->in.niov - 1],\n                                       &smb2->hdr) != 0) {\n                        smb2_set_error(smb2, \"Failed to decode smb2 \"\n                                       \"header: %s\", smb2_get_error(smb2));\n                        return -1;\n                }\n                if (!smb2_is_server(smb2) && !smb2->ocp_session_established &&\n                    smb2->hdr.command != SMB2_NEGOTIATE &&\n                    smb2->hdr.command != SMB2_SESSION_SETUP) {\n                        smb2_set_error(smb2, \"Unexpected SMB command before session setup completed\");\n                        return -1;\n                }\n                if (smb2->seal && !smb2->enc &&\n                    smb2->hdr.command != SMB2_NEGOTIATE &&\n                    smb2->hdr.command != SMB2_SESSION_SETUP) {\n                        smb2_set_error(smb2, \"Encryption required but received unencrypted PDU\");\n                        return -1;\n                }",
+                    "socket.c pre-session command and seal plaintext reject",
+                );
+                patched = patch_once(
+                    &patched,
+                    "                        /* Add padding before the next PDU */\n                        smb2->recv_state = SMB2_RECV_PAD;\n                        smb2_add_iovector(smb2, &smb2->in,\n                                          malloc(len),\n                                          len, free);\n                        goto read_more_data;",
+                    "                        if (len < 0 || len > (int)smb2->spl) {\n                                smb2_set_error(smb2, \"Invalid padding length in pending PDU\");\n                                return -1;\n                        }\n                        if (len == 0) {\n                                break;\n                        }\n                        void *pending_buf = malloc(len);\n                        if (pending_buf == NULL) {\n                                smb2_set_error(smb2, \"Failed to allocate pending padding\");\n                                return -1;\n                        }\n                        /* Add padding before the next PDU */\n                        smb2->recv_state = SMB2_RECV_PAD;\n                        if (smb2_add_iovector(smb2, &smb2->in,\n                                              pending_buf,\n                                              len, free) == NULL) {\n                                return -1;\n                        }\n                        goto read_more_data;",
+                    "socket.c pending padding bounds and zero-len guard",
+                );
+                patched = patch_once(
+                    &patched,
+                    "                smb2->recv_state = SMB2_RECV_FIXED;\n                smb2_add_iovector(smb2, &smb2->in,\n                                  malloc(len & 0xfffe),\n                                  len & 0xfffe, free);",
+                    "                size_t fixed_len = (size_t)(len & 0xfffe);\n                if (fixed_len > smb2->spl) {\n                        smb2_set_error(smb2, \"Fixed payload exceeds PDU size\");\n                        return -1;\n                }\n                void *fixed_buf = fixed_len > 0 ? malloc(fixed_len) : NULL;\n                if (fixed_len > 0 && fixed_buf == NULL) {\n                        smb2_set_error(smb2, \"Failed to allocate fixed payload\");\n                        return -1;\n                }\n                smb2->recv_state = SMB2_RECV_FIXED;\n                if (smb2_add_iovector(smb2, &smb2->in,\n                                      fixed_buf,\n                                      fixed_len, fixed_len > 0 ? free : NULL) == NULL) {\n                        return -1;\n                }",
+                    "socket.c fixed malloc and iov check",
+                );
+                patched = patch_once(
+                    &patched,
+                    "                                smb2_add_iovector(smb2, &smb2->in,\n                                                  pdu->in.iov[i].buf,\n                                                  num, NULL);",
+                    "                                if (smb2_add_iovector(smb2, &smb2->in,\n                                                      pdu->in.iov[i].buf,\n                                                      num, NULL) == NULL) {\n                                        return -1;\n                                }",
+                    "socket.c app iov check",
                 );
                 patched = patch_once(
                     &patched,
                     "                        if (len > 0) {\n                                smb2->recv_state = SMB2_RECV_VARIABLE;\n                                smb2_add_iovector(smb2, &smb2->in,\n                                                  malloc(len),\n                                                  len, free);\n                                goto read_more_data;\n                        }",
-                    "                        if (len > 0) {\n                                if (len > (int)smb2->spl) {\n                                        smb2_set_error(smb2, \"Variable payload exceeds PDU size\");\n                                        return -1;\n                                }\n                                void *var_buf = malloc(len);\n                                if (var_buf == NULL) {\n                                        smb2_set_error(smb2, \"Failed to allocate variable payload\");\n                                        return -1;\n                                }\n                                smb2->recv_state = SMB2_RECV_VARIABLE;\n                                smb2_add_iovector(smb2, &smb2->in,\n                                                  var_buf,\n                                                  len, free);\n                                goto read_more_data;\n                        }",
+                    "                        if (len > 0) {\n                                if (len > (int)smb2->spl) {\n                                        smb2_set_error(smb2, \"Variable payload exceeds PDU size\");\n                                        return -1;\n                                }\n                                void *var_buf = malloc(len);\n                                if (var_buf == NULL) {\n                                        smb2_set_error(smb2, \"Failed to allocate variable payload\");\n                                        return -1;\n                                }\n                                smb2->recv_state = SMB2_RECV_VARIABLE;\n                                if (smb2_add_iovector(smb2, &smb2->in,\n                                                      var_buf,\n                                                      len, free) == NULL) {\n                                        return -1;\n                                }\n                                goto read_more_data;\n                        }",
                     "socket.c variable malloc bounds",
                 );
                 patched = patch_once(
                     &patched,
                     "                if (len > 0) {\n                        /* Add padding before the next PDU */\n                        smb2->recv_state = SMB2_RECV_PAD;\n                        smb2_add_iovector(smb2, &smb2->in,\n                                          malloc(len),\n                                          len, free);\n                        goto read_more_data;\n                }",
-                    "                if (len > 0) {\n                        if (len > (int)smb2->spl) {\n                                smb2_set_error(smb2, \"Padding exceeds PDU size\");\n                                return -1;\n                        }\n                        void *pad_buf = malloc(len);\n                        if (pad_buf == NULL) {\n                                smb2_set_error(smb2, \"Failed to allocate padding\");\n                                return -1;\n                        }\n                        /* Add padding before the next PDU */\n                        smb2->recv_state = SMB2_RECV_PAD;\n                        smb2_add_iovector(smb2, &smb2->in,\n                                          pad_buf,\n                                          len, free);\n                        goto read_more_data;\n                }",
+                    "                if (len > 0) {\n                        if (len > (int)smb2->spl) {\n                                smb2_set_error(smb2, \"Padding exceeds PDU size\");\n                                return -1;\n                        }\n                        void *pad_buf = malloc(len);\n                        if (pad_buf == NULL) {\n                                smb2_set_error(smb2, \"Failed to allocate padding\");\n                                return -1;\n                        }\n                        /* Add padding before the next PDU */\n                        smb2->recv_state = SMB2_RECV_PAD;\n                        if (smb2_add_iovector(smb2, &smb2->in,\n                                              pad_buf,\n                                              len, free) == NULL) {\n                                return -1;\n                        }\n                        goto read_more_data;\n                }",
                     "socket.c fixed pad malloc bounds",
                 );
                 patched = patch_once(
                     &patched,
                     "                if (len > 0) {\n                        /* Add padding before the next PDU */\n                        smb2->recv_state = SMB2_RECV_PAD;\n                        smb2_add_iovector(smb2, &smb2->in,\n                                          malloc(len),\n                                          len, free);\n                        goto read_more_data;\n                }",
-                    "                if (len > 0) {\n                        if (len > (int)smb2->spl) {\n                                smb2_set_error(smb2, \"Padding exceeds PDU size\");\n                                return -1;\n                        }\n                        void *pad_buf = malloc(len);\n                        if (pad_buf == NULL) {\n                                smb2_set_error(smb2, \"Failed to allocate padding\");\n                                return -1;\n                        }\n                        /* Add padding before the next PDU */\n                        smb2->recv_state = SMB2_RECV_PAD;\n                        smb2_add_iovector(smb2, &smb2->in,\n                                          pad_buf,\n                                          len, free);\n                        goto read_more_data;\n                }",
+                    "                if (len > 0) {\n                        if (len > (int)smb2->spl) {\n                                smb2_set_error(smb2, \"Padding exceeds PDU size\");\n                                return -1;\n                        }\n                        void *pad_buf = malloc(len);\n                        if (pad_buf == NULL) {\n                                smb2_set_error(smb2, \"Failed to allocate padding\");\n                                return -1;\n                        }\n                        /* Add padding before the next PDU */\n                        smb2->recv_state = SMB2_RECV_PAD;\n                        if (smb2_add_iovector(smb2, &smb2->in,\n                                              pad_buf,\n                                              len, free) == NULL) {\n                                return -1;\n                        }\n                        goto read_more_data;\n                }",
                     "socket.c variable pad malloc bounds",
                 );
                 patched = patch_once(
@@ -240,6 +306,12 @@ fn main() {
                     "        if (smb2->sign &&\n            (smb2->hdr.flags & SMB2_FLAGS_SIGNED) &&\n            (smb2->hdr.command != SMB2_SESSION_SETUP) ) {",
                     "        if (smb2->sign &&\n            !smb2->enc &&\n            (smb2->hdr.command != SMB2_NEGOTIATE) &&\n            (smb2->hdr.command != SMB2_SESSION_SETUP)) {\n                if (!(smb2->hdr.flags & SMB2_FLAGS_SIGNED)) {\n                        smb2_set_error(smb2, \"Signing required but received unsigned PDU\");\n                        return -1;\n                }",
                     "socket.c require signed enforcement",
+                );
+                patched = patch_once(
+                    &patched,
+                    "        if (is_chained) {\n                /* Record at which iov we ended in this loop so we know where to start in the next */\n                iov_offset = smb2->in.niov - 1;\n                smb2->recv_state = SMB2_RECV_HEADER;\n                smb2_add_iovector(smb2, &smb2->in, &smb2->header[0],\n                                  SMB2_HEADER_SIZE, NULL);\n                goto read_more_data;\n        }",
+                    "        if (is_chained) {\n                if (++smb2->in.compound_count >= 16) {\n                        smb2_set_error(smb2, \"Compound SMB PDU chain exceeds client limit\");\n                        return -1;\n                }\n                /* Record at which iov we ended in this loop so we know where to start in the next */\n                iov_offset = smb2->in.niov - 1;\n                smb2->recv_state = SMB2_RECV_HEADER;\n                if (smb2_add_iovector(smb2, &smb2->in, &smb2->header[0],\n                                      SMB2_HEADER_SIZE, NULL) == NULL) {\n                        return -1;\n                }\n                goto read_more_data;\n        }",
+                    "socket.c compound chain limit and iov check",
                 );
                 patched = patch_once(
                     &patched,
@@ -292,14 +364,32 @@ fn main() {
                     "        ocp_smb_random_bytes((uint8_t *)smb2->client_challenge, 8);\n        ocp_smb_random_bytes((uint8_t *)smb2->salt, SMB2_SALT_SIZE);\n        ocp_smb_random_bytes((uint8_t *)&guid_rand, sizeof(guid_rand));\n        snprintf(smb2->client_guid, 16, \"libsmb2-%08x\", guid_rand);",
                     "init.c use CSPRNG for challenge/salt/guid",
                 );
+                patched = patch_once(
+                    &patched,
+                    "        v->niov = 0;\n        v->total_size = 0;\n        v->num_done = 0;",
+                    "        v->niov = 0;\n        v->total_size = 0;\n        v->num_done = 0;\n        v->compound_count = 0;",
+                    "init.c reset compound_count",
+                );
+                patched = patch_once(
+                    &patched,
+                    "struct smb2_iovec *smb2_add_iovector(struct smb2_context *smb2,\n                                     struct smb2_io_vectors *v,\n                                     uint8_t *buf, size_t len,\n                                     void (*free)(void *))\n{\n        struct smb2_iovec *iov = &v->iov[v->niov];",
+                    "struct smb2_iovec *smb2_add_iovector(struct smb2_context *smb2,\n                                     struct smb2_io_vectors *v,\n                                     uint8_t *buf, size_t len,\n                                     void (*free)(void *))\n{\n        if (v == NULL || v->niov < 0 || v->niov >= SMB2_MAX_VECTORS) {\n                if (free && buf) {\n                        free(buf);\n                }\n                if (smb2) {\n                        smb2_set_error(smb2, \"SMB io vector limit exceeded\");\n                }\n                return NULL;\n        }\n        struct smb2_iovec *iov = &v->iov[v->niov];",
+                    "init.c smb2_add_iovector bounds check",
+                );
                 fs::write(&copied, patched).unwrap();
             } else if file_name == "smb3-seal.c" {
                 let source = fs::read_to_string(&path).unwrap();
-                let patched = patch_once(
+                let mut patched = patch_once(
                     &source,
                     "        for (i = 20; i < 31; i++) {\n                pdu->crypt[i] = random()&0xff;\n        }",
                     "        extern void ocp_smb_random_bytes(uint8_t *buf, size_t len);\n        ocp_smb_random_bytes(&pdu->crypt[20], 11);",
                     "smb3-seal.c use CSPRNG for AES-CCM nonce",
+                );
+                patched = patch_once(
+                    &patched,
+                    "                smb2_add_iovector(smb2, &smb2->in, &smb2->header[0],\n                                  SMB2_HEADER_SIZE, NULL);",
+                    "                if (smb2_add_iovector(smb2, &smb2->in, &smb2->header[0],\n                                      SMB2_HEADER_SIZE, NULL) == NULL) {\n                        free(smb2->enc);\n                        smb2->enc = NULL;\n                        return -1;\n                }",
+                    "smb3-seal.c header iov check",
                 );
                 fs::write(&copied, patched).unwrap();
             } else {

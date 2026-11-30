@@ -104,7 +104,7 @@ internal sealed partial class RuntimeSettingsPages(DemoViewModel model, Action<s
         picker.ColorChanged += (_, args) => { var c = args.NewColor; field.Text = $"#{c.R:X2}{c.G:X2}{c.B:X2}{c.A:X2}"; change(field.Text); };
         buttons.Margin = new Thickness(0, 0, 0, 8); page.Children.Add(buttons);
     }
-    private static async Task<bool> Confirm(FrameworkElement owner, string title, string text) => await new ContentDialog { XamlRoot = owner.XamlRoot, Title = title,
+    private static async Task<bool> Confirm(FrameworkElement owner, string title, string text) => await ShowDialogSafe(new ContentDialog { XamlRoot = owner.XamlRoot, Title = title,
         Content = new ScrollViewer { Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }, MaxHeight = 420 },
-        PrimaryButtonText = "确认", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close }.ShowAsync() == ContentDialogResult.Primary;
+        PrimaryButtonText = "确认", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close }) == ContentDialogResult.Primary;
 }

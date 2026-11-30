@@ -84,6 +84,7 @@ pub struct Core {
 struct RequestControl {
     cancelled: Arc<AtomicBool>,
     running: bool,
+    created_at: std::time::Instant,
 }
 
 struct RequestGuard {
@@ -310,6 +311,12 @@ impl Core {
                 .lock()
                 .map_err(|_| CoreError::StateUnavailable)?;
             let data = if method == "request.prepare" {
+                let now = std::time::Instant::now();
+                requests.retain(|_, control| {
+                    control.running
+                        || now.duration_since(control.created_at)
+                            < std::time::Duration::from_secs(300)
+                });
                 if requests.contains_key(id) {
                     return Ok(error_response(1002, false, "requestId is already in use"));
                 }
@@ -318,6 +325,7 @@ impl Core {
                     RequestControl {
                         cancelled: Arc::new(AtomicBool::new(false)),
                         running: false,
+                        created_at: now,
                     },
                 );
                 json!({"requestId": id})
@@ -343,6 +351,7 @@ impl Core {
             let control = requests.entry(id.into()).or_insert_with(|| RequestControl {
                 cancelled: Arc::new(AtomicBool::new(false)),
                 running: false,
+                created_at: std::time::Instant::now(),
             });
             if control.running {
                 return Ok(error_response(1002, false, "requestId is already running"));
@@ -1317,17 +1326,23 @@ impl Core {
                     .get("includeConfig")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
+                let redact = arguments
+                    .get("redact")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
                 let mut config = if include_config {
                     serde_json::to_value(&state.config)?
                 } else {
                     Value::Null
                 };
-                if arguments
-                    .get("redact")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true)
-                {
+                let mut playback = serde_json::to_value(&state.playback)?;
+                let mut playback_flow = serde_json::to_value(state.playback_flow.snapshot())?;
+                let mut playback_events = serde_json::to_value(state.engine_events.snapshot())?;
+                if redact {
                     redact_config(&mut config);
+                    redact_diagnostic_value(&mut playback);
+                    redact_diagnostic_value(&mut playback_flow);
+                    redact_diagnostic_value(&mut playback_events);
                 }
                 ApiResponse::ok(json!({
                     "schemaVersion": 1,
@@ -1342,9 +1357,9 @@ impl Core {
                         "eventQueue": state.events.diagnostics(),
                         "network": self.network_service.lock().ok().and_then(|service| service.as_ref().map(|service| service.diagnostics())),
                     },
-                    "playback": state.playback.clone(),
-                    "playbackFlow": state.playback_flow.snapshot(),
-                    "playbackEvents": state.engine_events.snapshot(),
+                    "playback": playback,
+                    "playbackFlow": playback_flow,
+                    "playbackEvents": playback_events,
                     "config": config,
                 }))
             }
@@ -3732,6 +3747,94 @@ fn redact_config(config: &mut Value) {
     if object.contains_key("data_directory") {
         object.insert("data_directory".into(), Value::String("<redacted>".into()));
     }
+}
+
+fn redact_diagnostic_value(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, entry) in map.iter_mut() {
+                let lower = key.to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "headers"
+                        | "authorization"
+                        | "authorizationheader"
+                        | "token"
+                        | "accesstoken"
+                        | "refreshtoken"
+                        | "password"
+                        | "apikey"
+                        | "api_key"
+                        | "clientsecret"
+                        | "client_secret"
+                        | "cookie"
+                        | "set-cookie"
+                        | "x-emby-authorization"
+                        | "x-emby-token"
+                        | "x-api-key"
+                        | "authx"
+                ) {
+                    *entry = Value::String("<redacted>".into());
+                } else if matches!(lower.as_str(), "uri" | "url" | "streamurl" | "stream_url") {
+                    if let Some(raw) = entry.as_str() {
+                        *entry = Value::String(redact_diagnostic_url(raw));
+                    } else {
+                        redact_diagnostic_value(entry);
+                    }
+                } else {
+                    redact_diagnostic_value(entry);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                redact_diagnostic_value(item);
+            }
+        }
+        Value::String(text) => {
+            if text.contains("://") {
+                *text = redact_diagnostic_url(text);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn redact_diagnostic_url(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(scheme_pos) = rest.find("://") {
+        let token_end = rest[scheme_pos + 3..]
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '\x22' | '\x27' | '<' | '>' | ',' | ';')
+            })
+            .map_or(rest.len(), |i| scheme_pos + 3 + i);
+        let scheme = scheme_pos + 3;
+        let authority_end = rest[scheme..token_end]
+            .find(['/', '?', '#'])
+            .map_or(token_end, |i| scheme + i);
+        out.push_str(&rest[..scheme]);
+        let authority = &rest[scheme..authority_end];
+        if let Some((_, host)) = authority.rsplit_once('@') {
+            out.push_str("<redacted>@");
+            out.push_str(host);
+        } else {
+            out.push_str(authority);
+        }
+        let suffix = &rest[authority_end..token_end];
+        if let Some(query) = suffix.find('?') {
+            out.push_str(&suffix[..query]);
+            out.push_str("?<redacted>");
+        } else if let Some(fragment) = suffix.find('#') {
+            out.push_str(&suffix[..fragment]);
+            out.push_str("#<redacted>");
+        } else {
+            out.push_str(suffix);
+        }
+        rest = &rest[token_end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 impl State {

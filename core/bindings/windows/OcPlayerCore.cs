@@ -234,7 +234,9 @@ public sealed class OcpCore : IDisposable
             lock (ImageLock)
             {
                 if (_image != IntPtr.Zero) return _image;
+#if DEBUG
                 _path ??= Environment.GetEnvironmentVariable("OCP_CORE_LIBRARY_PATH");
+#endif
                 if (!string.IsNullOrEmpty(_path)) _path = Path.GetFullPath(_path);
                 var image = string.IsNullOrEmpty(_path) ? NativeLibrary.Load(name, assembly, searchPath) : NativeLibrary.Load(_path);
                 try { foreach (var symbol in Exports) _ = NativeLibrary.GetExport(image, symbol); }

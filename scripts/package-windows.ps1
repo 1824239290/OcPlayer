@@ -8,7 +8,7 @@ param(
     [string]$OutputDirectory,
     [string]$InnoSetupCompiler,
     [string]$CertificateThumbprint,
-    [string]$TimestampUrl = 'http://timestamp.digicert.com',
+    [string]$TimestampUrl = 'https://timestamp.digicert.com',
     [switch]$SkipPublish
 )
 $ErrorActionPreference = 'Stop'

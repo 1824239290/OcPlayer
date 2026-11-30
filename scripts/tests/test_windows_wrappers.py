@@ -21,6 +21,11 @@ class WindowsWrapperTests(unittest.TestCase):
         self.caller.mkdir()
         (self.root / "scripts").mkdir()
         (self.root / "apps/windows/Scripts").mkdir(parents=True)
+        (self.root / "apps/windows/Config").mkdir(parents=True)
+        shutil.copyfile(
+            SCRIPTS.parent / "apps/windows/Config/Kernel.version.json",
+            self.root / "apps/windows/Config/Kernel.version.json",
+        )
         (self.root / "core/Scripts").mkdir(parents=True)
         self.output = self.root / "result.json"
 
@@ -74,7 +79,8 @@ class WindowsWrapperTests(unittest.TestCase):
         parameters = self.invoke("build-windows.ps1", "-SkipNative -SkipManaged")
         self.assertEqual(Path(parameters["CoreRoot"]), self.root / "core")
         if not os.environ.get("OCP_ERIKA_ROOT"):
-            self.assertEqual(Path(parameters["KernelRoot"]), self.root / "apps/windows/artifacts/liberika-v0.3.8")
+            pin = json.loads((self.root / "apps/windows/Config/Kernel.version.json").read_text(encoding="utf-8"))
+            self.assertEqual(Path(parameters["KernelRoot"]), self.root / f"apps/windows/artifacts/liberika-{pin['tag']}")
 
     def test_prepare_paths_preserve_caller_location(self):
         names = ["KernelRoot", "NativeArchiveCache", "KernelCargoHome"]

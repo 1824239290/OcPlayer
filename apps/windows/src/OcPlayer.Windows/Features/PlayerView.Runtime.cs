@@ -271,7 +271,9 @@ public sealed partial class PlayerView
         _window.Activated -= RuntimeWindowActivated;
         try { _systemSession?.Dispose(); } catch (Exception ex) { AppDiagnostics.Write("warning", "释放系统媒体会话失败：" + ex.Message); }
         _systemSession = null;
-        ProtectedCursor = _normalCursor;
+        ProtectedCursor = null;
+        _normalCursor?.Dispose();
+        _normalCursor = null;
         DisposeSkipPrompts();
     }
     [StructLayout(LayoutKind.Sequential)]

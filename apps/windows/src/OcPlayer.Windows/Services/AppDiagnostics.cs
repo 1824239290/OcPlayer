@@ -7,8 +7,11 @@ internal sealed record DiagnosticRecord(DateTimeOffset Time, string Level, strin
 internal static class AppDiagnostics
 {
     private static readonly object Gate = new();
-    private static readonly Regex UrlPattern = new(@"https?://[^\s]+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex CredentialPattern = new(@"(token|api[_-]?key|password|authorization)\s*[:=]\s*[^\s,;]+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex WindowsUserPathPattern = new(@"[A-Za-z]:\\Users\\[^\\\s""'<>]+(?:\\[^\s""'<>]*)?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex UrlPattern = new(@"[a-z][a-z0-9+.-]*://[^\s""'<>]+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex AuthHeaderPattern = new(@"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex CredentialPattern = new(@"(""|')?\b(access[_-]?token|refresh[_-]?token|accesstoken|token|authorization|password|passwd|secret|api[_-]?key|apikey|x-emby-token|x-api-key|client[_-]?secret|cookie|set-cookie)\b(""|')?(\s*[:=]\s*)(?:""[^""]*""|'[^']*'|[^\s,;&}\]]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex JwtPattern = new(@"\beyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b", RegexOptions.Compiled);
     public static string DirectoryPath => Path.Combine(AppPaths.DataDirectory, "Logs");
     public static string FilePath => Path.Combine(DirectoryPath, "diagnostics.jsonl");
     public static string[] NativeTracePaths => new[] { "erika-playback.log", "erika-capi.log", "erika-danmaku.log" }.Select(x => Path.Combine(DirectoryPath, x)).ToArray();
@@ -37,9 +40,12 @@ internal static class AppDiagnostics
     public static void Write(string level, string message, bool danmaku = false)
     {
         if (danmaku ? !RuntimeSettings.Current.DanmakuDiagnostics : level is "debug" or "trace" && !RuntimeSettings.Current.DetailedLogging) return;
-        // Never persist signed URLs, bearer values or server credentials in diagnostics.
+        // Never persist signed URLs, bearer values, user home paths or server credentials in diagnostics.
+        message = WindowsUserPathPattern.Replace(message, "<user-path>");
         message = UrlPattern.Replace(message, "<URL>");
-        message = CredentialPattern.Replace(message, "$1=<redacted>");
+        message = AuthHeaderPattern.Replace(message, "$1 <redacted>");
+        message = CredentialPattern.Replace(message, "$1$2$3$4<redacted>");
+        message = JwtPattern.Replace(message, "<redacted-token>");
         lock (Gate)
         {
             try { Directory.CreateDirectory(DirectoryPath);

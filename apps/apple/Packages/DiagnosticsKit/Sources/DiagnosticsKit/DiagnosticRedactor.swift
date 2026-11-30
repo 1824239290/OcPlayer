@@ -273,7 +273,7 @@ enum DiagnosticRedactor {
                 token.removeLast()
             }
             guard let schemeEnd = token.range(of: "://")?.upperBound else { continue }
-            let authorityEnd = token[schemeEnd...].firstIndex(of: "/")
+            let authorityEnd = token[schemeEnd...].firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" })
                 ?? token[schemeEnd...].endIndex
             var authority = String(token[schemeEnd..<authorityEnd])
             if authority.contains("@") { authority = "<redacted>@" + (authority.split(separator: "@").last.map(String.init) ?? "") }
@@ -323,7 +323,7 @@ private final class SensitivePatterns: @unchecked Sendable {
     let appContainerPath = try! NSRegularExpression(
         pattern: #"(?i)/(?:var/mobile|private/var/mobile)/Containers/[^\s"'<>]+"#)
     let url = try! NSRegularExpression(
-        pattern: #"https?://[^\s"'<>]+"#,
+        pattern: #"[a-z][a-z0-9+.-]*://[^\s"'<>]+"#,
         options: [.caseInsensitive])
     let authorization = try! NSRegularExpression(
         pattern: #"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+"#)

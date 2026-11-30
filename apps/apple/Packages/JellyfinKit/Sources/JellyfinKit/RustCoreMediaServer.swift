@@ -12,26 +12,31 @@ protocol CoreTransportServer: MediaServer {
 /// Unsupported operations remain delegated to the existing native implementation,
 /// so the migration can advance without splitting the app's capability surface.
 public final class RustCoreMediaServer: MediaServer, @unchecked Sendable {
-    private let fallback: any MediaServer
+    private let strongFallback: (any MediaServer)?
+    private weak var weakFallback: (any MediaServer & AnyObject)?
+    private let retainedProfile: ServerProfile
+    private let retainedAuthorizationHeader: String
     private let core: OcpCoreClient
+    private var fallback: (any MediaServer)? { strongFallback ?? weakFallback }
     private var rustProfile: [String: Any] {
-        let current = fallback.profile
+        let current = profile
+        let authHeader = authorizationHeader
         var profile: [String: Any] = [
             "id": current.id, "kind": current.kind.rawValue,
             "baseURL": current.baseURL.absoluteString, "userID": current.userID,
-            "authorizationHeader": fallback.authorizationHeader,
+            "authorizationHeader": authHeader,
         ]
         if current.kind == .fnos {
-            profile["token"] = fallback.authorizationHeader
-        } else if let token = Self.extractToken(from: fallback.authorizationHeader) {
+            profile["token"] = authHeader
+        } else if let token = Self.extractToken(from: authHeader) {
             profile["token"] = token
         }
         if let userAgent = ClientIdentity.customUserAgent { profile["userAgent"] = userAgent }
         return profile
     }
 
-    public var profile: ServerProfile { fallback.profile }
-    public var authorizationHeader: String { fallback.authorizationHeader }
+    public var profile: ServerProfile { fallback?.profile ?? retainedProfile }
+    public var authorizationHeader: String { fallback?.authorizationHeader ?? retainedAuthorizationHeader }
 
     public init?(wrapping fallback: any MediaServer, dataDirectory: URL? = nil, libraryPath: String? = nil) {
         guard libraryPath != nil || OcpCoreFeature.isEnabled else { return nil }
@@ -42,7 +47,27 @@ public final class RustCoreMediaServer: MediaServer, @unchecked Sendable {
         do {
             self.core = try OcpCoreClient(
                 config: dataDirectory.map { ["dataDirectory": $0.path] } ?? [:], libraryPath: libraryPath)
-            self.fallback = fallback
+            self.strongFallback = fallback
+            self.weakFallback = nil
+            self.retainedProfile = fallback.profile
+            self.retainedAuthorizationHeader = fallback.authorizationHeader
+        } catch {
+            return nil
+        }
+    }
+
+    /// Non-owning initializer used when the underlying `MediaServer` owns the facade
+    /// (e.g. `FnOsServer`), avoiding a strong reference cycle.
+    internal init?(weakWrapping fallback: any MediaServer & AnyObject, dataDirectory: URL? = nil, libraryPath: String? = nil) {
+        guard libraryPath != nil || OcpCoreFeature.isEnabled else { return nil }
+        guard libraryPath != nil || (fallback as? any CoreTransportServer)?.allowsCoreTransport == true else { return nil }
+        do {
+            self.core = try OcpCoreClient(
+                config: dataDirectory.map { ["dataDirectory": $0.path] } ?? [:], libraryPath: libraryPath)
+            self.strongFallback = nil
+            self.weakFallback = fallback
+            self.retainedProfile = fallback.profile
+            self.retainedAuthorizationHeader = fallback.authorizationHeader
         } catch {
             return nil
         }
@@ -330,7 +355,12 @@ public final class RustCoreMediaServer: MediaServer, @unchecked Sendable {
                 remotePathOverride: subtitle.remotePath)
         }
     }
-    public func downloadSubtitle(_ subtitle: ExternalSubtitle) async throws -> URL { try await fallback.downloadSubtitle(subtitle) }
+    public func downloadSubtitle(_ subtitle: ExternalSubtitle) async throws -> URL {
+        guard let fallback else {
+            throw RustCoreMediaServerError(message: "Backing MediaServer is no longer available")
+        }
+        return try await fallback.downloadSubtitle(subtitle)
+    }
     public func mediaFileInfo(itemID: String) async throws -> MediaFileInfo? {
         let payload: RustFileInfoPayload = try await dataAsync("media.fileInfo", ["itemId": itemID])
         return payload.fileInfo

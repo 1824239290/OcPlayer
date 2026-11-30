@@ -109,7 +109,12 @@ internal sealed class CoreRuntime : IDisposable
 
     private void AttachServer(MediaServer server)
     {
-        if (Server is { } previous) { previous.AuthenticationExpired -= ExpireSession; previous.ProfileChanged -= SaveProfile; }
+        if (Server is { } previous)
+        {
+            previous.AuthenticationExpired -= ExpireSession;
+            previous.ProfileChanged -= SaveProfile;
+            if (!ReferenceEquals(previous, server)) ImageDiskCache.ClearOriginAuthorizations();
+        }
         Server = server; server.AuthenticationExpired += ExpireSession; server.ProfileChanged += SaveProfile;
         if (server.HomeUpdatedAt is null) server.RestoreHome();
     }
@@ -123,6 +128,7 @@ internal sealed class CoreRuntime : IDisposable
     public void DisconnectServer()
     {
         if (Server is { } server) { server.AuthenticationExpired -= ExpireSession; server.ProfileChanged -= SaveProfile; }
+        ImageDiskCache.ClearOriginAuthorizations();
         Servers.Deactivate();
         Server = null;
     }

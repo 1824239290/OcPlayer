@@ -252,8 +252,8 @@ final class FileLibraryCoordinator {
         let accessRef = isReusingSourceRoot ? (source?.accessRef ?? UUID().uuidString) : UUID().uuidString
         let expectedRoot = isReusingSourceRoot ? source?.rootPath : nil
         let authorized = try runtime.authorize(root, ref: accessRef, expectedRoot: expectedRoot)
-        let components = subdirectory.split(separator: "/", omittingEmptySubsequences: true)
-        guard !subdirectory.hasPrefix("/"), !components.contains(".."), !components.contains(".") else {
+        let components = trimmedSub.split(separator: "/", omittingEmptySubsequences: true)
+        guard !trimmedSub.hasPrefix("/"), !components.contains(".."), !components.contains(".") else {
             throw OcpCoreError(message: "分类目录应填写根目录下的相对路径，例如 Movies 或 TV")
         }
         let category = components.reduce(authorized) { $0.appendingPathComponent(String($1)) }

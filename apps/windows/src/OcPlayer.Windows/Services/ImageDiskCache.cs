@@ -11,24 +11,35 @@ internal static class ImageDiskCache
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
     private static readonly SemaphoreSlim Gate = new(6);
     private static readonly Dictionary<string, Lazy<Task<string>>> Inflight = [];
-    private static readonly Dictionary<string, string> OriginAuth = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, (string Auth, string PathPrefix)> OriginAuth = new(StringComparer.OrdinalIgnoreCase);
     private static readonly object Sync = new();
     private static bool _clearing;
     private static long _generation;
     private static string? _verifiedDirectory;
-    public static void RegisterOriginAuthorization(Uri origin, string? authorizationHeader)
+    public static void RegisterOriginAuthorization(Uri origin, string? authorizationHeader, string? pathPrefix = null)
     {
         var key = $"{origin.Scheme}://{origin.Authority}";
+        var normalizedPrefix = string.IsNullOrWhiteSpace(pathPrefix) ? "/" : pathPrefix.Trim();
+        if (!normalizedPrefix.StartsWith('/')) normalizedPrefix = "/" + normalizedPrefix;
+        if (!normalizedPrefix.EndsWith('/')) normalizedPrefix += "/";
         lock (Sync)
         {
             if (string.IsNullOrWhiteSpace(authorizationHeader)) OriginAuth.Remove(key);
-            else OriginAuth[key] = authorizationHeader;
+            else OriginAuth[key] = (authorizationHeader, normalizedPrefix);
         }
+    }
+    public static void ClearOriginAuthorizations()
+    {
+        lock (Sync) OriginAuth.Clear();
     }
     private static string? AuthorizationFor(Uri uri)
     {
         var key = $"{uri.Scheme}://{uri.Authority}";
-        lock (Sync) return OriginAuth.TryGetValue(key, out var auth) ? auth : null;
+        lock (Sync)
+        {
+            if (!OriginAuth.TryGetValue(key, out var entry)) return null;
+            return uri.AbsolutePath.StartsWith(entry.PathPrefix, StringComparison.OrdinalIgnoreCase) ? entry.Auth : null;
+        }
     }
     public static string DirectoryPath => Path.Combine(AppPaths.DataDirectory, "Images");
     public static long UsedBytes => CacheFiles.UsedBytes(DirectoryPath, x => x.Extension == ".image");

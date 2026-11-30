@@ -40,6 +40,7 @@ internal sealed partial class ViewingIntegrations
     private readonly object _preferencesGate = new();
     private Dictionary<string, string> _preferences = [];
     private readonly SemaphoreSlim _moviePilotRefresh = new(1);
+    private readonly object _moviePilotGate = new();
     private long _moviePilotRevision;
     private readonly ConcurrentDictionary<string, Action<JsonElement>> _searchObservers = new();
     // 快照内存索引：页面按卡片/条目读取时不再逐个读盘与重复 SHA256。
@@ -111,11 +112,21 @@ internal sealed partial class ViewingIntegrations
     public void RememberMoviePilotPassword(bool remember)
     {
         SetPreference("moviepilot.rememberPassword", remember ? "true" : "false");
-        if (MoviePilot is { } account) Save("moviepilot", account with { RememberPassword = remember, Password = remember ? account.Password : null });
+        lock (_moviePilotGate)
+        {
+            Interlocked.Increment(ref _moviePilotRevision);
+            if (MoviePilot is { } account) Save("moviepilot", account with { RememberPassword = remember, Password = remember ? account.Password : null });
+        }
     }
     private async Task<JsonElement> MoviePilotRequest(string method, object? args, CancellationToken token)
     {
-        var revision = Interlocked.Read(ref _moviePilotRevision); var observed = RequireAccount(MoviePilot, "MoviePilot");
+        long revision;
+        IntegrationAccount observed;
+        lock (_moviePilotGate)
+        {
+            revision = Interlocked.Read(ref _moviePilotRevision);
+            observed = RequireAccount(MoviePilot, "MoviePilot");
+        }
         void Check() { token.ThrowIfCancellationRequested(); if (revision != Interlocked.Read(ref _moviePilotRevision)) throw new OperationCanceledException("账号配置已更改。", token); }
         try { var response = await Request("moviepilot." + method, observed, args, token); Check(); return response; }
         catch (IntegrationRequestException ex) when (ex.Code == 2001 && observed.RememberPassword && !string.IsNullOrEmpty(observed.Password))
@@ -123,20 +134,34 @@ internal sealed partial class ViewingIntegrations
             await _moviePilotRefresh.WaitAsync(token);
             try
             {
-                Check();
-                var current = RequireAccount(MoviePilot, "MoviePilot");
+                IntegrationAccount current;
+                lock (_moviePilotGate)
+                {
+                    Check();
+                    current = RequireAccount(MoviePilot, "MoviePilot");
+                }
                 if (current.BaseUrl != observed.BaseUrl || current.UserName != observed.UserName) throw new OperationCanceledException("账号已更换。", token);
                 if (current.AccessToken == observed.AccessToken)
                 {
                     if (!current.RememberPassword || string.IsNullOrEmpty(current.Password)) throw;
                     var response = await Call("moviepilot.login", new { baseURL = current.BaseUrl, username = current.UserName, password = current.Password, validateUser = true }, token);
                     var access = Json.Text(response, "accessToken"); if (access.Length == 0) throw new InvalidOperationException("重新登录未返回有效令牌。");
-                    Check(); if (!ReferenceEquals(current, MoviePilot)) throw new OperationCanceledException("账号配置已更改。", token);
-                    Save("moviepilot", current with { AccessToken = access });
+                    lock (_moviePilotGate)
+                    {
+                        Check();
+                        if (!ReferenceEquals(current, MoviePilot)) throw new OperationCanceledException("账号配置已更改。", token);
+                        Save("moviepilot", current with { AccessToken = access });
+                    }
                 }
             }
             finally { _moviePilotRefresh.Release(); }
-            Check(); var replay = await Request("moviepilot." + method, RequireAccount(MoviePilot, "MoviePilot"), args, token); Check(); return replay;
+            IntegrationAccount updated;
+            lock (_moviePilotGate)
+            {
+                Check();
+                updated = RequireAccount(MoviePilot, "MoviePilot");
+            }
+            var replay = await Request("moviepilot." + method, updated, args, token); Check(); return replay;
         }
     }
     public void ReceiveCoreEvent(string name, JsonElement data)

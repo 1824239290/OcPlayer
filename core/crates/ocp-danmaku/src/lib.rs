@@ -465,10 +465,7 @@ impl<T: ocp_http::HttpTransport> DanmakuGateway<T> {
             .iter()
             .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.to_string(), v.to_owned())))
             .collect();
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|e| ocp_http::HttpError::Decode(e.without_url()))?;
+        let bytes = ocp_http::read_bounded_bytes(response, ocp_http::MAX_RESPONSE_BYTES).await?;
         Ok(serde_json::json!({"status":status, "headers":headers,
             "bodyBase64":base64::engine::general_purpose::STANDARD.encode(bytes)}))
     }

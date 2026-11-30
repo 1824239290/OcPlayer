@@ -59,8 +59,25 @@ impl Store {
         let existing: Option<String> = self.db.query_row("SELECT run_id FROM scrape_run WHERE source_id=?1 AND library_id=?2 AND status IN ('queued','running','paused','interrupted','waitingCredentials','waitingNetwork') ORDER BY created_at DESC LIMIT 1", params![source,library], |r| r.get(0)).optional()?;
         if let Some(id) = existing {
             let run = self.scrape_run(source, &id)?;
-            if run.status != "running" && (refresh || run.language != language) {
-                self.change_scrape_language(&run, language)?;
+            if run.status != "running" {
+                if run.language != language {
+                    self.change_scrape_language(&run, language)?;
+                }
+                if refresh {
+                    let tx = rusqlite::Transaction::new_unchecked(
+                        &self.db,
+                        rusqlite::TransactionBehavior::Immediate,
+                    )?;
+                    tx.execute(
+                        "UPDATE scrape_run SET status='queued',refresh=1 WHERE run_id=?1",
+                        [&run.run_id],
+                    )?;
+                    tx.execute(
+                        "UPDATE scrape_target SET status='queued',attempts=0,error_kind=NULL,last_error=NULL,next_retry_at=NULL WHERE run_id=?1",
+                        [&run.run_id],
+                    )?;
+                    tx.commit()?;
+                }
             }
             return self.scrape_run(source, &id);
         }

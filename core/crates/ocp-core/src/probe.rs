@@ -28,7 +28,6 @@ async fn probe_jellyfin(
     raw_url: &str,
     base: &Url,
     timeout: Duration,
-    authorization: Option<&str>,
     user_agent: Option<&str>,
     expected: Option<&str>,
 ) -> Option<Value> {
@@ -42,9 +41,6 @@ async fn probe_jellyfin(
         .header(header::ACCEPT, "application/json")
         .header(header::ACCEPT_ENCODING, "gzip, deflate, br")
         .timeout(timeout);
-    if let Some(authorization) = authorization {
-        request = request.header(header::AUTHORIZATION, authorization);
-    }
     if let Some(user_agent) = user_agent {
         request = request.header(header::USER_AGENT, user_agent);
     }
@@ -153,7 +149,7 @@ pub(crate) async fn run(client: Client, arguments: Value) -> Result<Value, Comma
             ))),
         }
     };
-    let authorization = optional_string("authorizationHeader")?;
+    let _authorization = optional_string("authorizationHeader")?;
     let user_agent = optional_string("userAgent")?;
     let expected = optional_string("expectedServerID")?;
     let prefer_fnos = target.path().trim_end_matches('/').ends_with("/v");
@@ -177,7 +173,6 @@ pub(crate) async fn run(client: Client, arguments: Value) -> Result<Value, Comma
         raw_url,
         &target,
         timeout,
-        authorization.as_deref(),
         user_agent.as_deref(),
         expected.as_deref(),
     )

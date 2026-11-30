@@ -136,11 +136,11 @@ public sealed partial class MainWindow
             }));
             addresses.Children.Add(Button("添加地址", async () =>
             {
-                var input = new TextBox { Header = "局域网 / Tailscale / 反向代理地址", MinWidth = 340 };
-                var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = "添加服务器地址", Content = input, PrimaryButtonText = "检测并添加", CloseButtonText = "取消" };
-                if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
                 try
                 {
+                    var input = new TextBox { Header = "局域网 / Tailscale / 反向代理地址", MinWidth = 340 };
+                    var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = "添加服务器地址", Content = input, PrimaryButtonText = "检测并添加", CloseButtonText = "取消" };
+                    if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
                     var normalized = profile.Kind == "fnos"
                         ? MediaServer.NormalizeFnOsAddress(input.Text)
                         : MediaServer.NormalizeAddress(input.Text);
@@ -165,6 +165,11 @@ public sealed partial class MainWindow
         return _pageLayout.Scroll(panel, new Thickness(52, 20, 52, 36));
     }
     private ServerProfile? _loginProfile;
-    private async Task<bool> Confirm(string title, string message, string action = "删除") => await new ContentDialog
-    { XamlRoot = Root.XamlRoot, Title = title, Content = message, PrimaryButtonText = action, CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close }.ShowAsync() == ContentDialogResult.Primary;
+    private async Task<ContentDialogResult?> ShowDialogAsync(ContentDialog dialog)
+    {
+        if (_closing || dialog.XamlRoot is null) return null;
+        return await Features.RuntimeSettingsPages.ShowDialogSafe(dialog);
+    }
+    private async Task<bool> Confirm(string title, string message, string action = "删除") => await ShowDialogAsync(new ContentDialog
+    { XamlRoot = Root.XamlRoot, Title = title, Content = message, PrimaryButtonText = action, CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close }) == ContentDialogResult.Primary;
 }

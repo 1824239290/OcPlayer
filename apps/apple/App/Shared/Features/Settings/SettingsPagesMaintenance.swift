@@ -483,17 +483,37 @@ private struct ConfigBackupSection: View {
             items.append("• 播放器与字幕偏好")
         }
         if summary.hasDanmaku {
-            items.append("• 弹幕偏好")
+            if let gateway = summary.dandanplayGatewayURL {
+                items.append("• 弹幕偏好（自定义网关: \(gateway)）")
+            } else {
+                items.append("• 弹幕偏好")
+            }
         }
         if summary.hasGeneral {
             items.append("• 常规偏好")
         }
         if summary.hasMirror {
-            items.append("• 镜像源（Bangumi / TMDB 各自的线路）")
+            var endpoints: [String] = []
+            if let bangumi = summary.bangumiMirrorRootDomain { endpoints.append("Bangumi: \(bangumi)") }
+            if let tmdbAPI = summary.tmdbMirrorAPIBaseURL { endpoints.append("TMDB API: \(tmdbAPI)") }
+            if let tmdbImage = summary.tmdbMirrorImageBaseURL { endpoints.append("TMDB 图片: \(tmdbImage)") }
+            if endpoints.isEmpty {
+                items.append("• 镜像源（Bangumi / TMDB 各自的线路）")
+            } else {
+                items.append("• 镜像源（\(endpoints.joined(separator: "，"))）")
+            }
         }
+        let hasExternalEndpoints = summary.bangumiMirrorRootDomain != nil
+            || summary.tmdbMirrorAPIBaseURL != nil
+            || summary.tmdbMirrorImageBaseURL != nil
+            || summary.dandanplayGatewayURL != nil
+        let endpointWarning = hasExternalEndpoints
+            ? "\n\n注意：此备份将把凭据请求重定向至上述第三方镜像/网关，请仅导入可信来源的备份。"
+            : ""
         let fromDevice = summary.deviceName.map { "（来自 \($0)）" } ?? ""
         return "导出时间: \(summary.exportedAtFormatted)\(fromDevice)\n\n包含内容:\n"
             + items.joined(separator: "\n")
+            + endpointWarning
             + "\n\n点击「覆盖恢复」将更新当前设置。"
     }
 }

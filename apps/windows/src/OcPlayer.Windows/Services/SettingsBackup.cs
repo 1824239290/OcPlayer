@@ -28,7 +28,7 @@ internal static class SettingsBackup
             general = new { bangumiEnabled = core.Integrations.IsEnabled("bangumi"), moviepilotEnabled = core.Integrations.IsEnabled("moviepilot"),
                 homeSections = EncodeHome(sections, hidden), episodeSortAscending = !episodesDescending },
             mirror = new { bangumiEnabled = core.Integrations.MirrorEnabled, bangumiRootDomain = core.Integrations.MirrorRoot, tmdbEnabled = t.UseMirror, tmdbAPIBaseURL = t.ApiMirror, tmdbImageBaseURL = t.ImageMirror },
-            windows = new { playback = p, danmaku = d, homeSections = sections, hiddenSections = hidden, theme, integrations = core.Integrations.ExportPreferences() }
+            windows = new { playback = p, danmaku = d with { ApiKey = "", AnimeSkipClientId = "" }, homeSections = sections, hiddenSections = hidden, theme, integrations = core.Integrations.ExportPreferences() }
         };
         var json = JsonSerializer.Serialize(value, new JsonSerializerOptions { WriteIndented = true });
         PlaybackSession.Require(core.Client.Call("settings.backup.decode", new { inputBase64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(json)) }));
@@ -40,7 +40,7 @@ internal static class SettingsBackup
         var data = PlaybackSession.Require(core.Client.Call("settings.backup.decode", new { inputBase64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(json)) }));
         using var canonical = JsonDocument.Parse(Json.Text(data, "backupJSON")); var root = canonical.RootElement;
         using var original = JsonDocument.Parse(json); var windows = Json.Get(original.RootElement, "windows");
-        var p = RuntimeSettings.Current; var d = core.Danmaku.Settings.Current; var t = core.Tmdb.Settings.Current;
+        var p = RuntimeSettings.Current; var originalDanmaku = core.Danmaku.Settings.Current; var d = originalDanmaku; var t = core.Tmdb.Settings.Current;
         var playback = Json.Get(root, "playback"); var danmaku = Json.Get(root, "danmaku"); var tmdb = Json.Get(root, "tmdb"); var mirror = Json.Get(root, "mirror");
         static bool Bool(JsonElement node, string key, bool fallback) => Json.Get(node, key).ValueKind is JsonValueKind.True or JsonValueKind.False ? Json.Get(node, key).GetBoolean() : fallback;
         static string Text(JsonElement node, string key, string fallback) => Json.Get(node, key).ValueKind == JsonValueKind.String ? Json.Text(node, key) : fallback;
@@ -59,10 +59,16 @@ internal static class SettingsBackup
             NetworkBufferMiB = (int)Number(playback, "httpReadAheadMiB", 0) is var ahead && ahead == 0 ? 2 : ahead,
             BackBufferMiB = (int)Number(playback, "httpBackBufferMiB", 0) is var back && back == 0 ? 16 : back
         };
-        if (danmaku.ValueKind == JsonValueKind.Object) d = d with { Enabled = Bool(danmaku, "danmakuEnabled", d.Enabled), AutoLoad = Bool(danmaku, "autoLoad", d.AutoLoad),
-            FontSize = Number(danmaku, "fontSize", d.FontSize), Opacity = Number(danmaku, "opacity", d.Opacity), DisplayArea = Number(danmaku, "displayArea", d.DisplayArea),
-            OutlineWidth = Number(danmaku, "outlineWidth", d.OutlineWidth), ShadowStyle = (int)Number(danmaku, "shadowStyle", d.ShadowStyle),
-            BlockTop = Bool(danmaku, "blockTop", d.BlockTop), BlockBottom = Bool(danmaku, "blockBottom", d.BlockBottom), BlockScroll = Bool(danmaku, "blockScroll", d.BlockScroll), GatewayUrl = Text(danmaku, "dandanplayGatewayURL", d.GatewayUrl) };
+        if (danmaku.ValueKind == JsonValueKind.Object)
+        {
+            var incomingGateway = Text(danmaku, "dandanplayGatewayURL", originalDanmaku.GatewayUrl);
+            var sameGateway = string.Equals(incomingGateway.Trim(), originalDanmaku.GatewayUrl.Trim(), StringComparison.OrdinalIgnoreCase);
+            d = d with { Enabled = Bool(danmaku, "danmakuEnabled", d.Enabled), AutoLoad = Bool(danmaku, "autoLoad", d.AutoLoad),
+                FontSize = Number(danmaku, "fontSize", d.FontSize), Opacity = Number(danmaku, "opacity", d.Opacity), DisplayArea = Number(danmaku, "displayArea", d.DisplayArea),
+                OutlineWidth = Number(danmaku, "outlineWidth", d.OutlineWidth), ShadowStyle = (int)Number(danmaku, "shadowStyle", d.ShadowStyle),
+                BlockTop = Bool(danmaku, "blockTop", d.BlockTop), BlockBottom = Bool(danmaku, "blockBottom", d.BlockBottom), BlockScroll = Bool(danmaku, "blockScroll", d.BlockScroll),
+                GatewayUrl = incomingGateway, ApiKey = sameGateway ? originalDanmaku.ApiKey : "" };
+        }
         if (tmdb.ValueKind == JsonValueKind.Object) t = t with { ApiKey = Text(tmdb, "apiKey", t.ApiKey), Language = Text(tmdb, "language", t.Language),
             PreferText = Bool(tmdb, "preferText", t.PreferText), ReplaceImages = Bool(tmdb, "replaceImages", t.ReplaceImages), ShowMissingEpisodes = Bool(tmdb, "showPlaceholders", t.ShowMissingEpisodes) };
         if (mirror.ValueKind == JsonValueKind.Object) t = t with { UseMirror = Bool(mirror, "tmdbEnabled", t.UseMirror), ApiMirror = Text(mirror, "tmdbAPIBaseURL", t.ApiMirror), ImageMirror = Text(mirror, "tmdbImageBaseURL", t.ImageMirror) };
@@ -75,7 +81,19 @@ internal static class SettingsBackup
         if (windows.ValueKind == JsonValueKind.Object)
         {
             if (Json.Get(windows, "playback").ValueKind == JsonValueKind.Object) p = JsonSerializer.Deserialize<RuntimePreferences>(Json.Get(windows, "playback").GetRawText()) ?? p;
-            if (Json.Get(windows, "danmaku").ValueKind == JsonValueKind.Object) d = JsonSerializer.Deserialize<DanmakuPreferences>(Json.Get(windows, "danmaku").GetRawText()) ?? d;
+            if (Json.Get(windows, "danmaku").ValueKind == JsonValueKind.Object)
+            {
+                var imported = JsonSerializer.Deserialize<DanmakuPreferences>(Json.Get(windows, "danmaku").GetRawText());
+                if (imported is not null)
+                {
+                    var sameGateway = string.Equals((imported.GatewayUrl ?? "").Trim(), originalDanmaku.GatewayUrl.Trim(), StringComparison.OrdinalIgnoreCase);
+                    d = imported with
+                    {
+                        ApiKey = !string.IsNullOrWhiteSpace(imported.ApiKey) ? imported.ApiKey : (sameGateway ? originalDanmaku.ApiKey : ""),
+                        AnimeSkipClientId = !string.IsNullOrWhiteSpace(imported.AnimeSkipClientId) ? imported.AnimeSkipClientId : originalDanmaku.AnimeSkipClientId
+                    };
+                }
+            }
             if (Json.Get(windows, "homeSections").ValueKind == JsonValueKind.Array) sections = JsonSerializer.Deserialize<string[]>(Json.Get(windows, "homeSections").GetRawText());
             if (Json.Get(windows, "hiddenSections").ValueKind == JsonValueKind.Array) hidden = JsonSerializer.Deserialize<string[]>(Json.Get(windows, "hiddenSections").GetRawText());
             theme = Text(windows, "theme", "system"); if (theme is not ("system" or "light" or "dark")) throw new ArgumentException("外观设置无效。");
@@ -84,11 +102,14 @@ internal static class SettingsBackup
         if (integrations.GetValueOrDefault("bangumi.mirror.enabled") == "true") BangumiDomains.Parse(integrations.GetValueOrDefault("bangumi.mirror.root") ?? "");
         p = p.Validated(); d = d.Validated(); t = t.Validated();
         var keyTail = t.ApiKey.Length == 0 ? "未配置" : "••••" + t.ApiKey[^Math.Min(4, t.ApiKey.Length)..];
+        var customEndpointWarning = t.UseMirror || integrations.GetValueOrDefault("bangumi.mirror.enabled") == "true" || !string.IsNullOrWhiteSpace(d.GatewayUrl)
+            ? "\n⚠ 注意：此备份包含自定义镜像或弹幕网关，将把相关请求发送至上述地址，请仅导入可信来源的备份。"
+            : "";
         var preview = $"导出时间：{Json.Text(root, "exportedAt")}\n来源设备：{Json.Text(root, "deviceName")}\n版本：{Json.Text(root, "appVersion")}\n\n"
             + $"TMDB：{keyTail} · {t.Language} · 文本优先 {t.PreferText} · 替换图片 {t.ReplaceImages} · 占位 {t.ShowMissingEpisodes}\n"
             + $"网络缓冲：{p.NetworkBufferMiB} / {p.BackBufferMiB} MiB\n跳过片头/尾：{p.SkipIntro}/{p.SkipOutro} · 保留 {p.OutroRetainSeconds}s\n字幕：{p.SubtitleLanguage} · {p.SubtitlePosition} · 边距 {p.SubtitleMargin} · 颜色 {p.SubtitleColor ?? "不设置"} / {p.SubtitleOutlineColor ?? "不设置"} · 描边 {p.SubtitleOutlineWidth} · 加粗 {p.SubtitleBold?.ToString() ?? "不设置"} · 覆盖 {p.OverrideSubtitleStyles}\n画质：{p.QualityEnhancement}\n"
-            + $"弹幕：自动 {d.AutoLoad} · 显示 {d.Enabled} · {d.FontSize}pt · 不透明度 {d.Opacity:P0} · 区域 {d.DisplayArea:P0} · 描边 {d.OutlineWidth} · 阴影 {d.ShadowStyle} · 内核 {d.UseKernelRenderer}\n镜像：{t.ApiBase}\n{t.ImageBase}\n"
-            + $"首页栏目：{(sections is null ? "保留当前" : string.Join("、", sections))}\n隐藏栏目：{(hidden is null ? "保留当前" : string.Join("、", hidden))}\n外观：{theme ?? "保留当前"}\nBangumi 镜像：{integrations.GetValueOrDefault("bangumi.mirror.root", "官方")}\n集成偏好：{integrations.Count} 项\n不会恢复服务器账号、密码或登录令牌。";
+            + $"弹幕：自动 {d.AutoLoad} · 显示 {d.Enabled} · {d.FontSize}pt · 不透明度 {d.Opacity:P0} · 区域 {d.DisplayArea:P0} · 描边 {d.OutlineWidth} · 阴影 {d.ShadowStyle} · 内核 {d.UseKernelRenderer}\n弹幕网关：{d.EffectiveUrl}\n镜像：{t.ApiBase}\n{t.ImageBase}\n"
+            + $"首页栏目：{(sections is null ? "保留当前" : string.Join("、", sections))}\n隐藏栏目：{(hidden is null ? "保留当前" : string.Join("、", hidden))}\n外观：{theme ?? "保留当前"}\nBangumi 镜像：{integrations.GetValueOrDefault("bangumi.mirror.root", "官方")}\n集成偏好：{integrations.Count} 项\n不会恢复服务器账号、密码或登录令牌。" + customEndpointWarning;
         return new(p, d, t, sections, hidden, theme, preview, JsonSerializer.SerializeToElement(integrations), general.ValueKind == JsonValueKind.Object ? !Bool(general, "episodeSortAscending", true) : null);
     }
     public static void Restore(CoreRuntime core, PreparedSettingsBackup backup)

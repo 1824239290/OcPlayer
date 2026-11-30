@@ -118,10 +118,73 @@ pub struct HttpClient<T = reqwest::Client> {
     retry_server_errors: bool,
 }
 
+pub const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_RETRY_AFTER_SLEEP: Duration = Duration::from_secs(30);
+
+/// Restrict redirects to the initial request's exact origin (scheme, host, port)
+/// and at most 5 hops so custom auth headers/cookies are never sent cross-origin
+/// or downgraded from HTTPS to HTTP.
+pub fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("too many redirects");
+        }
+        let Some(first) = attempt.previous().first() else {
+            return attempt.stop();
+        };
+        let next = attempt.url();
+        if next.origin() != first.origin()
+            || !next.username().is_empty()
+            || next.password().is_some()
+        {
+            return attempt.error("cross-origin redirect is not allowed");
+        }
+        attempt.follow()
+    })
+}
+
+/// Reads an HTTP response body (including decompressed streams) with an explicit
+/// byte ceiling so decompression bombs cannot exhaust memory.
+pub async fn read_bounded_bytes(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, HttpError> {
+    if let Some(len) = response.content_length() {
+        if len > max_bytes as u64 {
+            return Err(HttpError::Request {
+                category: ErrorCategory::Decode,
+                message: format!("response body exceeds {max_bytes} byte limit"),
+                status: None,
+                retryable: false,
+                retry_after: None,
+            });
+        }
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| HttpError::Decode(error.without_url()))?
+    {
+        if chunk.len() > max_bytes.saturating_sub(out.len()) {
+            return Err(HttpError::Request {
+                category: ErrorCategory::Decode,
+                message: format!("response body exceeds {max_bytes} byte limit"),
+                status: None,
+                retryable: false,
+                retry_after: None,
+            });
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 impl HttpClient<reqwest::Client> {
     pub fn new() -> Self {
         Self {
             transport: reqwest::Client::builder()
+                .redirect(same_origin_redirect_policy())
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(30))
                 .build()
@@ -262,10 +325,7 @@ impl<T: HttpTransport> HttpClient<T> {
             }
             return Err(error);
         }
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|error| HttpError::Decode(error.without_url()))?;
+        let bytes = read_bounded_bytes(response, MAX_RESPONSE_BYTES).await?;
         serde_json::from_slice(&bytes).map_err(|error| HttpError::Request {
             category: ErrorCategory::Decode,
             message: error.to_string(),
@@ -335,10 +395,7 @@ impl<T: HttpTransport> HttpClient<T> {
                 true,
             )
             .await?;
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|error| HttpError::Decode(error.without_url()))?;
+        let bytes = read_bounded_bytes(response, MAX_RESPONSE_BYTES).await?;
         serde_json::from_slice(&bytes).map_err(|error| HttpError::Request {
             category: ErrorCategory::Decode,
             message: error.to_string(),
@@ -394,12 +451,8 @@ impl<T: HttpTransport> HttpClient<T> {
         headers: HeaderMap,
         body: Option<(Vec<u8>, &'static str)>,
     ) -> Result<Vec<u8>, HttpError> {
-        self.exchange(method, url, headers, body)
-            .await?
-            .bytes()
-            .await
-            .map(|bytes| bytes.to_vec())
-            .map_err(|error| HttpError::Decode(error.without_url()))
+        let response = self.exchange(method, url, headers, body).await?;
+        read_bounded_bytes(response, MAX_RESPONSE_BYTES).await
     }
 
     /// Returns headers immediately, allowing callers to consume an SSE body incrementally.
@@ -471,7 +524,12 @@ impl<T: HttpTransport> HttpClient<T> {
                             *retryable = false;
                         }
                     }
-                    if preserve_status && (!error.retryable() || attempt + 1 >= attempts) {
+                    let retry_after_exceeded = error
+                        .retry_after()
+                        .is_some_and(|delay| delay > MAX_RETRY_AFTER_SLEEP);
+                    if preserve_status
+                        && (!error.retryable() || retry_after_exceeded || attempt + 1 >= attempts)
+                    {
                         return Ok(response);
                     }
                     // Read only a bounded error payload; never include the request URL.
@@ -497,6 +555,9 @@ impl<T: HttpTransport> HttpClient<T> {
                         return Err(error);
                     }
                     retry_after = error.retry_after();
+                    if retry_after.is_some_and(|delay| delay > MAX_RETRY_AFTER_SLEEP) {
+                        return Err(error);
+                    }
                 }
                 Err(error) => {
                     let classified = HttpError::Decode(error.without_url());

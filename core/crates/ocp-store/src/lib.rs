@@ -177,8 +177,11 @@ impl Store {
     where
         F: FnOnce(&Transaction<'_>) -> Result<(), rusqlite::Error>,
     {
-        let applied: Option<String> = self
-            .connection
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let applied: Option<String> = tx
             .query_row(
                 "SELECT identifier FROM grdb_migrations WHERE identifier = ?1",
                 [name],
@@ -186,9 +189,9 @@ impl Store {
             )
             .optional()?;
         if applied.is_some() {
+            tx.commit()?;
             return Ok(());
         }
-        let tx = self.connection.unchecked_transaction()?;
         f(&tx)?;
         tx.execute(
             "INSERT INTO grdb_migrations(identifier) VALUES (?1)",

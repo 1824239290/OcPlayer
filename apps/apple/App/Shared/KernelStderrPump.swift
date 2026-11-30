@@ -60,12 +60,23 @@ final class KernelStderrPump: @unchecked Sendable {
 
     /// 读端循环：阻塞在 `read` 上直到写端关闭（进程退出）或出错。
     private func pump(readFD: Int32, teeFD: Int32) {
+        defer {
+            if teeFD >= 0 {
+                _ = dup2(teeFD, STDERR_FILENO)
+                close(teeFD)
+            }
+            close(readFD)
+        }
         var decoder = KernelStderrDecoder()
         var buffer = [UInt8](repeating: 0, count: 8192)
         var lastSummaryAt = Date()
         while true {
             let count = read(readFD, &buffer, buffer.count)
-            if count <= 0 { break }
+            if count < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if count == 0 { break }
             for line in decoder.ingest(Data(buffer[0..<count])) {
                 record(line)
                 tee(line.text, to: teeFD)
