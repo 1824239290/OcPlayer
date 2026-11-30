@@ -470,6 +470,7 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接 Jellyfin、Emby、SMB 和 WebDAV 媒体来源并播放局域网内容。";
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.jumusu.OcPlayer;
 				PRODUCT_NAME = OcPlayer;
@@ -490,6 +491,7 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接 Jellyfin、Emby、SMB 和 WebDAV 媒体来源并播放局域网内容。";
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.jumusu.OcPlayer;
 				PRODUCT_NAME = OcPlayer;
