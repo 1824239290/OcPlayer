@@ -164,7 +164,8 @@ struct PlayerHoldFastForwardBadge: View {
                     .font(.system(size: 14, weight: .semibold))
                     .monospacedDigit()
             }
-            .foregroundStyle(PlayerHUDPalette.primary)
+            // 与跳过按钮一样直接取样视频，文字和图标需随玻璃明暗翻转。
+            .foregroundStyle(.primary)
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
         }
