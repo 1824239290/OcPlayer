@@ -312,6 +312,9 @@ struct GeneralBackupConfig: Codable, Sendable, Equatable {
 /// 这正是本方案不需要付费开发者账号的原因。
 struct ConfigBackupDocument: FileDocument {
     static let readableContentTypes: [UTType] = [.json]
+    /// 分享 / 第三方文件提供器可能把 JSON 标成普通数据；由解码器校验实际内容。
+    /// 导出仍严格使用 JSON，扩大选择范围不改变备份格式或恢复校验。
+    static let importContentTypes: [UTType] = [.json, .data]
 
     var data: Data
 

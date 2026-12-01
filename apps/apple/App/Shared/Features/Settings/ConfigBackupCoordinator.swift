@@ -49,6 +49,8 @@ enum ConfigBackupCoordinator {
 
     /// 当前格式版本。加字段不需要动它；**语义变了才 +1**（读的时候 `> 1` 拒绝）。
     nonisolated static let formatVersion = 1
+    /// 配置通常只有几 KiB；允许通用数据类型后，误选媒体文件也不能整文件载入内存。
+    nonisolated static let maximumImportBytes = 8 * 1024 * 1024
 
     nonisolated private static let sharedBackup = OcpSettingsBackup()
     nonisolated static var isCoreBackupActive: Bool { sharedBackup != nil }
@@ -478,7 +480,7 @@ enum ConfigBackupCoordinator {
         }
     }
 
-    /// 从文件读备份（自动处理 iOS 的 Security-Scoped 授权）。
+    /// 从文件读备份（处理沙盒授权与 iCloud / 第三方文件提供器的协调读取）。
     ///
     /// `fileImporter` 给回来的是**沙盒外**的 URL，不调
     /// `startAccessingSecurityScopedResource()` 读会直接失败——这是 iOS 上
@@ -487,12 +489,34 @@ enum ConfigBackupCoordinator {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
-            return try decode(try Data(contentsOf: url))
+            // 授权只解决访问权限；文件提供器可能还需要下载 / 提交最新内容。
+            // 必须在协调器给出的 URL 上读取，并在整个读取结束后才释放授权。
+            var coordinationError: NSError?
+            var contents: Result<Data, Error>?
+            NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { readableURL in
+                contents = Result { try readBackupContents(from: readableURL) }
+            }
+            if let coordinationError { throw coordinationError }
+            guard let contents else { throw CocoaError(.fileReadUnknown) }
+            return try decode(contents.get())
         } catch let error as ConfigBackupError {
             throw error
         } catch {
             throw ConfigBackupError.unreadableFile(error.localizedDescription)
         }
+    }
+
+    nonisolated private static func readBackupContents(from url: URL) throws -> Data {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var data = Data()
+        // 额外读 1 字节区分「刚好上限」和「超限」，不依赖可能过时的文件大小元数据。
+        while let chunk = try file.read(upToCount: min(64 * 1024, maximumImportBytes + 1 - data.count)),
+              !chunk.isEmpty {
+            data.append(chunk)
+            guard data.count <= maximumImportBytes else { throw ConfigBackupError.fileTooLarge }
+        }
+        return data
     }
 
     // MARK: - 摘要
@@ -600,6 +624,7 @@ enum ConfigBackupCoordinator {
 /// 所以不要在这里暴露 `DecodingError` 的英文技术细节（它已经被包进 details）。
 enum ConfigBackupError: LocalizedError, Equatable {
     case emptyData
+    case fileTooLarge
     case invalidFormat(String)
     case unsupportedVersion(Int)
     case unreadableFile(String)
@@ -608,6 +633,8 @@ enum ConfigBackupError: LocalizedError, Equatable {
         switch self {
         case .emptyData:
             return "备份文件为空"
+        case .fileTooLarge:
+            return "备份文件过大，请选择 OcPlayer 导出的配置文件"
         case .invalidFormat:
             return "不是有效的 OcPlayer 配置文件（或文件已损坏）"
         case .unsupportedVersion(let version):

@@ -333,12 +333,14 @@ struct DiagnosticsSection: View {
 
 // MARK: - 配置备份与多端同步
 
-private struct ConfigBackupSection: View {
+struct ConfigBackupSection: View {
     @Environment(AppModel.self) private var app
 
     @State private var isExporting = false
     @State private var exportDocument: ConfigBackupDocument?
     @State private var isImporting = false
+    @State private var isReadingImport = false
+    @State private var importerDidDismiss = true
 
     @State private var pendingBackup: AppConfigBackup?
     @State private var pendingSummary: BackupSummary?
@@ -347,12 +349,19 @@ private struct ConfigBackupSection: View {
     @State private var statusNotice: String?
     @State private var isError = false
 
+    /// 只作为首次呈现的种子，后续由用户操作维护选择器状态。
+    init(presentsImporter: Bool = false) {
+        _isImporting = State(initialValue: presentsImporter)
+        _importerDidDismiss = State(initialValue: !presentsImporter)
+    }
+
     var body: some View {
         Button {
             exportConfig()
         } label: {
             Label("导出配置文件…", systemImage: "square.and.arrow.up")
         }
+        .disabled(isReadingImport)
         .fileExporter(
             isPresented: $isExporting,
             document: exportDocument,
@@ -370,17 +379,22 @@ private struct ConfigBackupSection: View {
         }
 
         Button {
+            pendingBackup = nil
+            pendingSummary = nil
+            importerDidDismiss = false
             isImporting = true
         } label: {
             Label("从文件恢复配置…", systemImage: "square.and.arrow.down")
         }
-        .fileImporter(
+        .disabled(isReadingImport)
+        .modifier(ConfigBackupFileImporter(
             isPresented: $isImporting,
-            allowedContentTypes: [.json],
-            allowsMultipleSelection: false
-        ) { result in
-            handleFileImport(result)
-        }
+            onCompletion: handleFileImport,
+            onDismiss: {
+                importerDidDismiss = true
+                presentImportConfirmationIfReady()
+            }
+        ))
         .confirmationDialog(
             "确认恢复配置？",
             isPresented: $showImportConfirmation,
@@ -435,23 +449,41 @@ private struct ConfigBackupSection: View {
         switch result {
         case .success(let urls):
             guard let url = urls.first else { return }
-            // app 关闭沙盒授权后 URL 立刻失效，所以读盘要在这里就发起。
+            AppDiagnostics.logInfo("配置备份：开始读取导入文件")
+            pendingBackup = nil
+            pendingSummary = nil
+            statusNotice = "正在读取配置文件…"
+            isError = false
+            isReadingImport = true
             Task {
+                defer { isReadingImport = false }
                 do {
-                    let backup = try ConfigBackupCoordinator.readBackup(from: url)
+                    // 文件提供器的协调读取可能等待下载，不能占用主 actor。
+                    let (backup, summary) = try await Task.detached(priority: .userInitiated) {
+                        let backup = try ConfigBackupCoordinator.readBackup(from: url)
+                        return (backup, try ConfigBackupCoordinator.summary(of: backup))
+                    }.value
                     pendingBackup = backup
-                    pendingSummary = try ConfigBackupCoordinator.summary(of: backup)
-                    showImportConfirmation = true
+                    pendingSummary = summary
+                    AppDiagnostics.logInfo("配置备份：导入文件读取与校验完成")
+                    presentImportConfirmationIfReady()
                     statusNotice = nil
                 } catch {
+                    AppDiagnostics.logWarning("配置备份：导入文件读取或校验失败")
                     statusNotice = "读取失败：\(error.localizedDescription)"
                     isError = true
                 }
             }
         case .failure(let error):
+            AppDiagnostics.logWarning("配置备份：文件选择失败")
             statusNotice = "选取文件失败：\(error.localizedDescription)"
             isError = true
         }
+    }
+
+    private func presentImportConfirmationIfReady() {
+        guard importerDidDismiss, pendingBackup != nil, pendingSummary != nil else { return }
+        showImportConfirmation = true
     }
 
     private func applyPendingBackup() {

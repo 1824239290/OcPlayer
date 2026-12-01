@@ -1,5 +1,6 @@
 import DanmakuKit
 import Foundation
+import UniformTypeIdentifiers
 import XCTest
 @testable import OcPlayer
 
@@ -451,6 +452,93 @@ final class ConfigBackupTests: XCTestCase {
         }
     }
 
+    /// 不能绕过文件提供器，读取它尚未提交的旧内容。
+    func testReadBackupCoordinatesPendingFileProviderChanges() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-backup-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("pending provider contents".utf8).write(to: url)
+        let backup = AppConfigBackup(tmdb: TMDbBackupConfig(apiKey: "provider-test-key"))
+        let presenter = BackupFilePresenter(url: url, pendingData: try ConfigBackupCoordinator.encode(backup))
+        NSFileCoordinator.addFilePresenter(presenter)
+        defer { NSFileCoordinator.removeFilePresenter(presenter) }
+
+        let restored = try await Task.detached {
+            try ConfigBackupCoordinator.readBackup(from: url)
+        }.value
+        XCTAssertEqual(restored.tmdb, backup.tmdb,
+                       "必须先协调提供器的待保存内容，再读取文件")
+    }
+
+    func testReadBackupPreservesInvalidFormatError() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("invalid-backup-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("not a config backup".utf8).write(to: url)
+        XCTAssertThrowsError(try ConfigBackupCoordinator.readBackup(from: url)) { error in
+            guard case .invalidFormat = error as? ConfigBackupError else {
+                return XCTFail("文件可读但内容无效时应保留 invalidFormat，实际为 \(error)")
+            }
+        }
+    }
+
+    func testFileProviderFailureReportsUnreadableFile() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-failure-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let data = try ConfigBackupCoordinator.encode(AppConfigBackup())
+        try data.write(to: url)
+        let presenter = BackupFilePresenter(url: url, pendingData: data,
+                                            saveError: CocoaError(.fileReadNoPermission) as NSError)
+        NSFileCoordinator.addFilePresenter(presenter)
+        defer { NSFileCoordinator.removeFilePresenter(presenter) }
+        do {
+            _ = try await Task.detached { try ConfigBackupCoordinator.readBackup(from: url) }.value
+            XCTFail("文件提供器拒绝读取时不能绕过协调器导入磁盘上的旧版本")
+        } catch {
+            guard case .unreadableFile = error as? ConfigBackupError else {
+                return XCTFail("应报告 unreadableFile，实际为 \(error)")
+            }
+        }
+    }
+
+    func testReadBackupUsesContentsForGenericProviderFile() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("shared-backup-\(UUID().uuidString).txt")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let backup = AppConfigBackup(tmdb: TMDbBackupConfig(apiKey: "shared-test-key"))
+        let document = try ConfigBackupDocument(backup: backup)
+        try document.data.write(to: url)
+        XCTAssertEqual(try ConfigBackupCoordinator.readBackup(from: url).tmdb, backup.tmdb)
+    }
+
+    func testReadBackupRejectsOversizedFileBeforeDecoding() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("oversized-backup-\(UUID().uuidString).dat")
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
+        let file = try FileHandle(forWritingTo: url)
+        try file.truncate(atOffset: UInt64(ConfigBackupCoordinator.maximumImportBytes + 1))
+        try file.close()
+
+        XCTAssertThrowsError(try ConfigBackupCoordinator.readBackup(from: url)) { error in
+            XCTAssertEqual(error as? ConfigBackupError, .fileTooLarge,
+                           "误选大媒体文件时必须限制读取，不能整文件载入或交给解码器")
+        }
+    }
+
+    func testReadBackupAcceptsFileExactlyAtSizeLimit() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("limit-backup-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let backup = AppConfigBackup(tmdb: TMDbBackupConfig(apiKey: "size-limit-test-key"))
+        var data = try ConfigBackupCoordinator.encode(backup)
+        data.append(Data(repeating: 0x20, count: ConfigBackupCoordinator.maximumImportBytes - data.count))
+        try data.write(to: url)
+
+        XCTAssertEqual(try ConfigBackupCoordinator.readBackup(from: url).tmdb, backup.tmdb)
+    }
+
     /// 读文件失败要给出可读话术（设置页直接把它显示给用户）。
     func testReadMissingFileReportsFriendlyMessage() throws {
         let missing = FileManager.default.temporaryDirectory
@@ -528,5 +616,48 @@ final class ConfigBackupTests: XCTestCase {
         let name = ConfigBackupCoordinator.suggestedFileName()
         XCTAssertTrue(name.hasSuffix(".json"), "扩展名不对会让系统选择器按错误类型处理")
         XCTAssertTrue(name.hasPrefix("OcPlayer-配置备份-"))
+    }
+
+    func testImporterAcceptsGenericProviderDataWithoutChangingExportType() {
+        for type in [UTType.json, .plainText, .data] {
+            XCTAssertTrue(ConfigBackupDocument.importContentTypes.contains { type.conforms(to: $0) },
+                          "提供器将备份标为 \(type.identifier) 时仍应可选")
+        }
+        XCTAssertEqual(ConfigBackupDocument.writableContentTypes, [.json])
+    }
+}
+
+/// 用真实的文件协调协议模拟提供器：读取前先提交待保存版本。
+final class BackupFilePresenter: NSObject, NSFilePresenter, @unchecked Sendable {
+    let presentedItemURL: URL?
+    let presentedItemOperationQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        return queue
+    }()
+    private let pendingData: Data
+    private let saveError: NSError?
+    private let saveDelay: TimeInterval
+
+    init(url: URL, pendingData: Data, saveError: NSError? = nil, saveDelay: TimeInterval = 0) {
+        self.presentedItemURL = url
+        self.pendingData = pendingData
+        self.saveError = saveError
+        self.saveDelay = saveDelay
+    }
+
+    func savePresentedItemChanges(completionHandler: @escaping (Error?) -> Void) {
+        if saveDelay > 0 { Thread.sleep(forTimeInterval: saveDelay) }
+        if let saveError {
+            completionHandler(saveError)
+            return
+        }
+        do {
+            guard let presentedItemURL else { throw CocoaError(.fileNoSuchFile) }
+            try pendingData.write(to: presentedItemURL)
+            completionHandler(nil)
+        } catch {
+            completionHandler(error)
+        }
     }
 }
