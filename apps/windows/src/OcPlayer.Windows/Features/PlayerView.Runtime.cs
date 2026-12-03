@@ -39,7 +39,7 @@ public sealed partial class PlayerView
     private void InitializeRuntime()
     {
         _windowHwnd = WinRT.Interop.WindowNative.GetWindowHandle(_window);
-        _pointerController = new PlayerPointerController(_windowHwnd);
+        _pointerController = new PlayerPointerController(_windowHwnd, DispatcherQueue);
         var foreground = GetForegroundWindow();
         _windowActive = foreground == IntPtr.Zero || foreground == _windowHwnd || GetAncestor(foreground, 2) == _windowHwnd;
         SnapshotPointerScreen();
@@ -230,6 +230,11 @@ public sealed partial class PlayerView
     private void HandlePointerMoved(NativePoint current)
     {
         _pointerInside = true;
+        if (_pointerController?.ShouldIgnoreSyntheticMove(current.X, current.Y) == true)
+        {
+            _lastPointerScreen = current;
+            return;
+        }
         if (_lastPointerScreen is { } previous && !HasPointerMoved(previous, current)) return;
         _lastPointerScreen = current;
         _lastPointerActivity = DateTime.UtcNow;
