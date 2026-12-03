@@ -1,4 +1,4 @@
-#if DEBUG
+﻿#if DEBUG
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.UI.Windowing;
@@ -195,8 +195,9 @@ public sealed partial class MainWindow
                     Call("UpdatePointerVisibility");
                     Check((bool)typeof(PlayerView).GetField("_pointerHidden", instance)!.GetValue(player)!
                         && ReferenceEquals(protectedCursorProperty.GetValue(player), hiddenCursor)
-                        && ReferenceEquals(videoGestures.Cursor, hiddenCursor),
-                        "Hiding the HUD while the pointer is inside applies the transparent cursor on PlayerView and VideoGestures");
+                        && ReferenceEquals(videoGestures.Cursor, hiddenCursor)
+                        && ReferenceEquals(pointerController?.PointerSource?.Cursor, hiddenCursor),
+                        "Hiding the HUD while the pointer is inside applies the transparent cursor on PlayerView, VideoGestures, and InputPointerSource");
                     var pointType = typeof(PlayerView).GetNestedType("NativePoint", BindingFlags.NonPublic)!;
                     object ScreenPoint(int x, int y)
                     {

@@ -1,17 +1,21 @@
 using System.Runtime.InteropServices;
+using Microsoft.UI.Content;
 using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
 using WinRT;
 
 namespace OcPlayer.Windows.Services;
 
-/// Coordinates all three WinUI 3 / Win32 cursor hiding layers on the UI thread:
-/// 1) A real transparent InputCursor created via IInputCursorStaticsInterop::CreateFromHCursor
-///    (with InputDesktopResourceCursor fallback) for WinUI 3's ProtectedCursor pipeline.
-/// 2) WM_SETCURSOR subclassing across the top-level HWND and WinUI child bridge HWNDs
-///    (DesktopChildSiteBridge / InputSiteWindowClass / InputNonClientPointerSource) so
-///    WinUI cannot stamp IDC_ARROW back over HTCLIENT/HTCAPTION while hidden.
-/// 3) Strictly balanced Win32 ShowCursor(false)/(true) on the UI thread for instant,
-///    movement-free hiding and restoration even when DWM/DirectComposition bypasses WM_SETCURSOR.
+/// Coordinates WinUI 3 and Win32 cursor hiding on the UI thread:
+/// 1) Creates a 32x32 32bpp transparent ARGB HCURSOR (with 1bpp monochrome fallback)
+///    and converts it via IInputCursorStaticsInterop::CreateFromHCursor into a native
+///    WinUI InputCursor.
+/// 2) Drives InputPointerSource.GetForIsland(XamlRoot.ContentIsland).Cursor directly
+///    (and re-asserts it if WinUI resets it during layout/fade/background transitions),
+///    in addition to UIElement.ProtectedCursor on PlayerView and VideoGestures.
+/// 3) Enforces WM_SETCURSOR after DefSubclassProc, balanced ShowCursor(false)/(true),
+///    and a zero-net-displacement 1px cursor refresh so Windows 11 InputSite applies
+///    the hidden cursor immediately even while the mouse is stationary.
 internal sealed class PlayerPointerController : IDisposable
 {
     private const uint WmSetCursor = 0x0020;
@@ -38,9 +42,12 @@ internal sealed class PlayerPointerController : IDisposable
     private IntPtr _blankHCursor;
     private InputSystemCursor? _normalCursor;
     private InputCursor? _hiddenCursor;
+    private ContentIsland? _boundIsland;
+    private InputPointerSource? _pointerSource;
     private bool _hidden;
     private bool _nativeActive;
     private int _showCursorDecrements;
+    private int _setCursorHits;
     private bool _disposed;
 
     public InputCursor? NormalCursor => _normalCursor;
@@ -48,13 +55,15 @@ internal sealed class PlayerPointerController : IDisposable
     public bool IsHidden => _hidden;
     public bool IsNativeActive => _nativeActive;
     public bool CreatedFromHCursor { get; private set; }
+    public InputPointerSource? PointerSource => _pointerSource;
 
     public PlayerPointerController(IntPtr windowHwnd)
     {
         _windowHwnd = windowHwnd;
         _subclassProc = OnSubclassMessage;
         _normalCursor = InputSystemCursor.Create(InputSystemCursorShape.Arrow);
-        _blankHCursor = CreateBlankHCursor();
+        _blankHCursor = CreateBlankArgbHCursor();
+        if (_blankHCursor == IntPtr.Zero) _blankHCursor = CreateBlankMonoHCursor();
         _hiddenCursor = CreateInputCursorFromHCursor(_blankHCursor);
         if (_hiddenCursor is not null)
         {
@@ -67,37 +76,77 @@ internal sealed class PlayerPointerController : IDisposable
         AttachSubclasses();
     }
 
-    public void SetHidden(bool hide, bool applyNative)
+    public void BindIsland(XamlRoot? xamlRoot)
     {
         if (_disposed) return;
-        if (hide == _hidden && (!hide || applyNative == _nativeActive)) return;
+        var island = xamlRoot?.ContentIsland;
+        if (island is null || ReferenceEquals(island, _boundIsland)) return;
+        _boundIsland = island;
+        try { _pointerSource = InputPointerSource.GetForIsland(island); }
+        catch { _pointerSource = null; }
+    }
+
+    /// Re-asserts the transparent cursor on InputPointerSource if WinUI resets it
+    /// (for example when HUD collapses after fade-out or background tasks finish).
+    public void EnforceHiddenIfNeeded(XamlRoot? xamlRoot)
+    {
+        if (_disposed || !_hidden) return;
+        BindIsland(xamlRoot);
+        if (_pointerSource is { } source && _hiddenCursor is { } hidden && !ReferenceEquals(source.Cursor, hidden))
+        {
+            try { source.Cursor = hidden; } catch { }
+        }
+    }
+
+    public void SetHidden(bool hide, bool applyNative, XamlRoot? xamlRoot)
+    {
+        if (_disposed) return;
+        BindIsland(xamlRoot);
+        if (hide == _hidden && (!hide || applyNative == _nativeActive))
+        {
+            if (hide) EnforceHiddenIfNeeded(xamlRoot);
+            return;
+        }
 
         if (hide)
         {
             AttachSubclasses();
             _hidden = true;
+            _setCursorHits = 0;
+            if (_pointerSource is { } source && _hiddenCursor is not null)
+            {
+                try { source.Cursor = _hiddenCursor; } catch { }
+            }
             if (applyNative)
             {
                 _nativeActive = true;
                 ApplyShowCursor(hide: true);
                 SetCursor(IntPtr.Zero);
+                NudgeStationaryCursor();
             }
             else if (_nativeActive)
             {
                 _nativeActive = false;
                 ApplyShowCursor(hide: false);
             }
+            LogState("hide", applyNative);
         }
         else
         {
             var wasNative = _nativeActive;
             _hidden = false;
             _nativeActive = false;
+            if (_pointerSource is { } source && _normalCursor is not null)
+            {
+                try { source.Cursor = _normalCursor; } catch { }
+            }
             ApplyShowCursor(hide: false);
             if (wasNative || applyNative)
             {
                 SetCursor(LoadCursor(IntPtr.Zero, IdcArrow));
+                NudgeStationaryCursor();
             }
+            LogState("show", applyNative);
         }
     }
 
@@ -108,6 +157,12 @@ internal sealed class PlayerPointerController : IDisposable
         _hidden = false;
         var wasNative = _nativeActive;
         _nativeActive = false;
+        if (_pointerSource is { } source && _normalCursor is not null)
+        {
+            try { source.Cursor = _normalCursor; } catch { }
+        }
+        _pointerSource = null;
+        _boundIsland = null;
         ApplyShowCursor(hide: false);
         if (wasNative) SetCursor(LoadCursor(IntPtr.Zero, IdcArrow));
         DetachAllSubclasses();
@@ -120,6 +175,31 @@ internal sealed class PlayerPointerController : IDisposable
             DestroyCursor(_blankHCursor);
             _blankHCursor = IntPtr.Zero;
         }
+    }
+
+    private void LogState(string action, bool applyNative)
+    {
+        try
+        {
+            var ci = new CursorInfo { cbSize = Marshal.SizeOf<CursorInfo>() };
+            var hasInfo = GetCursorInfo(ref ci);
+            var ipsCursor = _pointerSource?.Cursor?.GetType().Name ?? "null";
+            AppDiagnostics.Write("info",
+                $"pointer {action}: native={applyNative} hCursorOk={CreatedFromHCursor} ips={(_pointerSource is not null)} ipsCursor={ipsCursor} " +
+                $"showDecrements={_showCursorDecrements} subclasses={_subclassed.Count} wmSetCursorHits={_setCursorHits} " +
+                $"osInfo={hasInfo}(flags={ci.flags},hCur=0x{ci.hCursor.ToInt64():X})");
+        }
+        catch { }
+    }
+
+    private static void NudgeStationaryCursor()
+    {
+        if (!GetCursorPos(out var pt)) return;
+        // A 1px round-trip nudge forces Windows 11 MIT/InputSite to re-evaluate
+        // cursor visibility immediately with 0 net displacement (below the 2px wake threshold).
+        var nudgeX = pt.X > 0 ? pt.X - 1 : pt.X + 1;
+        SetCursorPos(nudgeX, pt.Y);
+        SetCursorPos(pt.X, pt.Y);
     }
 
     private void AttachSubclasses()
@@ -161,6 +241,10 @@ internal sealed class PlayerPointerController : IDisposable
             var hitTest = (int)((long)lParam & 0xFFFF);
             if (hitTest is HtClient or HtCaption)
             {
+                _setCursorHits++;
+                // Let WinUI's bridge run first so its internal InputSite stays consistent,
+                // then immediately enforce a hidden/transparent cursor.
+                DefSubclassProc(hwnd, msg, wParam, lParam);
                 SetCursor(IntPtr.Zero);
                 return (IntPtr)1;
             }
@@ -194,7 +278,50 @@ internal sealed class PlayerPointerController : IDisposable
         }
     }
 
-    private static IntPtr CreateBlankHCursor()
+    private static IntPtr CreateBlankArgbHCursor()
+    {
+        const int size = 32;
+        var header = new BitmapInfoHeader
+        {
+            biSize = Marshal.SizeOf<BitmapInfoHeader>(),
+            biWidth = size,
+            biHeight = -size,
+            biPlanes = 1,
+            biBitCount = 32,
+            biCompression = 0
+        };
+        var colorBitmap = CreateDIBSection(IntPtr.Zero, in header, 0, out var bits, IntPtr.Zero, 0);
+        if (colorBitmap == IntPtr.Zero) return IntPtr.Zero;
+        IntPtr maskBitmap = IntPtr.Zero;
+        try
+        {
+            if (bits != IntPtr.Zero)
+            {
+                var zeros = new byte[size * size * 4];
+                Marshal.Copy(zeros, 0, bits, zeros.Length);
+            }
+            var andMask = new byte[size * size / 8];
+            Array.Fill(andMask, (byte)0xFF);
+            maskBitmap = CreateBitmap(size, size, 1, 1, andMask);
+            if (maskBitmap == IntPtr.Zero) return IntPtr.Zero;
+            var info = new IconInfo
+            {
+                fIcon = false,
+                xHotspot = 0,
+                yHotspot = 0,
+                hbmMask = maskBitmap,
+                hbmColor = colorBitmap
+            };
+            return CreateIconIndirect(in info);
+        }
+        finally
+        {
+            if (maskBitmap != IntPtr.Zero) DeleteObject(maskBitmap);
+            DeleteObject(colorBitmap);
+        }
+    }
+
+    private static IntPtr CreateBlankMonoHCursor()
     {
         var andMask = new byte[128];
         Array.Fill(andMask, (byte)0xFF);
@@ -242,6 +369,51 @@ internal sealed class PlayerPointerController : IDisposable
         return null;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Point { public int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CursorInfo { public int cbSize, flags; public IntPtr hCursor; public Point pt; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IconInfo
+    {
+        [MarshalAs(UnmanagedType.Bool)] public bool fIcon;
+        public int xHotspot;
+        public int yHotspot;
+        public IntPtr hbmMask;
+        public IntPtr hbmColor;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BitmapInfoHeader
+    {
+        public int biSize;
+        public int biWidth;
+        public int biHeight;
+        public ushort biPlanes;
+        public ushort biBitCount;
+        public uint biCompression;
+        public uint biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public uint biClrUsed;
+        public uint biClrImportant;
+    }
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern IntPtr CreateDIBSection(IntPtr hdc, in BitmapInfoHeader pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern IntPtr CreateBitmap(int width, int height, uint planes, uint bitCount, byte[] bits);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteObject(IntPtr handle);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr CreateIconIndirect(in IconInfo iconInfo);
+
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr CreateCursor(IntPtr instance, int xHotSpot, int yHotSpot, int width, int height, byte[] andPlane, byte[] xorPlane);
 
@@ -257,6 +429,18 @@ internal sealed class PlayerPointerController : IDisposable
 
     [DllImport("user32.dll")]
     private static extern int ShowCursor([MarshalAs(UnmanagedType.Bool)] bool show);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out Point point);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetCursorPos(int x, int y);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorInfo(ref CursorInfo info);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

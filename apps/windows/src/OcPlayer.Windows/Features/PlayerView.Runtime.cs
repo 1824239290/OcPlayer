@@ -273,6 +273,7 @@ public sealed partial class PlayerView
         var cursorIdle = !_userHidden || DateTime.UtcNow - _lastPointerActivity > TimeSpan.FromSeconds(3);
         var hidePointer = !_hudVisibility.IsVisible && !_menuOpen && _pointerInside && active && cursorIdle;
         SetPointerHidden(hidePointer);
+        if (_pointerHidden) _pointerController?.EnforceHiddenIfNeeded(PlayerRoot.XamlRoot);
     }
 
     private void SetPointerHidden(bool hide)
@@ -283,7 +284,7 @@ public sealed partial class PlayerView
         var cursor = hide ? _pointerController?.HiddenCursor : _pointerController?.NormalCursor;
         ProtectedCursor = cursor;
         VideoGestures.Cursor = cursor;
-        _pointerController?.SetHidden(hide, applyNative);
+        _pointerController?.SetHidden(hide, applyNative, PlayerRoot.XamlRoot);
     }
 
     private bool IsWindowForeground()
