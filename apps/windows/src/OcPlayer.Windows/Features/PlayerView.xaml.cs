@@ -40,14 +40,13 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private XamlRoot? _attachedRoot;
     private MenuFlyout? _activeMenu;
     private AppWindowPresenter? _windowedPresenter;
-    private bool _controlsHovered;
-    private bool _pointerInside = true, _userHidden;
+    private bool _pointerInside = true, _userHidden, _titleBarAttached = true;
     private int _modalInteractions;
     private readonly HashSet<FlyoutBase> _openFlyouts = [];
     private bool _menuOpen => _openFlyouts.Count > 0 || _modalInteractions > 0;
     private readonly PlayerHudVisibilityController _hudVisibility;
     private readonly DispatcherTimer _singleTap = new();
-    private global::Windows.Foundation.Point? _lastPointer;
+    private global::Windows.Foundation.Point? _lastPointerFallback;
     public event EventHandler? CloseRequested;
     internal FrameworkElement DragRegion => PlayerTitleBar;
     internal bool IsDisposed => _closed;
@@ -57,13 +56,14 @@ public sealed partial class PlayerView : UserControl, IDisposable
         InitializeComponent();
         _window = window;
         _hudVisibility = new PlayerHudVisibilityController(Hud, UpdateWindowChrome);
+        PlayerRoot.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(Player_PointerMoved), true);
         PlayerRoot.AddHandler(UIElement.PointerExitedEvent, new PointerEventHandler(Player_PointerExited), true);
         _singleTap.Interval = TimeSpan.FromMilliseconds(new global::Windows.UI.ViewManagement.UISettings().DoubleClickTime);
         _singleTap.Tick += (_, _) =>
         {
             _singleTap.Stop();
             if (_closed || _menuOpen || _scrubbing) return;
-            if (_hudVisibility.IsVisible) { _userHidden = true; _hudVisibility.Hide(); }
+            if (_hudVisibility.IsVisible) HideHud(userHidden: true);
             else ShowHud();
         };
         PlayerRoot.Loaded += (_, _) => { UpdateWindowChrome(); AttachNative(); UpdatePlaybackClock(); Focus(FocusState.Programmatic); };
@@ -73,6 +73,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         Timeline.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => { _scrubbing = true; ShowHud(); }), true);
         Timeline.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, _) => CommitScrub()), true);
         Timeline.PointerCaptureLost += (_, _) => CommitScrub();
+        Timeline.PointerCanceled += (_, _) => CommitScrub();
         Volume.ValueChanged += (_, args) => { if (!_restoringPreferences) _muted = false; Run(() => _session?.SetVolume(_muted ? 0 : args.NewValue / 100)); SchedulePlaybackPreferences(); UpdateVolumeIcon(); ShowHud(); };
         foreach (var button in new[] { PlayButton, SkipBackButton, SkipForwardButton }) AddTransportFeedback(button);
         InitializeMoreMenu();
@@ -278,10 +279,10 @@ public sealed partial class PlayerView : UserControl, IDisposable
             UpdateChapterSelection();
             RefreshMoreInfo();
         }
-        if (_hudVisibility.IsVisible && !_userHidden && _playing && !_scrubbing && !_menuOpen && !_controlsHovered
+        if (_hudVisibility.IsVisible && !_userHidden && _playing && !_preparing && !_scrubbing && !_menuOpen
             && _session?.Buffering != true && !_screenReader
             && DateTime.UtcNow - _lastInteraction > TimeSpan.FromSeconds(3) && !HasControlFocus())
-        { _hudVisibility.Hide(); }
+        { HideHud(userHidden: false); }
     }
 
     public void Dispose()
@@ -330,7 +331,21 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (_closed) return;
         _userHidden = false;
         _lastInteraction = DateTime.UtcNow;
+        SnapshotPointerScreen();
         _hudVisibility.Show();
+        UpdatePointerVisibility();
+    }
+    private void HideHud(bool userHidden)
+    {
+        if (_closed) return;
+        if (userHidden)
+        {
+            _userHidden = true;
+            _lastPointerActivity = DateTime.MinValue;
+        }
+        SnapshotPointerScreen();
+        _hudVisibility.Hide();
+        UpdatePointerVisibility();
     }
     private bool HasControlFocus()
     {
@@ -431,6 +446,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             _captionLeftInset = appWindow.TitleBar.LeftInset;
             _captionRightInset = appWindow.TitleBar.RightInset;
         }
+        if (_lastPointerScreen is null) SnapshotPointerScreen();
         if (!fullscreen) SetNativeCaptionButtonsVisible(_hudVisibility.IsVisible);
         var scale = root.RasterizationScale;
         var narrow = PlayerRoot.ActualWidth < 560;
@@ -442,9 +458,10 @@ public sealed partial class PlayerView : UserControl, IDisposable
         MediaTitle.FontSize = narrow ? 18 : 22;
         EpisodeTitle.FontSize = narrow ? 12 : 13;
         RefreshMoreInfo();
-        if (fullscreen)
+        var showTitleBar = !fullscreen && _hudVisibility.IsVisible;
+        if (!showTitleBar)
         {
-            _window.SetTitleBar(null);
+            if (_titleBarAttached) { _window.SetTitleBar(null); _titleBarAttached = false; }
             PlayerTitleBar.Height = 0;
             PlayerTitleBar.Visibility = Visibility.Collapsed;
         }
@@ -453,6 +470,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             PlayerTitleBar.Visibility = Visibility.Visible;
             PlayerTitleBar.Height = _captionHeight <= 0 ? 48 : _captionHeight / scale;
             _window.SetTitleBar(DragRegion);
+            _titleBarAttached = true;
         }
         var captionHeight = fullscreen || _captionHeight <= 0 ? 48 : _captionHeight / scale;
         ReturnButton.Height = FullscreenButton.Height = VolumeButton.Height = captionHeight;
@@ -515,7 +533,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void FinishInteraction()
     {
         if (_closed) return;
-        if (!_pointerInside && !_menuOpen && !_scrubbing && !HasControlFocus() && !_screenReader && _session?.Buffering != true) _hudVisibility.Hide();
+        if (!_pointerInside && !_menuOpen && !_scrubbing && !HasControlFocus() && !_screenReader && _session?.Buffering != true)
+            HideHud(userHidden: false);
         else ShowHud();
     }
     private void VolumeFlyout_Opened(object sender, object e) { _singleTap.Stop(); _openFlyouts.Add(VolumeFlyout); ShowHud(); }
@@ -537,27 +556,24 @@ public sealed partial class PlayerView : UserControl, IDisposable
     }
     private void Player_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
+        if (e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Touch && GetCursorPos(out var screen))
+        {
+            HandlePointerMoved(screen);
+            return;
+        }
         var point = e.GetCurrentPoint(PlayerRoot).Position;
         _pointerInside = true;
-        if (_lastPointer is { } previous && previous == point) return;
-        _lastPointer = point;
-        ProtectedCursor = _normalCursor; _pointerHidden = false;
-        ShowHud();
+        if (_lastPointerFallback is { } previous
+            && Math.Abs(previous.X - point.X) < 2 && Math.Abs(previous.Y - point.Y) < 2) return;
+        _lastPointerFallback = point;
+        _lastPointerActivity = DateTime.UtcNow;
+        SetPointerHidden(false);
+        if (!_userHidden) ShowHud();
     }
     private void Player_PointerExited(object sender, PointerRoutedEventArgs e)
     {
         if (IsPointerInsideWindow()) return;
         PointerLeftPlayer();
-    }
-    private void Controls_PointerEntered(object sender, PointerRoutedEventArgs e)
-    {
-        _controlsHovered = true;
-        if (!_userHidden) ShowHud();
-    }
-    private void Controls_PointerExited(object sender, PointerRoutedEventArgs e)
-    {
-        _controlsHovered = false;
-        if (!_userHidden) _lastInteraction = DateTime.UtcNow;
     }
     private static void AddTransportFeedback(Button button)
     {

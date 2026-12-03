@@ -58,7 +58,7 @@ public sealed partial class MainWindow
                         ? $"{last:O}, idle={(DateTime.UtcNow - last).TotalMilliseconds:0}ms" : "unavailable";
                     var diagnostics = $"HUD target={visibility?.IsVisible}, visibility={hud?.Visibility}, opacity={hud?.Opacity:0.###}, hitTest={hud?.IsHitTestVisible}; "
                         + $"player hitTest={player.IsHitTestVisible}, loaded={player.IsLoaded}, disposed={player.IsDisposed}; "
-                        + $"lastInteraction={interaction}; playing={Field("_playing")}, hover={Field("_controlsHovered")}, pointerInside={Field("_pointerInside")}, "
+                        + $"lastInteraction={interaction}; playing={Field("_playing")}, pointerInside={Field("_pointerInside")}, pointerHidden={Field("_pointerHidden")}, windowActive={Field("_windowActive")}, "
                         + $"scrubbing={Field("_scrubbing")}, userHidden={Field("_userHidden")}, screenReader={Field("_screenReader")}, keyboardHudFocus={typeof(PlayerView).GetMethod("HasControlFocus", instance)?.Invoke(player, null)}, menuOpen={typeof(PlayerView).GetProperty("_menuOpen", instance)?.GetValue(player)}; "
                         + $"focus={focused?.GetType().Name}/{(focused as FrameworkElement)?.Name}/{(focused as Control)?.FocusState}";
                     throw new InvalidOperationException($"HUD verification failed. {diagnostics}", error);
@@ -78,9 +78,8 @@ public sealed partial class MainWindow
                     ((IInvokeProvider)new ButtonAutomationPeer(Element<Button>(name)).GetPattern(PatternInterface.Invoke)).Invoke();
                 void IdleInput()
                 {
-                    // Establish an idle pointer/focus fixture without shortening
+                    // Establish an idle focus fixture without shortening
                     // the real timer or invoking Tick directly.
-                    typeof(PlayerView).GetField("_controlsHovered", instance)?.SetValue(player, false);
                     player.Focus(FocusState.Programmatic);
                 }
 
@@ -176,6 +175,52 @@ public sealed partial class MainWindow
                     "A completed hide collapses the HUD and leaves video input unobstructed");
                 Check(!windowedPresenter.HasTitleBar && windowedPresenter.HasBorder == originalBorder,
                     "Hiding the HUD removes WinUI's native caption surface and preserves the window border");
+                Check(Element<FrameworkElement>("PlayerTitleBar").Visibility == Visibility.Collapsed,
+                    "Hiding the HUD collapses the custom title-bar drag region so pointer hiding covers the top strip");
+                var hiddenCursor = typeof(PlayerView).GetField("_hiddenCursor", instance)!.GetValue(player) as Microsoft.UI.Input.InputCursor;
+                var normalCursor = typeof(PlayerView).GetField("_normalCursor", instance)!.GetValue(player) as Microsoft.UI.Input.InputCursor;
+                var protectedCursorProperty = typeof(UIElement).GetProperty("ProtectedCursor", instance)!;
+                Check(hiddenCursor is not null, "Blank Win32 cursor resource loads as an InputCursor");
+                var pointerInsideField = typeof(PlayerView).GetField("_pointerInside", instance)!;
+                var windowActiveField = typeof(PlayerView).GetField("_windowActive", instance)!;
+                var originalPointerInside = (bool)pointerInsideField.GetValue(player)!;
+                var originalWindowActive = (bool)windowActiveField.GetValue(player)!;
+                try
+                {
+                    pointerInsideField.SetValue(player, true);
+                    windowActiveField.SetValue(player, true);
+                    Call("UpdatePointerVisibility");
+                    Check((bool)typeof(PlayerView).GetField("_pointerHidden", instance)!.GetValue(player)!
+                        && ReferenceEquals(protectedCursorProperty.GetValue(player), hiddenCursor),
+                        "Hiding the HUD while the pointer is inside applies the transparent cursor instead of null");
+                    var pointType = typeof(PlayerView).GetNestedType("NativePoint", BindingFlags.NonPublic)!;
+                    object ScreenPoint(int x, int y)
+                    {
+                        var value = Activator.CreateInstance(pointType)!;
+                        pointType.GetField("X")!.SetValue(value, x);
+                        pointType.GetField("Y")!.SetValue(value, y);
+                        return value;
+                    }
+                    typeof(PlayerView).GetField("_lastPointerScreen", instance)!.SetValue(player, ScreenPoint(400, 300));
+                    Call("HandlePointerMoved", ScreenPoint(400, 300));
+                    Check(!visibility.IsVisible, "A synthetic pointer event at the same screen coordinate does not reopen the HUD");
+                    Call("HandlePointerMoved", ScreenPoint(404, 300));
+                    Check(visibility.IsVisible && !(bool)typeof(PlayerView).GetField("_pointerHidden", instance)!.GetValue(player)!
+                        && ReferenceEquals(protectedCursorProperty.GetValue(player), normalCursor),
+                        "Real pointer movement reopens the HUD and restores the standard arrow cursor");
+                    Call("HideHud", true);
+                    Check(!visibility.IsVisible && (bool)typeof(PlayerView).GetField("_userHidden", instance)!.GetValue(player)!,
+                        "Manual HUD hide marks userHidden and hides the HUD");
+                    typeof(PlayerView).GetField("_lastPointerScreen", instance)!.SetValue(player, ScreenPoint(404, 300));
+                    Call("HandlePointerMoved", ScreenPoint(412, 300));
+                    Check(!visibility.IsVisible && !(bool)typeof(PlayerView).GetField("_pointerHidden", instance)!.GetValue(player)!,
+                        "Moving the pointer while userHidden restores the cursor without reopening the HUD");
+                }
+                finally
+                {
+                    pointerInsideField.SetValue(player, originalPointerInside);
+                    windowActiveField.SetValue(player, originalWindowActive);
+                }
                 Call("ShowHud");
                 await Task.Delay(300);
                 Check(hud.Visibility == Visibility.Visible && hud.Opacity > .99 && hud.IsHitTestVisible,

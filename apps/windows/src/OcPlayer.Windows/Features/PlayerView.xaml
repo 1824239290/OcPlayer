@@ -2,7 +2,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     RequestedTheme="Dark" IsTabStop="True" UseSystemFocusVisuals="False" KeyboardAcceleratorPlacementMode="Hidden">
-    <Grid x:Name="PlayerRoot" Background="Black" PointerMoved="Player_PointerMoved">
+    <Grid x:Name="PlayerRoot" Background="Black">
         <Grid.Resources>
             <SolidColorBrush x:Key="HudSurface" Color="#7020242B" />
             <!-- Preserve WinUI's control templates, focus rings and pointer states. -->
@@ -49,8 +49,7 @@
         <Grid x:Name="Hud">
             <!-- Matches macOS PlayerHUDReadabilityScrim: one uniform 32% black layer. -->
             <Border x:Name="ReadabilityScrim" Background="Black" Opacity="0.32" IsHitTestVisible="False" />
-            <StackPanel x:Name="TitleActions" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Top"
-                        PointerEntered="Controls_PointerEntered" PointerExited="Controls_PointerExited">
+            <StackPanel x:Name="TitleActions" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Top">
                 <Button x:Name="ReturnButton" Style="{StaticResource NavigationBackButtonNormalStyle}" Click="Close_Click"
                         Width="46" Height="48" Margin="0" CornerRadius="0"
                         AutomationProperties.Name="返回上一页" ToolTipService.ToolTip="返回上一页">
@@ -63,8 +62,7 @@
             </StackPanel>
             <Button x:Name="VolumeButton" Width="46" Height="48" Margin="0,0,138,0" Padding="0" CornerRadius="0"
                     HorizontalAlignment="Right" VerticalAlignment="Top" Background="Transparent" BorderThickness="0"
-                    AutomationProperties.Name="调整音量" ToolTipService.ToolTip="音量"
-                    PointerEntered="Controls_PointerEntered" PointerExited="Controls_PointerExited">
+                    AutomationProperties.Name="调整音量" ToolTipService.ToolTip="音量">
                 <Viewbox Width="16" Height="16"><SymbolIcon x:Name="VolumeIcon" Symbol="Volume" /></Viewbox>
                 <Button.Flyout>
                     <Flyout x:Name="VolumeFlyout" Placement="BottomEdgeAlignedRight" Opened="VolumeFlyout_Opened" Closed="VolumeFlyout_Closed">
@@ -87,8 +85,7 @@
                     </Flyout>
                 </Button.Flyout>
             </Button>
-            <StackPanel x:Name="TransportControls" Orientation="Horizontal" Spacing="40" HorizontalAlignment="Center" VerticalAlignment="Center"
-                        PointerEntered="Controls_PointerEntered" PointerExited="Controls_PointerExited">
+            <StackPanel x:Name="TransportControls" Orientation="Horizontal" Spacing="40" HorizontalAlignment="Center" VerticalAlignment="Center">
                 <StackPanel.Resources>
                     <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="Transparent" />
                     <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="Transparent" />
@@ -120,8 +117,7 @@
                     </Grid>
                 </Button>
             </StackPanel>
-            <StackPanel x:Name="BottomDock" VerticalAlignment="Bottom" Margin="28,0,28,28" Spacing="14"
-                        PointerEntered="Controls_PointerEntered" PointerExited="Controls_PointerExited">
+            <StackPanel x:Name="BottomDock" VerticalAlignment="Bottom" Margin="28,0,28,28" Spacing="14">
                 <Grid ColumnSpacing="24">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                     <StackPanel Spacing="4" VerticalAlignment="Bottom">
