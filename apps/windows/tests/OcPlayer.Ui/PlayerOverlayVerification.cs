@@ -177,10 +177,13 @@ public sealed partial class MainWindow
                     "Hiding the HUD removes WinUI's native caption surface and preserves the window border");
                 Check(Element<FrameworkElement>("PlayerTitleBar").Visibility == Visibility.Collapsed,
                     "Hiding the HUD collapses the custom title-bar drag region so pointer hiding covers the top strip");
-                var hiddenCursor = typeof(PlayerView).GetField("_hiddenCursor", instance)!.GetValue(player) as Microsoft.UI.Input.InputCursor;
-                var normalCursor = typeof(PlayerView).GetField("_normalCursor", instance)!.GetValue(player) as Microsoft.UI.Input.InputCursor;
+                var pointerController = typeof(PlayerView).GetField("_pointerController", instance)!.GetValue(player) as Services.PlayerPointerController;
+                var hiddenCursor = pointerController?.HiddenCursor;
+                var normalCursor = pointerController?.NormalCursor;
                 var protectedCursorProperty = typeof(UIElement).GetProperty("ProtectedCursor", instance)!;
-                Check(hiddenCursor is not null, "Blank Win32 cursor resource loads as an InputCursor");
+                var videoGestures = Element<Controls.CursorBorder>("VideoGestures");
+                Check(pointerController is not null && hiddenCursor is not null && pointerController.CreatedFromHCursor,
+                    "Transparent cursor is created natively via IInputCursorStaticsInterop::CreateFromHCursor");
                 var pointerInsideField = typeof(PlayerView).GetField("_pointerInside", instance)!;
                 var windowActiveField = typeof(PlayerView).GetField("_windowActive", instance)!;
                 var originalPointerInside = (bool)pointerInsideField.GetValue(player)!;
@@ -191,8 +194,9 @@ public sealed partial class MainWindow
                     windowActiveField.SetValue(player, true);
                     Call("UpdatePointerVisibility");
                     Check((bool)typeof(PlayerView).GetField("_pointerHidden", instance)!.GetValue(player)!
-                        && ReferenceEquals(protectedCursorProperty.GetValue(player), hiddenCursor),
-                        "Hiding the HUD while the pointer is inside applies the transparent cursor instead of null");
+                        && ReferenceEquals(protectedCursorProperty.GetValue(player), hiddenCursor)
+                        && ReferenceEquals(videoGestures.Cursor, hiddenCursor),
+                        "Hiding the HUD while the pointer is inside applies the transparent cursor on PlayerView and VideoGestures");
                     var pointType = typeof(PlayerView).GetNestedType("NativePoint", BindingFlags.NonPublic)!;
                     object ScreenPoint(int x, int y)
                     {
@@ -206,7 +210,8 @@ public sealed partial class MainWindow
                     Check(!visibility.IsVisible, "A synthetic pointer event at the same screen coordinate does not reopen the HUD");
                     Call("HandlePointerMoved", ScreenPoint(404, 300));
                     Check(visibility.IsVisible && !(bool)typeof(PlayerView).GetField("_pointerHidden", instance)!.GetValue(player)!
-                        && ReferenceEquals(protectedCursorProperty.GetValue(player), normalCursor),
+                        && ReferenceEquals(protectedCursorProperty.GetValue(player), normalCursor)
+                        && ReferenceEquals(videoGestures.Cursor, normalCursor),
                         "Real pointer movement reopens the HUD and restores the standard arrow cursor");
                     Call("HideHud", true);
                     Check(!visibility.IsVisible && (bool)typeof(PlayerView).GetField("_userHidden", instance)!.GetValue(player)!,

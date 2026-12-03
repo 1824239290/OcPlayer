@@ -26,8 +26,7 @@ public sealed partial class PlayerView
     private Border _loadingLayer = null!, _fastForwardBadge = null!;
     private TextBlock _loadingTitle = null!;
     private ProgressRing _bufferingRing = null!;
-    private InputSystemCursor? _normalCursor;
-    private InputCursor? _hiddenCursor;
+    private PlayerPointerController? _pointerController;
     private NativePoint? _lastPointerScreen;
     private DateTime _lastPointerActivity = DateTime.UtcNow;
     private nint _windowHwnd;
@@ -40,8 +39,7 @@ public sealed partial class PlayerView
     private void InitializeRuntime()
     {
         _windowHwnd = WinRT.Interop.WindowNative.GetWindowHandle(_window);
-        _normalCursor = InputSystemCursor.Create(InputSystemCursorShape.Arrow);
-        _hiddenCursor = CreateHiddenCursor();
+        _pointerController = new PlayerPointerController(_windowHwnd);
         var foreground = GetForegroundWindow();
         _windowActive = foreground == IntPtr.Zero || foreground == _windowHwnd || GetAncestor(foreground, 2) == _windowHwnd;
         SnapshotPointerScreen();
@@ -221,21 +219,6 @@ public sealed partial class PlayerView
         TickSkipPrompt();
     }
 
-    private static InputCursor? CreateHiddenCursor()
-    {
-        const uint blankCursorResourceId = 201;
-        foreach (var module in new[]
-        {
-            "OcPlayer.CoreAdapter.dll",
-            System.IO.Path.Combine(AppContext.BaseDirectory, "OcPlayer.CoreAdapter.dll")
-        })
-        {
-            try { return InputDesktopResourceCursor.CreateFromModule(module, blankCursorResourceId); }
-            catch { }
-        }
-        return null;
-    }
-
     private void SnapshotPointerScreen()
     {
         if (GetCursorPos(out var pointer)) _lastPointerScreen = pointer;
@@ -262,7 +245,7 @@ public sealed partial class PlayerView
             if (_pointerInside) PointerLeftPlayer();
             return;
         }
-        if (IsHitTestVisible && _windowActive)
+        if (IsHitTestVisible && IsWindowActive())
         {
             if (!_pointerInside)
             {
@@ -286,28 +269,35 @@ public sealed partial class PlayerView
     private void UpdatePointerVisibility()
     {
         if (_closed) return;
+        var active = IsWindowActive();
         var cursorIdle = !_userHidden || DateTime.UtcNow - _lastPointerActivity > TimeSpan.FromSeconds(3);
-        var hidePointer = !_hudVisibility.IsVisible && !_menuOpen && _pointerInside && _windowActive && cursorIdle;
+        var hidePointer = !_hudVisibility.IsVisible && !_menuOpen && _pointerInside && active && cursorIdle;
         SetPointerHidden(hidePointer);
     }
 
     private void SetPointerHidden(bool hide)
     {
-        if (hide == _pointerHidden) return;
+        var applyNative = hide && IsHitTestVisible && IsWindowActive() && _pointerInside;
+        if (hide == _pointerHidden && (_pointerController?.IsNativeActive ?? false) == applyNative) return;
         _pointerHidden = hide;
-        // WinUI 3's ProtectedCursor = null resets to the default system arrow;
-        // hiding requires an explicit transparent InputDesktopResourceCursor plus
-        // an immediate cursor refresh while the pointer is stationary.
-        ProtectedCursor = hide ? _hiddenCursor : _normalCursor;
-        RefreshHardwareCursor(hide);
+        var cursor = hide ? _pointerController?.HiddenCursor : _pointerController?.NormalCursor;
+        ProtectedCursor = cursor;
+        VideoGestures.Cursor = cursor;
+        _pointerController?.SetHidden(hide, applyNative);
     }
 
-    private void RefreshHardwareCursor(bool hide)
+    private bool IsWindowForeground()
     {
-        if (!IsHitTestVisible || !_windowActive || !TryGetPointerInWindow(out var pointer)) return;
-        _lastPointerScreen = pointer;
-        SetCursor(hide ? IntPtr.Zero : LoadCursor(IntPtr.Zero, (nint)32512));
-        SetCursorPos(pointer.X, pointer.Y);
+        if (_windowHwnd == 0) return false;
+        var foreground = GetForegroundWindow();
+        return foreground == _windowHwnd || (foreground != IntPtr.Zero && GetAncestor(foreground, 2) == _windowHwnd);
+    }
+
+    private bool IsWindowActive()
+    {
+        if (_windowActive) return true;
+        if (IsWindowForeground()) { _windowActive = true; return true; }
+        return false;
     }
 
     private bool TryGetPointerInWindow(out NativePoint pointer)
@@ -315,6 +305,7 @@ public sealed partial class PlayerView
         pointer = default;
         if (_windowHwnd == 0 || !GetCursorPos(out pointer) || !GetWindowRect(_windowHwnd, out var bounds)) return false;
         if (pointer.X < bounds.Left || pointer.X >= bounds.Right || pointer.Y < bounds.Top || pointer.Y >= bounds.Bottom) return false;
+        if (IsWindowForeground()) return true;
         var hit = WindowFromPoint(pointer);
         if (hit != IntPtr.Zero && hit != _windowHwnd)
         {
@@ -382,14 +373,11 @@ public sealed partial class PlayerView
         _window.Activated -= RuntimeWindowActivated;
         try { _systemSession?.Dispose(); } catch (Exception ex) { AppDiagnostics.Write("warning", "释放系统媒体会话失败：" + ex.Message); }
         _systemSession = null;
-        var wasHidden = _pointerHidden;
         _pointerHidden = false;
         ProtectedCursor = null;
-        if (wasHidden) RefreshHardwareCursor(false);
-        _hiddenCursor?.Dispose();
-        _hiddenCursor = null;
-        _normalCursor?.Dispose();
-        _normalCursor = null;
+        VideoGestures.Cursor = null;
+        _pointerController?.Dispose();
+        _pointerController = null;
         DisposeSkipPrompts();
     }
     [StructLayout(LayoutKind.Sequential)]
@@ -399,13 +387,6 @@ public sealed partial class PlayerView
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetCursorPos(out NativePoint point);
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll")]
-    private static extern IntPtr SetCursor(IntPtr cursor);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr LoadCursor(IntPtr instance, IntPtr cursorName);
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
