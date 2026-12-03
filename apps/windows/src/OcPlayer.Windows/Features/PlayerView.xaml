@@ -3,8 +3,8 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:OcPlayer.Windows.Controls"
     RequestedTheme="Dark" IsTabStop="True" UseSystemFocusVisuals="False" KeyboardAcceleratorPlacementMode="Hidden">
-    <Grid x:Name="PlayerRoot" Background="Black">
-        <Grid.Resources>
+    <controls:CursorBorder x:Name="PlayerRoot" Background="Black">
+        <controls:CursorBorder.Resources>
             <SolidColorBrush x:Key="HudSurface" Color="#7020242B" />
             <!-- Preserve WinUI's control templates, focus rings and pointer states. -->
             <Style x:Key="HudButton" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
@@ -40,7 +40,7 @@
             <SolidColorBrush x:Key="SliderThumbBackground" Color="White" />
             <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="White" />
             <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="White" />
-        </Grid.Resources>
+        </controls:CursorBorder.Resources>
         <Image x:Name="Backdrop" Stretch="UniformToFill" />
         <SwapChainPanel x:Name="VideoPanel" Visibility="Collapsed" />
         <TextBlock x:Name="SubtitlePreview" Visibility="Collapsed" Text="字幕预览" Foreground="White" IsHitTestVisible="False"
@@ -166,5 +166,5 @@
         </Grid>
         <InfoBar x:Name="PlaybackError" IsOpen="False" Severity="Error" IsClosable="True" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="24,104,24,0" MaxWidth="850" />
         <InfoBar x:Name="DanmakuNotice" IsOpen="False" Severity="Warning" Title="弹幕" IsClosable="True" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="24,168,24,0" MaxWidth="850" />
-    </Grid>
+    </controls:CursorBorder>
 </UserControl>

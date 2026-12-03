@@ -40,6 +40,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private XamlRoot? _attachedRoot;
     private MenuFlyout? _activeMenu;
     private AppWindowPresenter? _windowedPresenter;
+    private RectInt32[]? _lastPassthroughRects;
     private bool _pointerInside = true, _userHidden, _titleBarAttached = true;
     private int _modalInteractions;
     private readonly HashSet<FlyoutBase> _openFlyouts = [];
@@ -462,15 +463,19 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (!showTitleBar)
         {
             if (_titleBarAttached) { _window.SetTitleBar(null); _titleBarAttached = false; }
-            PlayerTitleBar.Height = 0;
-            PlayerTitleBar.Visibility = Visibility.Collapsed;
+            if (PlayerTitleBar.Height != 0) PlayerTitleBar.Height = 0;
+            if (PlayerTitleBar.Visibility != Visibility.Collapsed) PlayerTitleBar.Visibility = Visibility.Collapsed;
         }
         else
         {
-            PlayerTitleBar.Visibility = Visibility.Visible;
-            PlayerTitleBar.Height = _captionHeight <= 0 ? 48 : _captionHeight / scale;
-            _window.SetTitleBar(DragRegion);
-            _titleBarAttached = true;
+            if (PlayerTitleBar.Visibility != Visibility.Visible) PlayerTitleBar.Visibility = Visibility.Visible;
+            var targetTitleHeight = _captionHeight <= 0 ? 48 : _captionHeight / scale;
+            if (Math.Abs(PlayerTitleBar.Height - targetTitleHeight) > 0.5) PlayerTitleBar.Height = targetTitleHeight;
+            if (!_titleBarAttached)
+            {
+                _window.SetTitleBar(DragRegion);
+                _titleBarAttached = true;
+            }
         }
         var captionHeight = fullscreen || _captionHeight <= 0 ? 48 : _captionHeight / scale;
         ReturnButton.Height = FullscreenButton.Height = VolumeButton.Height = captionHeight;
@@ -486,9 +491,16 @@ public sealed partial class PlayerView : UserControl, IDisposable
             var point = element.TransformToVisual(_window.Content as UIElement).TransformPoint(new global::Windows.Foundation.Point());
             return new RectInt32((int)(point.X * scale), (int)(point.Y * scale), (int)(element.ActualWidth * scale), (int)(element.ActualHeight * scale));
         }
-        Microsoft.UI.Input.InputNonClientPointerSource.GetForWindowId(appWindow.Id).SetRegionRects(
-            Microsoft.UI.Input.NonClientRegionKind.Passthrough,
-            !fullscreen && Hud.IsHitTestVisible && Hud.Visibility == Visibility.Visible ? [Bounds(TitleActions), Bounds(VolumeButton)] : []);
+        RectInt32[] passthrough = !fullscreen && Hud.IsHitTestVisible && Hud.Visibility == Visibility.Visible
+            ? [Bounds(TitleActions), Bounds(VolumeButton)]
+            : [];
+        if (_lastPassthroughRects is null || !_lastPassthroughRects.SequenceEqual(passthrough))
+        {
+            _lastPassthroughRects = passthrough;
+            Microsoft.UI.Input.InputNonClientPointerSource.GetForWindowId(appWindow.Id).SetRegionRects(
+                Microsoft.UI.Input.NonClientRegionKind.Passthrough,
+                passthrough);
+        }
     }
     private void ShowMenu(object sender, MenuFlyout menu)
     {

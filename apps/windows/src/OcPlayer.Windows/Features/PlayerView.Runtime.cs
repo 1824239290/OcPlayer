@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -39,7 +38,7 @@ public sealed partial class PlayerView
     private void InitializeRuntime()
     {
         _windowHwnd = WinRT.Interop.WindowNative.GetWindowHandle(_window);
-        _pointerController = new PlayerPointerController(_windowHwnd, DispatcherQueue);
+        _pointerController = new PlayerPointerController(DispatcherQueue);
         var foreground = GetForegroundWindow();
         _windowActive = foreground == IntPtr.Zero || foreground == _windowHwnd || GetAncestor(foreground, 2) == _windowHwnd;
         SnapshotPointerScreen();
@@ -288,6 +287,7 @@ public sealed partial class PlayerView
         _pointerHidden = hide;
         var cursor = hide ? _pointerController?.HiddenCursor : _pointerController?.NormalCursor;
         ProtectedCursor = cursor;
+        PlayerRoot.Cursor = cursor;
         VideoGestures.Cursor = cursor;
         _pointerController?.SetHidden(hide, applyNative, PlayerRoot.XamlRoot);
     }
@@ -381,6 +381,7 @@ public sealed partial class PlayerView
         _systemSession = null;
         _pointerHidden = false;
         ProtectedCursor = null;
+        PlayerRoot.Cursor = null;
         VideoGestures.Cursor = null;
         _pointerController?.Dispose();
         _pointerController = null;

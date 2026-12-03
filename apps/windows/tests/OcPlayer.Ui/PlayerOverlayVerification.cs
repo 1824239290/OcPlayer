@@ -181,6 +181,7 @@ public sealed partial class MainWindow
                 var hiddenCursor = pointerController?.HiddenCursor;
                 var normalCursor = pointerController?.NormalCursor;
                 var protectedCursorProperty = typeof(UIElement).GetProperty("ProtectedCursor", instance)!;
+                var playerRoot = Element<Controls.CursorBorder>("PlayerRoot");
                 var videoGestures = Element<Controls.CursorBorder>("VideoGestures");
                 Check(pointerController is not null && hiddenCursor is not null && pointerController.CreatedFromHCursor,
                     "Transparent cursor is created natively via IInputCursorStaticsInterop::CreateFromHCursor");
@@ -195,9 +196,10 @@ public sealed partial class MainWindow
                     Call("UpdatePointerVisibility");
                     Check((bool)typeof(PlayerView).GetField("_pointerHidden", instance)!.GetValue(player)!
                         && ReferenceEquals(protectedCursorProperty.GetValue(player), hiddenCursor)
+                        && ReferenceEquals(playerRoot.Cursor, hiddenCursor)
                         && ReferenceEquals(videoGestures.Cursor, hiddenCursor)
                         && ReferenceEquals(pointerController?.PointerSource?.Cursor, hiddenCursor),
-                        "Hiding the HUD while the pointer is inside applies the transparent cursor on PlayerView, VideoGestures, and InputPointerSource");
+                        "Hiding the HUD while the pointer is inside applies the transparent cursor on PlayerView, PlayerRoot, VideoGestures, and InputPointerSource");
                     var pointType = typeof(PlayerView).GetNestedType("NativePoint", BindingFlags.NonPublic)!;
                     object ScreenPoint(int x, int y)
                     {
@@ -212,6 +214,7 @@ public sealed partial class MainWindow
                     Call("HandlePointerMoved", ScreenPoint(404, 300));
                     Check(visibility.IsVisible && !(bool)typeof(PlayerView).GetField("_pointerHidden", instance)!.GetValue(player)!
                         && ReferenceEquals(protectedCursorProperty.GetValue(player), normalCursor)
+                        && ReferenceEquals(playerRoot.Cursor, normalCursor)
                         && ReferenceEquals(videoGestures.Cursor, normalCursor),
                         "Real pointer movement reopens the HUD and restores the standard arrow cursor");
                     Call("HideHud", true);
