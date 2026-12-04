@@ -18,6 +18,7 @@ internal sealed partial class DemoPages
         foreach (var media in DemoCatalog.All.Take(6)) { var poster = Poster(media, 190); poster.Width = 126; poster.Opacity = .8; posters.Children.Add(poster); }
         root.Children.Add(new OcPlayer.Windows.Controls.HorizontalMediaRail(posters, "欢迎海报墙"));
         root.Children.Add(Button("连接服务器", () => navigate("settings:连接服务器"), true));
+        root.Children.Add(Button("文件媒体库与媒体来源…", () => navigate("settings:媒体来源")));
         if (App.Core?.Servers.Items.Count > 0) root.Children.Add(Button("使用已保存的服务器", () => navigate("settings:服务器管理")));
         return pageLayout.Scroll(root, new Thickness(52, 36, 52, 36));
     }
@@ -77,6 +78,26 @@ internal sealed partial class DemoPages
     private UIElement MediaInformation(DemoMedia media)
     {
         var root = Stack(10); var itemId = media.Kind == "series" ? media.Episodes?.FirstOrDefault(x => x.Number == model.SelectedEpisode)?.MediaId : media.Id;
+        if (media.FileSourceId is { } sourceId && App.Core is { } core && itemId is not null)
+        {
+            var lifetime = new CancellationTokenSource();
+            root.Unloaded += (_, _) => lifetime.Cancel();
+            root.Loaded += async (_, _) =>
+            {
+                lifetime.Dispose(); lifetime = new CancellationTokenSource();
+                try
+                {
+                    var detail = await core.FileLibrary.Sdk.DetailAsync(sourceId, itemId, lifetime.Token);
+                    root.Children.Clear();
+                    foreach (var asset in detail.Assets)
+                        root.Children.Add(Muted($"{asset.RelativePath}\n{asset.Size / 1048576d:N1} MiB · {(asset.Available ? "可播放" : "文件不可访问")}"));
+                    if (detail.Assets.Length == 0) root.Children.Add(Muted("此条目没有可用的媒体文件。"));
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception ex) { root.Children.Add(Muted(ex.Message)); }
+            };
+            return root;
+        }
         if (App.Core?.Server is not { } server || itemId is null || media.SourceUri is not null || media.Kind == "boxSet")
         { root.Children.Add(Muted("此条目暂无服务器媒体信息。")); return root; }
         var key = server.Profile.Id + ":" + server.Profile.UserId + ":" + itemId;

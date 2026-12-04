@@ -26,6 +26,16 @@ internal static partial class Program
         if (!danmakuOnly && !oauthOnly) VerifyLibrarySort(data);
         if (!danmakuOnly && !oauthOnly) VerifyPlayerParity(data);
         var config = JsonSerializer.Serialize(new { dataDirectory = data, locale = "zh-CN" });
+        if (args[0] == "--file-library-only")
+        {
+            try
+            {
+                VerifyFileLibrary(data).GetAwaiter().GetResult();
+                File.WriteAllText(Path.Combine(output, "results.json"), JsonSerializer.Serialize(new { passed = true, suite = "file-library", assertions = _assertions, evidence = Evidence }, new JsonSerializerOptions { WriteIndented = true }));
+                Console.WriteLine($"Passed {_assertions} file-library integration assertions."); return 0;
+            }
+            catch (Exception ex) { File.WriteAllText(Path.Combine(output, "failure.txt"), ex.ToString()); Console.Error.WriteLine(ex); return 1; }
+        }
         if (args[0] == "--storage-only")
         {
             try

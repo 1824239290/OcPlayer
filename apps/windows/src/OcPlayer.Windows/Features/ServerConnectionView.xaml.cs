@@ -20,10 +20,12 @@ internal sealed partial class ServerConnectionView : UserControl
     private ServerProfile? _detected;
     private bool _busy, _open = true, _syncProtocol;
 
-    public ServerConnectionView(CoreRuntime core, Func<MediaServer, Task> connected, Action localPlayer, ServerProfile? initial = null)
+    public ServerConnectionView(CoreRuntime core, Func<MediaServer, Task> connected, Action localPlayer, ServerProfile? initial = null, Action? mediaSources = null)
     {
         _core = core; _connected = connected; _localPlayer = localPlayer;
         InitializeComponent();
+        FileLibraries.Click += (_, _) => mediaSources?.Invoke();
+        FileLibraries.Visibility = mediaSources is null ? Visibility.Collapsed : Visibility.Visible;
         SizeChanged += (_, _) => UpdateLayoutWidth();
         ActualThemeChanged += (_, _) => UpdatePalette();
         Loaded += (_, _) => { UpdatePalette(); UpdateLayoutWidth(); };

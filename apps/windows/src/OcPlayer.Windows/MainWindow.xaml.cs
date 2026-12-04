@@ -119,6 +119,7 @@ public sealed partial class MainWindow : Window
         };
         SetCaptionTheme();
 #if DEBUG
+        AttachFileLibraryVerification();
         AttachPlayerVerification();
         AttachBrowsingVerification();
         AttachDetailTransitionVerification();
@@ -133,6 +134,7 @@ public sealed partial class MainWindow : Window
             {
                 if (App.Core is null) Notify("无法加载播放核心：" + App.CoreError);
                 else if (!string.IsNullOrWhiteSpace(open)) OpenSource(open);
+                else if (App.Core.FileLibrary.ActiveId is not null) RestoreFileSource();
                 else if (App.Core.Server is not null) LoadHome();
                 else if (_localPlayerMode) Notify("点击标题栏的「打开文件」，选择本地视频开始播放。");
             };
@@ -155,13 +157,14 @@ public sealed partial class MainWindow : Window
             if (!App.DemoMode) LoadLibrary();
             return;
         }
+        if (route == "file-match") { MatchFileMedia(_model.SelectedMedia); return; }
         if (route.StartsWith("season:")) { LoadSeason(route[7..]); return; }
         if (route != _model.Route && !detailFlip) { _load?.Cancel(); ++_loadGeneration; _model.LibraryLoading = false; _model.HomeLoading = false; _model.EpisodesLoading = false; }
         if (route == "detail:retry") { OpenDetail(_model.SelectedMedia); return; }
         if (!App.DemoMode && route == "settings:退出确认") { DisconnectServer(); return; }
         var previous = _model.Route;
         var serverConnectionPage = !App.DemoMode && App.Core is not null && (route == "settings:连接服务器"
-            || route == "home" && App.Core.Server is null && _model.Catalog.Count == 0 && !_localPlayerMode);
+            || route == "home" && App.Core.Server is null && App.Core.FileLibrary.ActiveId is null && _model.Catalog.Count == 0 && !_localPlayerMode);
         var restoreNavigationFocus = BackButton.FocusState != FocusState.Unfocused;
         if (_transitions.Content is { } current)
         {
@@ -204,11 +207,14 @@ public sealed partial class MainWindow : Window
         if (_searchSource == "bangumi" && !_model.BangumiEnabled || _searchSource == "moviepilot" && !_model.MoviePilotEnabled) _searchSource = "library";
         UpdateSearchSource();
         PageTitle.Text = route.StartsWith("settings:") ? route[9..] : route switch { "home" => "首页", "library" => _model.LibraryName, "detail" or "detail-info" => _model.SelectedMedia.Title, "viewing" => "观影空间", _ => "设置" };
+        if (route.StartsWith("settings:文件媒体库:")) PageTitle.Text = "文件媒体库管理";
         if (serverConnectionPage) PageTitle.Text = "OcPlayer";
         if (route.StartsWith("viewing:")) PageTitle.Text = "观影空间";
         var page = serverConnectionPage ? ServerConnectionPage()
             : route == "library" && previous is "detail" or "detail-info" && _cachedPages.TryGetValue("library",out var library) ? library
             : detailFlip && _cachedDetailPages.TryGetValue(route, out var detailPage) && detailPage.Episode == _model.SelectedEpisode ? detailPage.Page
+            : route.StartsWith("settings:文件媒体库:") ? FileLibraryManagementPage(route[15..])
+            : route == "settings:媒体来源" ? MediaSourcesPage()
             : route == "settings:服务器管理" ? ServerManagementPage()
             : !App.DemoMode && App.Core is not null && route is "settings:Bangumi" or "settings:MoviePilot" ? _integrationPages.Settings(route == "settings:Bangumi")
             : !App.DemoMode && App.Core is not null && route.StartsWith("viewing:") ? _integrationPages.Route(route)
@@ -228,6 +234,7 @@ public sealed partial class MainWindow : Window
     private async void OpenDetail(DemoMedia media)
     {
         if (_model.Route is not ("detail" or "detail-info")) _detailOrigin = _model.Route;
+        if (!App.DemoMode && media.FileSourceId is not null) { await OpenFileDetail(media); return; }
         if (!App.DemoMode && media.SourceUri is null && App.Core?.Server is { } server)
         {
             var cached = server.CachedDetail(media);
@@ -276,7 +283,9 @@ public sealed partial class MainWindow : Window
         var (token, generation) = BeginLoad();
         try
         {
-            if (media.SourceUri is null && App.Core?.Server is { } server)
+            if (media.FileSourceId is { } fileId && App.Core is { } fileCore)
+                await fileCore.FileLibrary.Sdk.MarkPlayedAsync(fileId, media.Id, watched, cancellation: token);
+            else if (media.SourceUri is null && App.Core?.Server is { } server)
                 await server.Request(watched ? "server.markPlayed" : "server.markUnplayed", new { itemId = media.Id }, token);
             else if (App.Core is { } core)
                 PlaybackSession.Require(core.Client.Call("progress.save", new { tenantId = "local", itemId = media.Id,
@@ -301,6 +310,7 @@ public sealed partial class MainWindow : Window
     }
     private async void SetEpisodeWatched(DemoMedia media, DemoEpisode episode, bool watched)
     {
+        if (media.FileSourceId is not null) { await MarkFileEpisode(media, episode, watched); return; }
         if (App.Core?.Server is not { } server) return;
         var (token, generation) = BeginLoad();
         try
@@ -326,6 +336,7 @@ public sealed partial class MainWindow : Window
     {
         if (!App.DemoMode && App.Core is null) { Notify(App.CoreError ?? "播放核心不可用。"); return; }
         var episodeNumber = _model.SelectedEpisode;
+        if (!App.DemoMode && media.FileSourceId is not null) { await PrepareFilePlayback(media, episodeNumber); return; }
         PlaybackSource? source = null;
         if (!App.DemoMode && media.SourceUri is null && App.Core?.Server is { } server)
         {
@@ -345,6 +356,7 @@ public sealed partial class MainWindow : Window
 
     private void PresentPlayer(DemoMedia media, PlaybackSource? source = null)
     {
+        if (_player is not null && _playingSource?.FileLibrarySourceId is not null) DismissPlayer(false);
         _playingMedia = media; _playingEpisode = media.EpisodeNumber ?? _model.SelectedEpisode; _playingSource = source;
         if (_player is not null) { _player.SetMedia(media, source); return; }
         _focusBeforePlayback = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(Root.XamlRoot) as Control;
@@ -423,6 +435,7 @@ public sealed partial class MainWindow : Window
         if (_closing || App.DemoMode) return;
         App.Core?.RefreshProgress();
         var route = _model.Route;
+        if (App.Core?.FileLibrary.ActiveId is not null) { await RefreshFilePlaybackPage(); return; }
         RefreshPlaybackPage(route);
         if (App.DemoMode || route is not ("detail" or "detail-info") || _model.SelectedMedia.SourceUri is not null
             || App.Core is not { Server: { } server } core) return;
@@ -593,7 +606,7 @@ public sealed partial class MainWindow : Window
         if (_model.Route != "library") { _model.LibraryName = "全部媒体库"; _model.LibraryId = null; _model.Category = "全部"; }
         Navigate("library");
     }
-    private void Refresh_Click(object sender, RoutedEventArgs e) { if (App.Core?.Server is not null) { if (_model.Route == "library") LoadLibrary(); else LoadHome(); } else { App.Core?.RefreshProgress(); Navigate(_model.Route); } if (App.DemoMode) Notify("示例片库已刷新。当前是离线前端演示。"); }
+    private void Refresh_Click(object sender, RoutedEventArgs e) { if (App.Core?.Server is not null || App.Core?.FileLibrary.ActiveId is not null) { if (_model.Route == "library") LoadLibrary(); else LoadHome(); } else { App.Core?.RefreshProgress(); Navigate(_model.Route); } if (App.DemoMode) Notify("示例片库已刷新。当前是离线前端演示。"); }
     private void ApplyIntegrationHeader()
     {
         var show = !App.DemoMode && _model.Route.StartsWith("viewing:");
@@ -661,7 +674,7 @@ public sealed partial class MainWindow : Window
         if (_navigating || _model.Route is not ("library" or "home") || _searchSource != "library" || e.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
         _model.Query = GlobalSearch.Text;
         if (_model.Route == "home") { if (string.IsNullOrWhiteSpace(_model.Query)) return; _model.LibraryId = null; _model.LibraryName = "全部媒体库"; _model.Category = "全部"; Navigate("library"); return; }
-        if (App.Core?.Server is not null) { LoadLibrary(debounce: true); return; }
+        if (App.Core?.Server is not null || App.Core?.FileLibrary.ActiveId is not null) { LoadLibrary(debounce: true); return; }
         RenderLibrary();
     }
     private void UpdateSearchSource()
@@ -686,7 +699,7 @@ public sealed partial class MainWindow : Window
         var menu = (MenuFlyout)sender;
         menu.Items.Clear();
         var settings = _model.LibrarySort;
-        foreach (var field in LibrarySort.Options(_model.LibraryCollectionType))
+        foreach (var field in LibrarySort.Options(_model.LibraryCollectionType).Where(x => App.Core?.FileLibrary.ActiveId is null || x is not ("random" or "runtime")))
         {
             var glyph = field switch { "name" => "\uE8D2", "dateAdded" => "\uE81C", "year" => "\uE787",
                 "rating" => "\uE734", "runtime" => "\uE916", _ => "\uE8B1" };
@@ -749,10 +762,10 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex) { Notify("无法打开直连链接：" + ex.Message); }
     }
-    private void Server_Click(object sender, RoutedEventArgs e) { if (App.Core?.Servers.Items.Count > 0) Navigate("settings:服务器管理"); else ConnectServer(); }
+    private void Server_Click(object sender, RoutedEventArgs e) => Navigate("settings:媒体来源");
     private void UpdateServerLabel()
     {
-        AccountLabel.Text = App.Core?.Server is { } server
+        AccountLabel.Text = App.Core?.FileLibrary is { ActiveId: not null } files ? files.ActiveSource?.DisplayName ?? "文件媒体库" : App.Core?.Server is { } server
             ? $"{server.Profile.UserName ?? server.Profile.DisplayName} · {server.Profile.DisplayKind} {server.Profile.ServerVersion}"
             : "连接服务器 · Jellyfin / Emby";
         ToolTipService.SetToolTip(ServerButton, App.Core?.Server?.Profile.BaseUrl ?? "连接或管理媒体服务器");
@@ -763,6 +776,7 @@ public sealed partial class MainWindow : Window
     }
     private async void LoadHome()
     {
+        if (App.Core?.FileLibrary.ActiveId is not null) { await LoadFileHome(); return; }
         if (App.Core?.Server is not { } server) return;
         var (token, generation) = BeginLoad();
         _model.HomeLoading = true; RefreshHomePage();
@@ -775,6 +789,7 @@ public sealed partial class MainWindow : Window
     private string? _libraryQueryKey;
     private async void LoadLibrary(bool append = false, bool debounce = false)
     {
+        if (App.Core?.FileLibrary.ActiveId is not null) { await LoadFileLibrary(append, debounce); return; }
         if (App.Core?.Server is not { } server) return;
         if (append && (_model.LibraryLoading || !_model.LibraryHasMore)) return;
         var libraryId = _model.LibraryId; var query = _model.Query; var sort = _model.LibrarySort;
@@ -828,6 +843,7 @@ public sealed partial class MainWindow : Window
     }
     private async void LoadSeason(string seasonId)
     {
+        if (_model.SelectedMedia.FileSourceId is not null) { await OpenFileDetail(_model.SelectedMedia, seasonId); return; }
         if (App.Core?.Server is not { } server) return;
         _model.SeasonSelection[server.Profile.Id + ":" + _model.SelectedMedia.Id + ":" + _model.SelectedMedia.SelectedSeasonId] = _model.SelectedEpisode;
         var (token, generation) = BeginLoad();
@@ -866,7 +882,7 @@ public sealed partial class MainWindow : Window
         }, () =>
         {
             _localPlayerMode = true; Navigate("home");
-        }, initial);
+        }, initial, () => Navigate("settings:媒体来源"));
     }
     private void DisconnectServer()
     {

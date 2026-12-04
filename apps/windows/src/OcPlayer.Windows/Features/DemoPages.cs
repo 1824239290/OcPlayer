@@ -19,7 +19,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
 {
     public UIElement Home()
     {
-        if (!model.DemoMode && App.Core?.Server is null && model.Catalog.Count == 0) return Welcome();
+        if (!model.DemoMode && App.Core?.Server is null && App.Core?.FileLibrary.ActiveId is null && model.Catalog.Count == 0) return Welcome();
         var page = Stack(48);
         if (model.HomeLoading) page.Children.Add(new ProgressBar { IsIndeterminate = true, Height = 3 });
         if (App.Core?.Server?.HomeWarning is { } warning)
@@ -37,6 +37,8 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         { var placeholders = Row(20); for (var i = 0; i < 4; i++) placeholders.Children.Add(new Border { Width = 200, Height = 130, CornerRadius = new CornerRadius(8), Background = Resource("CardBackgroundFillColorDefaultBrush") }); page.Children.Add(placeholders); }
         if (!model.DemoMode && !model.HomeLoading && App.Core?.Server is { Libraries.Count: 0 })
         { page.Children.Add(Muted("服务器没有可见的媒体内容，请检查媒体库和账号权限。")); page.Children.Add(Button("重试", () => refreshHome?.Invoke())); }
+        if (!model.DemoMode && !model.HomeLoading && App.Core?.FileLibrary.ActiveId is { } sourceId && !model.LatestItems.Any())
+        { page.Children.Add(Muted("文件媒体库暂无作品，可添加分类文件夹或检查扫描任务。")); page.Children.Add(Button("管理分类与扫描", () => navigate("settings:文件媒体库:" + sourceId))); }
         return pageLayout.Scroll(page, new Thickness(52, 56, 0, 36));
     }
     private UIElement Libraries()
@@ -48,6 +50,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
             new MediaLibrary("", "电视剧", DemoCatalog.All[4].Backdrop, "tvshows"),
             new MediaLibrary("", "电影", DemoCatalog.All[1].Backdrop, "movies"),
             new MediaLibrary("", "合集", "", "boxsets", DemoCatalog.All.Take(4).Select(x => x.PosterPath).ToArray()) }
+            : App.Core?.FileLibrary is { ActiveId: not null } files ? files.Libraries
             : App.Core?.Server is { } server ? server.Libraries.ToArray() : new[] { new MediaLibrary("", "本地媒体", "") };
         foreach (var library in entries)
         {
@@ -164,10 +167,16 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         var content=Stack(10);content.Width=430;content.HorizontalAlignment=HorizontalAlignment.Left;
         if(media.LogoArtwork.Length>0){var logo=Image(media.LogoPath,Stretch.Uniform,decodePixelWidth:220);logo.MaxWidth=220;logo.MaxHeight=72;logo.HorizontalAlignment=HorizontalAlignment.Left;content.Children.Add(logo);}else content.Children.Add(Text(media.Title,26,true));
         if(!string.IsNullOrWhiteSpace(media.OriginalTitle) && media.OriginalTitle != media.Title) content.Children.Add(Muted(media.OriginalTitle,12));
-        content.Children.Add(Muted($"{media.Year}   ·   {media.Category}   ·   {(int)(media.DurationSeconds/60)} 分钟"+(media.Kind=="series"?$"   ·   {media.Seasons?.Length ?? 1} 季":""),11));
+        var facts = new List<string> { media.Year, media.Category };
+        if (double.IsFinite(media.DurationSeconds) && media.DurationSeconds > 0)
+            facts.Add(media.DurationSeconds < 60 ? $"{Math.Max(1, (int)media.DurationSeconds)} 秒" : $"{(int)(media.DurationSeconds / 60)} 分钟");
+        if (media.Kind == "series" && media.Seasons is { Length: > 0 } seasons) facts.Add($"{seasons.Length} 季");
+        var factsText = string.Join("   ·   ", facts.Where(fact => !string.IsNullOrWhiteSpace(fact)));
+        if (factsText.Length > 0) content.Children.Add(Muted(factsText, 11));
         var tags = Row(6);
         foreach (var genre in media.Category.Split(" / ", StringSplitOptions.RemoveEmptyEntries))
         {
+            if (media.FileSourceId is not null) { tags.Children.Add(Muted(genre, 12)); continue; }
             var tag = new Button { Content = genre, Padding = new Thickness(10, 3, 10, 3), FontSize = 12 };
             tag.Click += (_, _) => navigate("genre:" + genre);
             tags.Children.Add(tag);
@@ -231,6 +240,8 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
                 + (episode is null ? "" : $" · 第 {episode.Number} 集"));
         }
         actions.Children.Add(watched);
+        if (media.FileSourceId is not null && media.Kind is "movie" or "series")
+            actions.Children.Add(Button("匹配 TMDB…", () => navigate("file-match")));
         content.Children.Add(actions);
         Grid.SetRow(content, 0);
         body.Children.Add(content);

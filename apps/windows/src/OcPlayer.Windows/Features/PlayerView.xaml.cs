@@ -95,7 +95,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (!_demoMode && App.Core is { } core)
         {
             var item = source is null ? media : media with { Id = source.Id, Kind = media.Kind == "series" ? "episode" : media.Kind };
-            _viewingRecorder = new ViewingRecorder(core.ViewingHistory, source?.Report is null ? "local" : ViewingHistory.Source(core.Server), item);
+            _viewingRecorder = new ViewingRecorder(core.ViewingHistory, source?.FileLibrarySourceId is { } fileId ? "file-library:" + fileId : source?.Report is null ? "local" : ViewingHistory.Source(core.Server), item);
         }
         _updating = true; _scrubbing = false;
         _lastDurationShown = -1; _lastPlayIconState = null; _lastMenuTracksRevision = -1; _lastMenuDanmakuEnabled = null;
@@ -316,7 +316,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
             finally
             {
                 try { session?.Dispose(); }
-                finally { if (session is not null) App.Core?.TrackReports(session.ReportingCompleted); }
+                finally
+                {
+                    // The bridge must outlive every native reader, including a failed/opening presenter.
+                    _source?.ResourceLease?.Dispose();
+                    if (session is not null) App.Core?.TrackReports(session.ReportingCompleted);
+                }
             }
         }
     }

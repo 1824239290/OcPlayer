@@ -150,6 +150,8 @@ internal sealed partial class IntegrationPages
             try
             {
                 var artwork = record.Source == "local" ? App.Core?.LocalMedia.FirstOrDefault(x => x.Id == record.Media.Id)?.Artwork ?? "" : record.Media.Artwork;
+                if (record.Media.FileSourceId is not null && App.Core is { } fileCore)
+                    artwork = (await fileCore.FileLibrary.Detail(record.Media, page.Token)).Artwork;
                 if (record.Source != "local" && App.Core?.Server is { } server && record.Source == ViewingHistory.Source(server))
                 {
                     var media = record.Media.Kind is "episode" or "season" ? record.Media : server.Project(await server.Request("browse.detail", new { itemId = record.Media.Id }, page.Token));

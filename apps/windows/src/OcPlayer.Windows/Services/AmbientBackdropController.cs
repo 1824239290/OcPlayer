@@ -14,6 +14,7 @@ internal sealed class AmbientBackdropController : IDisposable
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(12) };
     private CancellationTokenSource? _poolLoad, _displayLoad;
     private MediaServer? _server;
+    private string? _fileSource;
     private bool _demo, _hasSession, _loadingPool, _active = true, _animations = true, _rotating, _disposed;
     private string _detailSource = "";
     private string _resourceRoute = "", _resourceSource = "";
@@ -30,7 +31,8 @@ internal sealed class AmbientBackdropController : IDisposable
     {
         if (_disposed) return;
         var server = _model.DemoMode ? null : App.Core?.Server;
-        var changedSession = !_hasSession || !ReferenceEquals(server, _server) || _demo != _model.DemoMode;
+        var fileSource = _model.DemoMode ? null : App.Core?.FileLibrary.ActiveId;
+        var changedSession = !_hasSession || !ReferenceEquals(server, _server) || _fileSource != fileSource || _demo != _model.DemoMode;
         var resource = _model.Route.StartsWith("viewing:resources");
         if (!resource || _resourceRoute != _model.Route) { _resourceRoute = resource ? _model.Route : ""; _resourceSource = resourceArtwork ?? ""; }
         else if (resourceArtwork is not null) _resourceSource = resourceArtwork;
@@ -44,7 +46,7 @@ internal sealed class AmbientBackdropController : IDisposable
             _displayLoad?.Cancel(); _displayLoad?.Dispose(); _displayLoad = null;
             _timer.Stop(); _pool = []; _index = 0; ++_generation;
             _view.Hide(true);
-            _server = server; _demo = _model.DemoMode; _hasSession = true;
+            _server = server; _fileSource = fileSource; _demo = _model.DemoMode; _hasSession = true;
         }
         if (changedSession || source != _detailSource || detail != _inDetail)
         {
@@ -73,6 +75,8 @@ internal sealed class AmbientBackdropController : IDisposable
         try
         {
             IEnumerable<DemoMedia> candidates = demo ? DemoCatalog.All : [];
+            if (!demo && App.Core?.FileLibrary is { ActiveId: not null } files)
+                candidates = files.Latest.Concat(files.Resume).Concat(files.NextUp);
             if (server is not null)
             {
                 try { candidates = await server.RandomBackdrops(token); }

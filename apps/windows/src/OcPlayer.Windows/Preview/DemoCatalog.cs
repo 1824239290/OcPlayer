@@ -8,7 +8,8 @@ public sealed record DemoMedia(string Id, string Title, string OriginalTitle, st
     string? SeriesId = null, string? SeasonId = null, int? SeasonNumber = null, int? EpisodeNumber = null, bool? Played = null,
     double? CommunityRating = null, string? SeriesTitle = null, long? TmdbId = null,
     string? OfficialRating = null, DemoMedia[]? Similar = null, DemoMedia[]? Members = null, int? MemberCount = null,
-    string? DetailWarning = null, string? SeasonOverview = null)
+    string? DetailWarning = null, string? SeasonOverview = null, string? FileSourceId = null,
+    string? FileLibraryId = null, string? MatchStatus = null)
 {
     public bool IsPlayed => Played ?? Progress >= 100;
 

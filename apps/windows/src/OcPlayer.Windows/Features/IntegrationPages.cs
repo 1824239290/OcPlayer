@@ -158,15 +158,15 @@ internal sealed partial class IntegrationPages(PageLayout layout, Action<string>
             more.Visibility = shown < records.Length ? Visibility.Visible : Visibility.Collapsed;
         }
         more.Click += (_, _) => AppendBatch();
-        var scroll = (ScrollViewer)Show(page, () =>
+        var scroll = (ScrollViewer)Show(page, async () =>
         {
-            records = App.Core!.ViewingHistory.Entries(ViewingHistory.Source(App.Core.Server));
+            if (App.Core!.FileLibrary.ActiveId is { } sourceId) await App.Core.ViewingHistory.SynchronizeFiles(App.Core.FileLibrary, sourceId, page.Token);
+            records = App.Core!.ViewingHistory.Entries(App.Core.ViewingSource);
             shown = 0;
             list.Children.Clear();
             artworkCache.Clear();
             AppendBatch();
             if (records.Length == 0) list.Children.Add(Muted("暂无观看记录"));
-            return Task.CompletedTask;
         });
         scroll.ViewChanged += (_, _) =>
         {
@@ -205,6 +205,8 @@ internal sealed partial class IntegrationPages(PageLayout layout, Action<string>
                 {
                     url = App.Core?.LocalMedia.FirstOrDefault(x => x.Id == record.Media.Id)?.Artwork ?? "";
                 }
+                else if (record.Media.FileSourceId is not null && App.Core is { } fileCore)
+                    url = (await fileCore.FileLibrary.Detail(record.Media, token)).Artwork;
                 else if (App.Core?.Server is { } server && record.Source == ViewingHistory.Source(server))
                 {
                     var key = record.Media.Kind is "episode" or "season" && !string.IsNullOrEmpty(record.Media.SeriesId)

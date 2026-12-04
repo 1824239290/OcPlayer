@@ -12,6 +12,10 @@ Windows 前端已接入同级 `OcPlayer-Core` 仓库的共享 SDK 和 Rust DLL�
 Jellyfin / Emby 的登录、首页、媒体库搜索、详情、分季分集、播放地址和播放上报通过 Core 调用。
 离线 UI Demo 保留为显式启动模式。构建与验证见 [`docs/core-integration.md`](docs/core-integration.md)。
 
+文件媒体库已接入 Windows：在「设置 → 媒体来源」中添加本地文件夹、WebDAV 或 SMB，
+支持多目录电影 / 电视剧分类、TMDB 刮削与手动匹配、来源切换、原生播放和独立续播记录。
+使用说明与验证范围见 [`docs/file-library.md`](docs/file-library.md)。
+
 已有本机构建时，运行 `./Scripts/start-windows.ps1`，点击首页标题栏的“连接服务器”，
 或进入“设置 → 媒体服务器”。填写地址、类型、用户名和密码后即可加载真实片库。
 登录会自动保存并在下次启动恢复；从 Demo 连接成功也会切换到真实模式。

@@ -54,9 +54,9 @@ public sealed class DemoViewModel : INotifyPropertyChanged
     public IReadOnlyList<DemoMedia>? ServerItems { get; set; }
     public string? LibraryId { get; set; }
     public IReadOnlyList<DemoMedia> Catalog => DemoMode ? DemoCatalog.All : ServerItems ?? (IReadOnlyList<DemoMedia>?)App.Core?.LocalMedia ?? Array.Empty<DemoMedia>();
-    public IEnumerable<DemoMedia> ResumeItems => DemoMode ? DemoCatalog.ResumeItems : App.Core?.Server?.Resume ?? Catalog.Where(x => x.Progress > 0 && x.Progress < 100);
-    public IEnumerable<DemoMedia> LatestItems => DemoMode ? DemoCatalog.LatestItems : App.Core?.Server?.Latest ?? Catalog.Take(24);
-    public IEnumerable<DemoMedia> NextItems => DemoMode ? DemoCatalog.NextItems : App.Core?.Server?.NextUp ?? (IEnumerable<DemoMedia>)Array.Empty<DemoMedia>();
+    public IEnumerable<DemoMedia> ResumeItems => DemoMode ? DemoCatalog.ResumeItems : App.Core?.FileLibrary is { ActiveId: not null } files ? files.Resume : App.Core?.Server?.Resume ?? Catalog.Where(x => x.Progress > 0 && x.Progress < 100);
+    public IEnumerable<DemoMedia> LatestItems => DemoMode ? DemoCatalog.LatestItems : App.Core?.FileLibrary is { ActiveId: not null } files ? files.Latest : App.Core?.Server?.Latest ?? Catalog.Take(24);
+    public IEnumerable<DemoMedia> NextItems => DemoMode ? DemoCatalog.NextItems : App.Core?.FileLibrary is { ActiveId: not null } files ? files.NextUp : App.Core?.Server?.NextUp ?? (IEnumerable<DemoMedia>)Array.Empty<DemoMedia>();
     public int SelectedEpisode { get; set; } = 1;
     public string Route { get; set; } = "home";
     public string LibraryName { get; set; } = "全部媒体库";
@@ -69,8 +69,8 @@ public sealed class DemoViewModel : INotifyPropertyChanged
     public string LibraryCollectionType => DemoMode ? LibraryName switch
     {
         "电视剧" => "tvshows", "电影" => "movies", "合集" => "boxsets", _ => ""
-    } : App.Core?.Server?.Libraries.FirstOrDefault(x => x.Id == LibraryId)?.CollectionType ?? "";
-    private string LibrarySortKey => $"{(DemoMode ? "demo" : App.Core?.Server?.Profile.Id ?? "local")}:{LibraryId ?? LibraryName}:{Category}";
+    } : App.Core?.FileLibrary is { ActiveId: not null } files ? files.Libraries.FirstOrDefault(x => x.Id == LibraryId)?.CollectionType ?? "" : App.Core?.Server?.Libraries.FirstOrDefault(x => x.Id == LibraryId)?.CollectionType ?? "";
+    private string LibrarySortKey => $"{(DemoMode ? "demo" : App.Core?.FileLibrary.ActiveId ?? App.Core?.Server?.Profile.Id ?? "local")}:{LibraryId ?? LibraryName}:{Category}";
     public LibrarySortSettings LibrarySort
     {
         get => _librarySort.Get(LibrarySortKey, LibraryCollectionType);
@@ -88,7 +88,7 @@ public sealed class DemoViewModel : INotifyPropertyChanged
                 "电影" => Catalog.Where(x => x.Kind == "movie"),
                 _ => Catalog
             };
-            if (!DemoMode && App.Core?.Server is not null) return catalog;
+            if (!DemoMode && (App.Core?.Server is not null || App.Core?.FileLibrary.ActiveId is not null)) return catalog;
             var items = catalog.Where(m =>
                 (string.IsNullOrWhiteSpace(Query) || m.Title.Contains(Query, StringComparison.OrdinalIgnoreCase)
                     || m.OriginalTitle.Contains(Query, StringComparison.OrdinalIgnoreCase))

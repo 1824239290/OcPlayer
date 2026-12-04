@@ -66,13 +66,13 @@ internal sealed class DanmakuService
         var season = metadata?.SeasonNumber ?? Integer(parsed, "season_number");
         var episode = metadata?.EpisodeNumber ?? Integer(parsed, "episode_number");
         var specialKind = Json.Text(PlaybackSession.Require(_core.Call("danmaku.specialKind", new { text = name })), "kind");
-        var special = source.Report is not null
+        var special = source.Report is not null || source.FileLibrarySourceId is not null
             ? season == 0 && episode is >= 1 ? new DanmakuSpecialTarget(episode.Value, specialKind.Length > 0 ? [specialKind] : ["special", "extra", "other"]) : null
             : specialKind.Length > 0 ? new DanmakuSpecialTarget(episode ?? 1, [specialKind]) : null;
         long? size = metadata?.FileSize;
         var duration = metadata?.DurationSeconds is > 0 ? (long?)Math.Round(metadata.DurationSeconds.Value) : null;
         string identity;
-        var cached = source.Report is not null;
+        var cached = source.Report is not null || source.FileLibrarySourceId is not null;
         if (local is not null)
         {
             var info = new FileInfo(local); size = info.Length;
@@ -99,6 +99,8 @@ internal sealed class DanmakuService
             name = Json.Text(PlaybackSession.Require(_core.Call("danmaku.canonicalMatchName", new { seriesTitle = anime, season, episode = episodeToken, rawFileName = name })), "fileName");
             identity = $"{source.TenantId}\n{source.Id}\n{report.MediaSourceId}\n{name}\n{size}\n{duration}";
         }
+        else if (source.FileLibrarySourceId is not null)
+            identity = $"{source.TenantId}\n{source.Id}\n{name}\n{size}\n{duration}";
         else identity = source.Uri;
         return new("windows:" + Hash(identity), cached, name, local, source, size, duration, anime, metadata?.OriginalTitle,
             episode, season, metadata?.TmdbId, metadata?.SeriesTmdbId, metadata?.IsMovie == true,

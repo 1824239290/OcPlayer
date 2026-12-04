@@ -5,7 +5,7 @@ namespace OcPlayer.CoreAdapter;
 
 public sealed record PlaybackSource(string Id, string Title, string Uri, string TenantId = "local",
     double ResumeSeconds = 0, IReadOnlyDictionary<string, string>? HttpHeaders = null, PlaybackReport? Report = null,
-    PlaybackMetadata? Metadata = null);
+    PlaybackMetadata? Metadata = null, string? FileLibrarySourceId = null, IDisposable? ResourceLease = null);
 public sealed record PlaybackReport(JsonElement Profile, string ItemId, string? MediaSourceId, string? PlaySessionId);
 public sealed record PlaybackMetadata(string? FileName, long? FileSize, double? DurationSeconds,
     string? AnimeTitle, string? OriginalTitle, int? EpisodeNumber, int? SeasonNumber,
@@ -107,10 +107,13 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         _stats = default;
         _statsDirty = false;
         _resume = source.ResumeSeconds;
-        var saved = Require(core.Call("progress.get", new { tenantId = source.TenantId, itemId = source.Id }));
-        if (_resume <= 0 && saved.GetProperty("progress") is { ValueKind: JsonValueKind.Object } progress &&
-            !progress.GetProperty("completed").GetBoolean())
-            _resume = progress.GetProperty("positionSeconds").GetDouble();
+        if (source.FileLibrarySourceId is null)
+        {
+            var saved = Require(core.Call("progress.get", new { tenantId = source.TenantId, itemId = source.Id }));
+            if (_resume <= 0 && saved.GetProperty("progress") is { ValueKind: JsonValueKind.Object } progress &&
+                !progress.GetProperty("completed").GetBoolean())
+                _resume = progress.GetProperty("positionSeconds").GetDouble();
+        }
         Require(core.Call("playback.open", new { source = source.Uri }));
         try
         {
@@ -312,20 +315,12 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
 
     private void QueueProgressSave()
     {
-        if (_source is not { } source || !_ready) return;
-        var arguments = new
-        {
-            tenantId = source.TenantId,
-            itemId = source.Id,
-            positionSeconds = PositionSeconds,
-            durationSeconds = DurationSeconds > 0 ? (double?)DurationSeconds : null,
-            completed = _ended,
-            played = _ended,
-            item = new { id = source.Id, title = source.Title }
-        };
+        if (_source is not { } source || !_ready || _failed) return;
+        var arguments = ProgressArguments(source);
+        var method = source.FileLibrarySourceId is null ? "progress.save" : "library.progress.record";
         _progressSaveCompleted = _progressSaveCompleted.ContinueWith(async _ =>
         {
-            try { Require(await core.CallAsync("progress.save", arguments).ConfigureAwait(false)); }
+            try { Require(await core.CallAsync(method, arguments).ConfigureAwait(false)); }
             catch { /* Periodic persistence is best-effort; explicit pause/stop saves synchronously. */ }
         }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
         if (!_ended) QueueReport("report.progress");
@@ -333,17 +328,30 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
 
     public void SaveProgress()
     {
-        if (_source is null || !_ready) return;
+        if (_source is null || !_ready || _failed) return;
         if (!_progressSaveCompleted.IsCompleted)
         {
             try { _progressSaveCompleted.Wait(1000); }
             catch { }
         }
-        Require(core.Call("progress.save", new { tenantId = _source.TenantId, itemId = _source.Id,
+        Require(core.Call(_source.FileLibrarySourceId is null ? "progress.save" : "library.progress.record", ProgressArguments(_source)));
+        if (!_ended) QueueReport("report.progress");
+    }
+
+    private double _lastProgressTimestamp;
+    private object ProgressArguments(PlaybackSource source)
+    {
+        if (source.FileLibrarySourceId is { } sourceId)
+        {
+            _lastProgressTimestamp = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000d, _lastProgressTimestamp + .000001);
+            return new { sourceId, itemId = source.Id, positionSeconds = PositionSeconds,
+                durationSeconds = DurationSeconds > 0 ? (double?)DurationSeconds : null,
+                completed = _ended, played = _ended, recordedAt = _lastProgressTimestamp };
+        }
+        return new { tenantId = source.TenantId, itemId = source.Id,
             positionSeconds = PositionSeconds, durationSeconds = DurationSeconds > 0 ? (double?)DurationSeconds : null,
             completed = _ended, played = _ended,
-            item = new { id = _source.Id, title = _source.Title } }));
-        if (!_ended) QueueReport("report.progress");
+            item = new { id = source.Id, title = source.Title } };
     }
 
     public void Stop()
