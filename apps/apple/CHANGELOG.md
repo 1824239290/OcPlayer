@@ -6,7 +6,7 @@
 
 ### 改动
 
-- **修复电影播完返回详情页后进度回退**（2026-12-05）。Jellyfin 已收到片尾的最终 `PlaybackStopped`，但超时后仍在运行的旧 `PlaybackStart` / `PlaybackProgress` 请求可能迟到并覆盖最终位置。协调器现在追踪这类迟到请求，完成后补报最终 `Stopped` 并刷新详情；超时的 `Stopped` 自身不阻塞退出刷新。回归入口：`PlaybackReportingCoordinatorTests.testLateProgressIsCorrectedByFinalStoppedReport`、`StoppedProgressRegressionTests`。
+- **修复电影播完返回详情页后进度回退**（2026-12-05）。上报超过界面等待时限后继续接收服务端响应，不以客户端取消作为请求结束。迟到的上报结束后补报最终 `Stopped` 并刷新详情；快速重播同一影片时，旧补报交由新会话收尾，不阻塞新会话上报。回归入口：`PlaybackReportingCoordinatorTests`、`StoppedProgressRegressionTests`。
 
 - **补全 iOS 配置导入的文件提供器交付阶段**（2026-12-01）。配置选择器显式使用 `asCopy: true`，先取得应用可读的副本再校验恢复，不再为一次性读取请求原地打开云端文件。补上选择器导入模式回归，记录选择器显示、文件交付和读取校验阶段，便于区分「选择器尚未交付文件」与「文件内容校验失败」；日志不记录配置正文或凭据。
 

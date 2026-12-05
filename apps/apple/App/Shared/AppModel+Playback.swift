@@ -706,6 +706,7 @@ extension AppModel {
                 guard let self, !Task.isCancelled,
                       self.sessionGeneration == refreshGeneration else { return }
                 await self.loadHome()
+                guard !Task.isCancelled, self.sessionGeneration == refreshGeneration else { return }
                 self.detailRefreshGeneration &+= 1
             }
         }
@@ -955,7 +956,8 @@ extension AppModel {
             reporter: server,
             context: context,
             requestID: request.id,
-            resumeSeconds: resumeSeconds
+            resumeSeconds: resumeSeconds,
+            profileID: server.profile.id
         ) { [weak self] event in
             guard let self, self.activePlaybackIdentity == identity,
                   event.requestID == identity.requestID else { return }

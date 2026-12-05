@@ -51,8 +51,14 @@ final class PlaybackReportingCoordinator {
         }
     }
 
+    private struct ReportKey: Hashable, Sendable {
+        let profileID: String?
+        let itemID: String
+    }
+
     private struct Session: Sendable {
         let generation: UInt64
+        let reportKey: ReportKey
         let reporter: any PlaybackReporting
         let context: PlaybackSessionContext
         let requestID: PlaybackRequest.ID
@@ -85,8 +91,8 @@ final class PlaybackReportingCoordinator {
     private var pendingLifecycleReport: Task<Void, Never>?
     private var pendingStoppedReport: Task<Void, Never>?
     private var pendingStoppedRequestID: PlaybackRequest.ID?
-    private var pendingLateReportRepair: Task<Void, Never>?
-    private var lateReportRepairGeneration: UInt64 = 0
+    private var pendingLateReportRepairs: [ReportKey: (generation: UInt64, task: Task<Void, Never>)] = [:]
+    private var latestStoppedReportKey: ReportKey?
     private var lastCompletedStoppedRequestID: PlaybackRequest.ID?
     private var stoppedReportGeneration: UInt64 = 0
     private var triggeredTerminalRequestIDs: Set<PlaybackRequest.ID> = []
@@ -178,14 +184,12 @@ final class PlaybackReportingCoordinator {
     ///
     /// 这里改成真正的竞速：谁先到点谁放行，**不等**落败方收尾。
     ///
-    /// 取舍：`PlaybackReporting` 只承诺三个 `async` 方法、没有取消语义契约，所以被
-    /// 放弃的那次上报只能"请求取消"、无法保证立刻终止。迟到的 Start/Progress 会在
-    /// 收尾后补一次 Stopped，避免它们覆盖最终位置；等待这类迟到任务不阻塞播放器退出。
+    /// 到点只放行队列，不取消已发送的 HTTP 请求：客户端取消等待
+    /// 不代表服务端已经处理完。保留原请求的响应，才有机会在它落库之后补报。
     private static func performWithTimeout(
-        duration: Duration? = nil,
         operation: @escaping @MainActor @Sendable () async -> Void
     ) async -> Task<Void, Never>? {
-        let timeout = duration ?? reportTimeout
+        let timeout = reportTimeout
         let work = Task { @MainActor in
             await operation()
         }
@@ -194,8 +198,6 @@ final class PlaybackReportingCoordinator {
             let timeoutTask = Task {
                 try? await Task.sleep(for: timeout)
                 guard !Task.isCancelled else { return }
-                // 先请求取消（合作方会立刻退出），再无条件放行——不等它。
-                work.cancel()
                 gate.resume(timedOut: true)
             }
             Task { @MainActor in
@@ -233,18 +235,20 @@ final class PlaybackReportingCoordinator {
         context: PlaybackSessionContext,
         requestID: PlaybackRequest.ID,
         resumeSeconds: Double?,
+        profileID: String? = nil,
         onTerminal: @escaping @MainActor @Sendable (TerminalEvent) -> Void
     ) {
         // Keep the coordinator correct even when a caller starts a new request
         // without first calling stop (AppModel normally does that explicitly).
         let precedingStop = stop() ?? pendingStoppedReport
+        let reportKey = ReportKey(profileID: profileID, itemID: context.itemID)
         let lateLifecycleReports = LateLifecycleReports()
         generation &+= 1
         let sessionGeneration = generation
         let startTask = Task { [weak self] in
             await precedingStop?.value
-            if let repair = self?.pendingLateReportRepair {
-                await repair.value
+            if let repair = self?.pendingLateReportRepairs.removeValue(forKey: reportKey) {
+                lateLifecycleReports.append(repair.task)
             }
             if let lateReport = await Self.performWithTimeout(operation: {
                 await reporter.reportPlaybackStart(context: context, positionSeconds: resumeSeconds ?? 0)
@@ -254,6 +258,7 @@ final class PlaybackReportingCoordinator {
         }
         let activeSession = Session(
             generation: sessionGeneration,
+            reportKey: reportKey,
             reporter: reporter,
             context: context,
             requestID: requestID,
@@ -425,37 +430,34 @@ final class PlaybackReportingCoordinator {
         let precedingStop = pendingStoppedReport
         stoppedReportGeneration &+= 1
         let stopGeneration = stoppedReportGeneration
+        let reportKey = session.reportKey
+        latestStoppedReportKey = reportKey
         let task = Task { [weak self] in
             await precedingStop?.value
             await session.startTask.value
             await precedingLifecycle?.value
             let lateLifecycleReports = session.lateLifecycleReports.snapshot()
-            _ = await Self.performWithTimeout {
+            let lateStop = await Self.performWithTimeout {
                 await session.reporter.reportPlaybackStopped(
                     context: session.context,
                     positionSeconds: positionSeconds
                 )
             }
             guard let self else { return }
-            if !lateLifecycleReports.isEmpty {
-                let precedingRepair = self.pendingLateReportRepair
-                self.lateReportRepairGeneration &+= 1
-                let repairGeneration = self.lateReportRepairGeneration
-                self.pendingLateReportRepair = Task { [weak self] in
-                    await precedingRepair?.value
+            if !lateLifecycleReports.isEmpty || lateStop != nil {
+                let repair = Task { [weak self] in
                     for lateReport in lateLifecycleReports {
                         await lateReport.value
                     }
-                    let lateCorrection = await Self.performWithTimeout {
-                        await session.reporter.reportPlaybackStopped(
-                            context: session.context,
-                            positionSeconds: positionSeconds
-                        )
+                    await lateStop?.value
+                    guard self?.pendingLateReportRepairs[reportKey]?.generation == session.generation else { return }
+                    if !lateLifecycleReports.isEmpty {
+                        await session.reporter.reportPlaybackStopped(context: session.context, positionSeconds: positionSeconds)
                     }
-                    await lateCorrection?.value
-                    guard let self, self.lateReportRepairGeneration == repairGeneration else { return }
-                    self.pendingLateReportRepair = nil
+                    guard let self, self.pendingLateReportRepairs[reportKey]?.generation == session.generation else { return }
+                    self.pendingLateReportRepairs[reportKey] = nil
                 }
+                self.pendingLateReportRepairs[reportKey] = (session.generation, repair)
             }
             guard self.stoppedReportGeneration == stopGeneration else { return }
             self.lastCompletedStoppedRequestID = session.requestID
@@ -468,6 +470,6 @@ final class PlaybackReportingCoordinator {
     }
 
     func lateReportRepairTask() -> Task<Void, Never>? {
-        pendingLateReportRepair
+        latestStoppedReportKey.flatMap { pendingLateReportRepairs[$0]?.task }
     }
 }
