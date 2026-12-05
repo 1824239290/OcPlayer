@@ -1449,12 +1449,16 @@ private struct DetailHeroEpisodeThumb: View {
     private var artwork: some View {
         ZStack {
             if thumbTarget.url != nil {
+                // `RemoteImage` 内部已按真实位图比例 `.fill` + `.clipped()`；
+                // 外层不能再挂无比例参数的 `.aspectRatio(contentMode: .fill)`——
+                // 它的布局锚点是 `Rectangle()`（理想尺寸 1:1），会把 160×90 撑成 160×160
+                // 再由外层裁回 160×90，导致 16:9 剧照被额外放大约 1.78× 并四边裁切。
                 RemoteImage(
                     url: thumbTarget.url,
                     authHeader: thumbTarget.authHeader,
                     maxPixelSize: 400
                 )
-                .aspectRatio(contentMode: .fill)
+                .frame(width: cardWidth, height: cardHeight)
             } else {
                 Rectangle().fill(Metrics.placeholderFill)
             }
