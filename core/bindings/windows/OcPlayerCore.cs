@@ -43,7 +43,10 @@ public sealed class OcpCore : IDisposable
 
     /// Reserves the request before registering cancellation or dispatching work.
     /// Control calls remain available while a blocking command is executing.
-    public async Task<string> CallAsync(string method, string argumentsJson = "{}", CancellationToken cancellationToken = default)
+    public Task<string> CallAsync(string method, string argumentsJson = "{}", CancellationToken cancellationToken = default)
+        => CallAsync(method, argumentsJson, cancellationToken, preserveResultOnCancellation: false);
+
+    internal async Task<string> CallAsync(string method, string argumentsJson, CancellationToken cancellationToken, bool preserveResultOnCancellation)
     {
         ValidateName(method, nameof(method));
         ArgumentNullException.ThrowIfNull(argumentsJson, nameof(argumentsJson));
@@ -98,7 +101,7 @@ public sealed class OcpCore : IDisposable
                 // Even a cancelled queued command enters Core to consume its
                 // reserved token. SafeHandle protects a running call on Dispose.
                 var result = await Task.Run(() => CallNative(method, json), CancellationToken.None).ConfigureAwait(false);
-                token.ThrowIfCancellationRequested();
+                if (!preserveResultOnCancellation || !cancellationToken.IsCancellationRequested) token.ThrowIfCancellationRequested();
                 return result;
             }
             catch (ObjectDisposedException) when (token.IsCancellationRequested)

@@ -49,7 +49,7 @@ public sealed partial class MainWindow
             if (Kind() == "smb" && auth.SelectedIndex == 1) auth.SelectedIndex = 0;
             dialog.IsPrimaryButtonEnabled = !busy && (connectionOnly ? access is not null
                 : folders.Count > 0 && name.Text.Trim().Length > 0 && (target is not null || validation is not null && expires > DateTimeOffset.UtcNow)
-                    && (!isRemote || access is not null));
+                    && (!isRemote || access is not null && (source is not null || sourceName.Text.Trim().Length > 0)));
         }
         void ResetRemote() { access = null; directory = null; folders.Clear(); remoteFolders.Children.Clear(); RenderFolders(); Update(); }
         void RenderFolders()
@@ -124,6 +124,7 @@ public sealed partial class MainWindow
         password.PasswordChanged += (_, _) => ResetRemote(); bearer.PasswordChanged += (_, _) => ResetRemote();
         signing.Checked += (_, _) => ResetRemote(); signing.Unchecked += (_, _) => ResetRemote(); encryption.Checked += (_, _) => ResetRemote(); encryption.Unchecked += (_, _) => ResetRemote();
         name.TextChanged += (_, _) => Update();
+        sourceName.TextChanged += (_, _) => Update();
         dialog.Content = new ScrollViewer { Content = form, MaxHeight = Math.Max(240, Root.XamlRoot.Size.Height - 230), MinWidth = 420, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         dialog.Closing += (_, args) => { if (busy) args.Cancel = true; };
         string? resultingSource = null;
@@ -138,22 +139,31 @@ public sealed partial class MainWindow
                     var settings = App.Core!.Tmdb.Settings.Current;
                     if (target is null && (validation is null || revision != FileLibraryService.Revision(settings) || expires <= DateTimeOffset.UtcNow))
                         throw new InvalidOperationException("TMDB 验证已过期或配置已更改，请重新验证。");
-                    if (Kind() != "localFolder") files.SaveCredential(accessRef, Credential());
+                    var saveExistingCredential = Kind() != "localFolder" && (source is not null || created is not null);
                     foreach (var folder in folders.ToArray())
                     {
                         if (addedRoots.Contains(folder)) continue;
                         var receipt = Kind() == "localFolder" ? await files.Sdk.PrepareAccessAsync(folder, cancellation: token) : access!;
                         if (created is null && target is null)
                         {
-                            created = await files.Create(new(draft, validation!.VerificationId, revision!, settings.ApiBase, receipt.AccessId,
-                                sourceName.Text.Trim(), Kind() == "localFolder" ? receipt.RootPath : folder, name.Text.Trim(), type.SelectedIndex == 1 ? "tvshows" : "movies", source?.SourceId, Kind()), token);
+                            var input = new FileLibraryCreate(draft, validation!.VerificationId, revision!, settings.ApiBase, receipt.AccessId,
+                                sourceName.Text.Trim(), Kind() == "localFolder" ? receipt.RootPath : folder, name.Text.Trim(), type.SelectedIndex == 1 ? "tvshows" : "movies", source?.SourceId, Kind());
+                            created = source is null && Kind() != "localFolder"
+                                ? await files.CreateRemoteSource(input, accessRef, Credential(), token)
+                                : await files.Create(input, token);
                             // Freeze the committed identity when later folders fail; retries only add remaining roots.
                             name.IsEnabled = type.IsEnabled = kind.IsEnabled = false;
                         }
                         else await files.Sdk.AddRootAsync(target?.SourceId ?? created!.Library.SourceId, target?.LibraryId ?? created!.Library.LibraryId,
                             receipt.AccessId, Kind() == "localFolder" ? receipt.RootPath : folder, Kind(), token);
                         addedRoots.Add(folder);
+                        if (saveExistingCredential)
+                        {
+                            files.SaveCredential(accessRef, Credential());
+                            saveExistingCredential = false;
+                        }
                     }
+                    if (saveExistingCredential) files.SaveCredential(accessRef, Credential());
                     resultingSource = target?.SourceId ?? created?.Library.SourceId; args.Cancel = false; files.NotifyChanged();
                 });
             }

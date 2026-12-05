@@ -27,6 +27,8 @@ public sealed class OcpCoreClient : IDisposable
         => CallJSONAsync(method, argumentsJson, cancellationToken);
     public async Task<OcpResponse> CallJSONAsync(string method, string argumentsJson = "{}", CancellationToken cancellationToken = default)
         => DecodeResponse(await _core.CallAsync(method, argumentsJson, cancellationToken).ConfigureAwait(false));
+    internal async Task<OcpResponse> CallJSONPreservingResultAsync(string method, string argumentsJson, CancellationToken cancellationToken)
+        => DecodeResponse(await _core.CallAsync(method, argumentsJson, cancellationToken, preserveResultOnCancellation: true).ConfigureAwait(false));
     public OcpResponse CancelRequest(string requestId) => Call("request.cancel", new { requestId });
     public JsonDocument Snapshot(string kind = "core") => JsonDocument.Parse(_core.Snapshot(kind));
     public string SnapshotJSON(string kind = "core") => _core.Snapshot(kind);

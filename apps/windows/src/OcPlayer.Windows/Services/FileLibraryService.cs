@@ -117,6 +117,12 @@ internal sealed class FileLibraryService : IDisposable
         var saved = vault.Retrieve(_resource, name); saved.RetrievePassword();
         if (saved.Password != json) throw new IOException("远程连接凭据未能保存，请重试。");
     }
+    private void RemoveCredential(string accessRef)
+    {
+        var vault = new PasswordVault();
+        try { vault.Remove(vault.Retrieve(_resource, "file-library:" + accessRef)); }
+        catch (System.Runtime.InteropServices.COMException ex) when (ex.HResult == unchecked((int)0x80070490)) { }
+    }
     public async Task RestoreAccess(string sourceId, CancellationToken token)
     {
         var source = Sources.FirstOrDefault(x => x.SourceId == sourceId) ?? throw new InvalidOperationException("媒体来源已不存在。");
@@ -150,16 +156,30 @@ internal sealed class FileLibraryService : IDisposable
         }
         finally { _creation.Release(); }
     }
+    public async Task<FileLibraryCreation> CreateRemoteSource(FileLibraryCreate input, string accessRef, object credential, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            SaveCredential(accessRef, credential);
+            return await Create(input, token);
+        }
+        catch
+        {
+            try
+            {
+                await RefreshSources();
+                if (!Sources.Any(source => (source.AccessRef ?? source.SourceId) == accessRef)) RemoveCredential(accessRef);
+            }
+            catch (Exception ex) { AppDiagnostics.Write("warning", "无法确认或清理远程来源凭据：" + ex.GetType().Name); }
+            throw;
+        }
+    }
     public async Task DeleteSource(string sourceId, CancellationToken token)
     {
         var source = Sources.First(x => x.SourceId == sourceId);
         await Sdk.DeleteSourceAsync(sourceId, token);
-        if (source.Kind != "localFolder")
-        {
-            var vault = new PasswordVault();
-            try { vault.Remove(vault.Retrieve(_resource, "file-library:" + (source.AccessRef ?? sourceId))); }
-            catch (System.Runtime.InteropServices.COMException ex) when (ex.HResult == unchecked((int)0x80070490)) { }
-        }
+        if (source.Kind != "localFolder") RemoveCredential(source.AccessRef ?? sourceId);
         _restores.Remove(sourceId); await RefreshSources(token);
         if (ActiveId == sourceId) Select(null);
         Changed?.Invoke();

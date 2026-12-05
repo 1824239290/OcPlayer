@@ -93,9 +93,20 @@ internal static partial class Program
                 var davCredential = new FileLibraryWebDavCredential("basic", "user", "fixture-password");
                 var remoteAccess = await files.Sdk.PrepareWebDavAsync(endpoint + "/dav/", davCredential, refId, token);
                 var directory = await files.Sdk.BrowseWebDavAsync(remoteAccess.AccessId, "Movies", token);
-                var verification = await files.Validate("dav", token); files.SaveCredential(refId, davCredential);
-                var dav = await files.Create(new("dav", verification.VerificationId, FileLibraryService.Revision(settings.Current), settings.Current.ApiBase,
-                    remoteAccess.AccessId, "测试 WebDAV", directory.RootPath, "远程电影", "movies", Kind: "webdav"), token);
+                var verification = await files.Validate("dav", token);
+                var input = new FileLibraryCreate("dav", verification.VerificationId, FileLibraryService.Revision(settings.Current), settings.Current.ApiBase,
+                    remoteAccess.AccessId, "测试 WebDAV", directory.RootPath, "远程电影", "movies", Kind: "webdav");
+                try
+                {
+                    await files.CreateRemoteSource(input with { SourceName = "" }, refId, davCredential, token);
+                    throw new Exception("Core accepted a nameless source");
+                }
+                catch (InvalidOperationException)
+                {
+                    Assert(files.WebDavCredential(new("failed", "webdav", "", refId, directory.RootPath, 0)) is null,
+                        "failed source creation removes its unused PasswordVault credential");
+                }
+                var dav = await files.CreateRemoteSource(input, refId, davCredential, token);
                 remoteId = dav.Library.SourceId; await WaitScan(files, remoteId, token);
                 var remoteMovie = (await files.Browse(remoteId, null, "", new(), 0, token)).Items.Single();
                 var stream = await files.Resolve(remoteMovie, 1, null, token);
@@ -110,6 +121,21 @@ internal static partial class Program
                 stream.ResourceLease!.Dispose(); stream.ResourceLease.Dispose();
                 try { using var after = await http.GetAsync(stream.Uri, token); Assert(!after.IsSuccessStatusCode, "released bridge rejects further readers"); }
                 catch (HttpRequestException) { Assert(true, "released bridge closes its listener"); }
+                var asset = (await files.Sdk.DetailAsync(remoteId, remoteMovie.Id, token)).Assets.Single();
+                var lateReply = await core.CallAsync("library.playback.prepare", new { sourceId = remoteId, itemId = remoteMovie.Id, assetId = asset.AssetId }, token);
+                var cancelledUri = PlaybackSession.Require(lateReply).GetProperty("uri").GetString();
+                using (var cancelled = new CancellationTokenSource())
+                {
+                    cancelled.Cancel();
+                    try
+                    {
+                        await files.Sdk.CompletePlaybackPreparationAsync(lateReply, cancelled.Token);
+                        throw new Exception("Cancelled preparation returned a live playback lease");
+                    }
+                    catch (OperationCanceledException ex) when (ex.CancellationToken == cancelled.Token) { }
+                }
+                try { using var after = await http.GetAsync(cancelledUri, token); Assert(!after.IsSuccessStatusCode, "cancelling an acquired lease rejects further readers"); }
+                catch (HttpRequestException) { Assert(true, "cancelling an acquired lease closes its listener"); }
                 if (clip is not null) VerifyFilePlayback(core, files, await files.Resolve(remoteMovie, 1, null, token));
                 await files.EnsureOnline(token);
                 var candidates = await files.Sdk.CandidatesAsync(remoteId, remoteMovie.Id, "中文电影", token);
