@@ -538,6 +538,83 @@ final class PlaybackReportingCoordinatorTests: XCTestCase {
         reporter.resumeStoppedReport()
     }
 
+    @MainActor
+    func testLateProgressIsCorrectedByFinalStoppedReport() async {
+        PlaybackReportingCoordinator.reportTimeout = .milliseconds(40)
+        let source = TestPlaybackStateSource(snapshot: .active(position: 12))
+        let reporter = TestPlaybackReporter()
+        reporter.shouldSuspendProgress = true
+        reporter.finishProgressOnCancellation = true
+        let coordinator = PlaybackReportingCoordinator(stateSource: source, heartbeatInterval: .seconds(60))
+
+        coordinator.start(
+            reporter: reporter,
+            context: PlaybackSessionContext(itemID: "movie-late-progress"),
+            requestID: UUID(),
+            resumeSeconds: nil,
+            onTerminal: { _ in }
+        )
+        await waitUntil { reporter.events.count == 1 }
+
+        let progress = coordinator.reportBackgroundSnapshot()?.task
+        await progress?.value
+        XCTAssertTrue(reporter.isProgressSuspended)
+
+        source.snapshot = .active(position: 95)
+        await coordinator.stop()?.value
+        XCTAssertEqual(reporter.serverPosition, 95)
+        XCTAssertEqual(reporter.events.filter(\.isStopped).count, 1)
+
+        defer { reporter.resumeProgressReport() }
+        let repair = coordinator.lateReportRepairTask()
+        XCTAssertNotNil(repair, "迟到的 Progress 必须触发最终 Stopped 补报")
+        reporter.commitSuspendedProgress(position: 12)
+        await repair?.value
+        XCTAssertEqual(reporter.serverPosition, 95)
+
+        XCTAssertEqual(
+            reporter.events.filter(\.isStopped),
+            [
+                .stopped(itemID: "movie-late-progress", position: 95),
+                .stopped(itemID: "movie-late-progress", position: 95),
+            ]
+        )
+    }
+
+    @MainActor
+    func testRestartOfSameItemSupersedesOldRepairWithoutWaiting() async {
+        PlaybackReportingCoordinator.reportTimeout = .milliseconds(40)
+        let source = TestPlaybackStateSource(snapshot: .active(position: 12))
+        let reporter = TestPlaybackReporter()
+        reporter.shouldSuspendProgress = true
+        defer { reporter.resumeProgressReport() }
+        let coordinator = PlaybackReportingCoordinator(stateSource: source, heartbeatInterval: .seconds(60))
+        let context = PlaybackSessionContext(itemID: "movie-restarted")
+
+        coordinator.start(reporter: reporter, context: context, requestID: UUID(), resumeSeconds: nil) { _ in }
+        await coordinator.reportBackgroundSnapshot()?.task.value
+        XCTAssertTrue(reporter.isProgressSuspended)
+        source.snapshot = .active(position: 45)
+        await coordinator.stop()?.value
+
+        coordinator.start(reporter: reporter, context: context, requestID: UUID(), resumeSeconds: 45) { _ in }
+        await waitUntil { reporter.events.contains(.start(itemID: context.itemID, position: 45)) }
+        guard reporter.events.contains(.start(itemID: context.itemID, position: 45)) else { return }
+        XCTAssertTrue(reporter.isProgressSuspended)
+        source.snapshot = .active(position: 82)
+        await coordinator.stop()?.value
+        XCTAssertEqual(reporter.serverPosition, 82)
+
+        reporter.commitSuspendedProgress(position: 12)
+        await coordinator.lateReportRepairTask()?.value
+        XCTAssertEqual(reporter.serverPosition, 82)
+        XCTAssertEqual(reporter.events.filter(\.isStopped), [
+            .stopped(itemID: context.itemID, position: 45),
+            .stopped(itemID: context.itemID, position: 82),
+            .stopped(itemID: context.itemID, position: 82),
+        ])
+    }
+
     /// 合作的上报（正常返回）不该等满超时。
     @MainActor
     func testCooperativeReportReturnsImmediately() async {
@@ -646,6 +723,11 @@ private final class TestPlaybackReporter: PlaybackReporting {
     var shouldSuspendStop = false
     private(set) var isStopSuspended = false
     private var stoppedContinuation: CheckedContinuation<Void, Never>?
+    var shouldSuspendProgress = false
+    var finishProgressOnCancellation = false
+    private(set) var isProgressSuspended = false
+    private(set) var serverPosition: Double?
+    private var progressContinuation: CheckedContinuation<Void, Never>?
 
     func reportPlaybackStart(
         context: PlaybackSessionContext,
@@ -664,6 +746,15 @@ private final class TestPlaybackReporter: PlaybackReporting {
             position: positionSeconds,
             isPaused: isPaused
         ))
+        guard shouldSuspendProgress else { return }
+        isProgressSuspended = true
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { progressContinuation = $0 }
+        } onCancel: {
+            Task { @MainActor in
+                if self.finishProgressOnCancellation { self.finishProgressResponse() }
+            }
+        }
     }
 
     func reportPlaybackStopped(
@@ -671,6 +762,7 @@ private final class TestPlaybackReporter: PlaybackReporting {
         positionSeconds: Double
     ) async {
         events.append(.stopped(itemID: context.itemID, position: positionSeconds))
+        serverPosition = positionSeconds
         guard shouldSuspendStop else { return }
         isStopSuspended = true
         await withCheckedContinuation { stoppedContinuation = $0 }
@@ -681,6 +773,22 @@ private final class TestPlaybackReporter: PlaybackReporting {
         shouldSuspendStop = false
         stoppedContinuation?.resume()
         stoppedContinuation = nil
+    }
+
+    func resumeProgressReport() {
+        shouldSuspendProgress = false
+        isProgressSuspended = false
+        finishProgressResponse()
+    }
+
+    func commitSuspendedProgress(position: Double) {
+        serverPosition = position
+        resumeProgressReport()
+    }
+
+    private func finishProgressResponse() {
+        progressContinuation?.resume()
+        progressContinuation = nil
     }
 }
 

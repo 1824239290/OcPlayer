@@ -71,6 +71,8 @@ extension AppModel {
         preparationDismissTask = nil
         dismissFollowUpTask?.cancel()
         dismissFollowUpTask = nil
+        lateReportRefreshTask?.cancel()
+        lateReportRefreshTask = nil
         playbackPreparation = nil
         danmakuModel.danmaku.cancel()
     }
@@ -685,15 +687,28 @@ extension AppModel {
         }
         playback?.clearLastRequest()
         presentedPlayer = nil
-        // 等 Stopped 上报落库后刷新首页与详情页,让「继续观看」和打开中的详情页立刻反映刚退出的进度。
+        // 等 Stopped 上报后刷新；若之前的进度请求迟到，补发 Stopped 后再刷新一次。
         // 挂到 dismissFollowUpTask：快速退出/重进播放时 cancelPlaybackOpen 会取消旧收尾，
         // 不让 fire-and-forget 的刷新在旧会话上跑完。
         dismissFollowUpTask?.cancel()
-        dismissFollowUpTask = Task {
+        dismissFollowUpTask = Task { @MainActor [weak self] in
             await stopped?.value
+            guard let self, !Task.isCancelled else { return }
+            let lateReportRepair = self.playbackReporting?.lateReportRepairTask()
+            await self.loadHome()
             guard !Task.isCancelled else { return }
-            await loadHome()
             self.detailRefreshGeneration &+= 1
+            guard let lateReportRepair else { return }
+            let refreshGeneration = self.sessionGeneration
+            self.lateReportRefreshTask?.cancel()
+            self.lateReportRefreshTask = Task { @MainActor [weak self] in
+                await lateReportRepair.value
+                guard let self, !Task.isCancelled,
+                      self.sessionGeneration == refreshGeneration else { return }
+                await self.loadHome()
+                guard !Task.isCancelled, self.sessionGeneration == refreshGeneration else { return }
+                self.detailRefreshGeneration &+= 1
+            }
         }
     }
 
@@ -941,7 +956,8 @@ extension AppModel {
             reporter: server,
             context: context,
             requestID: request.id,
-            resumeSeconds: resumeSeconds
+            resumeSeconds: resumeSeconds,
+            profileID: server.profile.id
         ) { [weak self] event in
             guard let self, self.activePlaybackIdentity == identity,
                   event.requestID == identity.requestID else { return }
