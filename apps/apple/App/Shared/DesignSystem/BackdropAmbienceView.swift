@@ -32,7 +32,10 @@ struct BackdropAmbienceView: View {
             Group {
                 if let image {
                     Image(platform: image).resizable()
+                        .aspectRatio(contentMode: .fill)
                 } else {
+                    // `RemoteImage` 内部已按位图比例 `.fill` + `.clipped()`，不能套无参
+                    // `.aspectRatio(contentMode: .fill)`（否则会按底层 `Rectangle()` 的 1:1 撑方）。
                     RemoteImage(
                         url: target.url,
                         authHeader: target.authHeader,
@@ -43,7 +46,6 @@ struct BackdropAmbienceView: View {
                     )
                 }
             }
-                .aspectRatio(contentMode: .fill)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // 4e7287e 的教训：fill 的溢出尺寸会参与布局、撑高兄弟图层，
                 // 必须先钳回定界原位裁掉。
