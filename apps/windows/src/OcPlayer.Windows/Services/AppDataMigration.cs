@@ -8,7 +8,7 @@ internal static class AppDataMigration
 {
     public const string Argument = "--migrate-data=";
     private static readonly string[] Files = ["browser-preferences.json", "library-sort.json", "playback-preferences.json",
-        "runtime-settings.json", "recent-media.json", "servers.json", "ignored-release.txt", "bangumi-data.json", "window-preferences.json"];
+        "runtime-settings.json", "recent-media.json", "servers.json", "ignored-release.txt", "bangumi-data.json", "window-preferences.json", "file-library-selection.json"];
     private static readonly string[] Directories = ["ViewingHistory", "Integrations", "Tmdb", "Danmaku"];
 
     /// Import missing durable data once. Existing destination data always wins;
@@ -43,7 +43,7 @@ internal static class AppDataMigration
                     Stage(Path.GetRelativePath(source, file));
                 }
             }
-            foreach (var name in new[] { "Media.sqlite", "Bangumi.sqlite" })
+            foreach (var name in new[] { "Media.sqlite", "Bangumi.sqlite", "Library.sqlite" })
             {
                 var input = Path.Combine(source, name); var target = Path.Combine(destination, name);
                 if (!File.Exists(input) || File.Exists(target)) continue;

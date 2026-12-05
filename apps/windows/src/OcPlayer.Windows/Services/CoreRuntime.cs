@@ -16,6 +16,8 @@ internal sealed class CoreRuntime : IDisposable
     public DanmakuService Danmaku { get; }
     public TmdbService Tmdb { get; }
     public ServerProfiles Servers { get; }
+    public FileLibraryService FileLibrary { get; }
+    public string ViewingSource => FileLibrary.ActiveId is { } id ? "file-library:" + id : ViewingHistory.Source(Server);
     public event Action? SessionExpired;
     private readonly string _recentPath;
     private readonly string _credentialResource;
@@ -31,6 +33,7 @@ internal sealed class CoreRuntime : IDisposable
         Integrations = new ViewingIntegrations(Client, credentialResource);
         Tmdb = new TmdbService(Client, DataDirectory, credentialResource);
         Servers = new ServerProfiles(DataDirectory, credentialResource);
+        FileLibrary = new(Client, Tmdb.Settings, DataDirectory, credentialResource);
         try
         {
             PlaybackSession.Require(Client.Ping());
@@ -45,7 +48,7 @@ internal sealed class CoreRuntime : IDisposable
             RefreshProgress();
             try
             {
-                if (Servers.Startup() is { } profile) AttachServer(new MediaServer(Client, profile));
+                if (FileLibrary.ActiveId is null && Servers.Startup() is { } profile) AttachServer(new MediaServer(Client, profile));
             }
             catch (System.Runtime.InteropServices.COMException) { }
             catch (JsonException) { /* Ignore an obsolete saved server profile; local playback remains available. */ }
@@ -104,6 +107,7 @@ internal sealed class CoreRuntime : IDisposable
     public void SetServer(MediaServer server)
     {
         Servers.Save(server.Profile, true);
+        FileLibrary.Select(null);
         AttachServer(server);
     }
 
@@ -151,5 +155,5 @@ internal sealed class CoreRuntime : IDisposable
         try { runtime?.Danmaku.Maintain(); } catch { }
     }
 
-    public void Dispose() => Client.Dispose();
+    public void Dispose() { FileLibrary.Dispose(); Client.Dispose(); }
 }

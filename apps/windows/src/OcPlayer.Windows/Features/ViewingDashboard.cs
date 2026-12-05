@@ -30,7 +30,7 @@ internal sealed partial class IntegrationPages
         ClearHeader();
         var page = new Page(); page.Body.MaxWidth = 920; page.Body.Spacing = 26;
         if (App.Core is not { } core) { page.Body.Children.Add(DashboardMuted("播放核心不可用，无法加载观影数据。")); return Show(page); }
-        var server = core.Server; var source = ViewingHistory.Source(server);
+        var server = core.Server; var source = core.ViewingSource;
         var hasBangumi = Service.Bangumi is { Enabled: true, AccessToken.Length: > 0 };
         var hasMoviePilot = Service.MoviePilot is { Enabled: true, AccessToken.Length: > 0 };
         var selection = new DashboardSelection(); var lastRefresh = DateTimeOffset.MinValue;
@@ -46,13 +46,13 @@ internal sealed partial class IntegrationPages
         }
         Avatar(); var name = Stack(3); name.VerticalAlignment = VerticalAlignment.Center;
         name.Children.Add(Text(hasBangumi ? Service.Bangumi!.DisplayName : server?.Profile.UserName ?? "观影空间", 17, true));
-        name.Children.Add(DashboardMuted(server is null ? "本地播放 · 片单与追更" : $"{server.Profile.UserName} · {server.Profile.DisplayKind} · 片单与追更", 11));
+        name.Children.Add(DashboardMuted(core.FileLibrary.ActiveSource is { } fileSource ? fileSource.DisplayName + " · 片单与追更" : server is null ? "本地播放 · 片单与追更" : $"{server.Profile.UserName} · {server.Profile.DisplayKind} · 片单与追更", 11));
         identity.Children.Add(name); page.Body.Children.Add(identity);
 
         var calendar = Stack(10); var statistics = Stack(14); var recent = Stack(10); var counters = Stack(10); var resume = Stack(10);
         var subscriptions = Stack(10); var downloads = Stack(10);
         if (hasBangumi) page.Body.Children.Add(DashboardSection("番剧放送", DashboardLink("完整日历", () => navigate("viewing:calendar")), calendar));
-        page.Body.Children.Add(DashboardSection("观看记录", DashboardMuted(server?.Profile.DisplayKind ?? "本地播放", 11), statistics));
+        page.Body.Children.Add(DashboardSection("观看记录", DashboardMuted(core.FileLibrary.ActiveSource?.DisplayName ?? server?.Profile.DisplayKind ?? "本地播放", 11), statistics));
         page.Body.Children.Add(recent);
         if (hasBangumi || hasMoviePilot) page.Body.Children.Add(counters);
         page.Body.Children.Add(DashboardSection("继续观看", DashboardLink("媒体库", () => navigate("library")), resume));
@@ -61,7 +61,7 @@ internal sealed partial class IntegrationPages
             DashboardSection("下载任务", DashboardLink("MoviePilot", () => navigate("viewing:downloads")), downloads)));
         if (Service.IsEnabled("bangumi") && !hasBangumi) page.Body.Children.Add(DashboardPrompt("连接 Bangumi", "同步片单与章节进度", "settings:Bangumi"));
         if (Service.IsEnabled("moviepilot") && !hasMoviePilot) page.Body.Children.Add(DashboardPrompt("连接 MoviePilot", "管理订阅与下载任务", "settings:MoviePilot"));
-        if (server is null) page.Body.Children.Add(DashboardPrompt("连接私人媒体库", "浏览 Jellyfin 或 Emby，接着上次继续看", "settings:连接服务器"));
+        if (server is null && core.FileLibrary.ActiveId is null) page.Body.Children.Add(DashboardPrompt("连接私人媒体库", "添加文件媒体库或媒体服务器，接着上次继续看", "settings:媒体来源"));
 
         void RenderCounters()
         {
@@ -104,16 +104,22 @@ internal sealed partial class IntegrationPages
         async Task History()
         {
             RenderHistory();
-            if (server is not null)
+            if (server is not null || core.FileLibrary.ActiveId is not null)
             {
-                try { await core.ViewingHistory.Synchronize(server, page.Token); page.Token.ThrowIfCancellationRequested(); RenderHistory(); }
+                try
+                {
+                    if (core.FileLibrary.ActiveId is { } fileId) await core.ViewingHistory.SynchronizeFiles(core.FileLibrary, fileId, page.Token);
+                    else await core.ViewingHistory.Synchronize(server!, page.Token);
+                    page.Token.ThrowIfCancellationRequested(); RenderHistory();
+                }
                 catch (OperationCanceledException) { }
                 catch (Exception ex) { if (!page.Token.IsCancellationRequested) statistics.Children.Add(DashboardMuted("本次同步失败，保留已有记录：" + ex.Message, 11)); }
             }
         }
         Task Resume() => Module(resume, async content =>
         {
-            var items = server is null ? core.LocalMedia.Where(x => x.Progress is > 0 and < 100).Take(4).ToArray()
+            var items = core.FileLibrary.ActiveId is { } id ? (await core.FileLibrary.Sdk.ResumeAsync(id, 4, page.Token)).Select(core.FileLibrary.Project).ToArray()
+                : server is null ? core.LocalMedia.Where(x => x.Progress is > 0 and < 100).Take(4).ToArray()
                 : Json.Items(await server.Request("browse.resume", new { limit = 4 }, page.Token)).Select(server.Project).ToArray();
             var list = Stack(2); foreach (var media in items) list.Children.Add(DashboardMediaRow(page, media));
             if (items.Length == 0) list.Children.Add(DashboardEmpty("暂无续播内容")); content.Children.Add(DashboardCard(list, 8));

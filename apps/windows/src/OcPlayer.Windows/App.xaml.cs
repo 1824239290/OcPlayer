@@ -112,6 +112,22 @@ public partial class App : Application
             Exit(); return;
         }
 #if DEBUG
+        if (launchArguments.Any(x => x.StartsWith("--verify-file-library=")))
+        {
+            var resource = "OcPlayer.UiFileLibraryTest." + Guid.NewGuid().ToString("N");
+            var runtime = EnsureCore(resource);
+            runtime.Danmaku.Settings.Save(new DanmakuPreferences(AutoLoad: false));
+            RuntimeSettings.Save(new RuntimePreferences(SkipIntro: false, SkipOutro: false));
+            _window = new MainWindow();
+            _window.Closed += (_, _) =>
+            {
+                Core?.Dispose(); Core = null;
+                var vault = new global::Windows.Security.Credentials.PasswordVault();
+                try { vault.Remove(vault.Retrieve(resource, "danmaku-settings")); }
+                catch (System.Runtime.InteropServices.COMException) { }
+            };
+            _window.Activate(); return;
+        }
         var cadenceVerification = launchArguments.FirstOrDefault(x => x.StartsWith("--verify-danmaku-cadence="));
         if (cadenceVerification is not null)
         {

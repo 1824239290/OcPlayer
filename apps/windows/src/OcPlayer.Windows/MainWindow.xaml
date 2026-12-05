@@ -100,6 +100,7 @@
                         <MenuFlyoutItem Text="打开本地文件…" Click="OpenFile_Click"><MenuFlyoutItem.Icon><SymbolIcon Symbol="OpenFile" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
                         <MenuFlyoutItem Text="打开直连链接…" Click="OpenLink_Click"><MenuFlyoutItem.Icon><SymbolIcon Symbol="Link" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
                         <MenuFlyoutSeparator />
+                        <MenuFlyoutItem Text="文件媒体库与媒体来源…" Click="MediaSources_Click" />
                         <MenuFlyoutItem Text="连接媒体服务器…" Click="Server_Click"><MenuFlyoutItem.Icon><SymbolIcon Symbol="World" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
                     </MenuFlyout></SplitButton.Flyout>
                     <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE8E5;" FontSize="16" /><TextBlock Text="打开文件" /></StackPanel>

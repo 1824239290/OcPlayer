@@ -25,6 +25,7 @@
     <Content Include="Assets\Branding\*.ico;Assets\Branding\*.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup Condition="'$(Configuration)' == 'Debug'">
+    <Compile Include="..\..\tests\OcPlayer.Ui\FileLibraryVerification.cs" Link="Preview\FileLibraryVerification.cs" />
     <Compile Include="..\..\tests\OcPlayer.Ui\ServerConnectionVerification.cs" Link="Preview\ServerConnectionVerification.cs" />
     <Compile Include="..\..\tests\Fixtures\DanmakuFixture.cs" Link="Preview\DanmakuFixture.cs" />
     <Compile Include="..\..\tests\OcPlayer.Ui\DanmakuVerificationWindow.cs" Link="Preview\DanmakuVerificationWindow.cs" />

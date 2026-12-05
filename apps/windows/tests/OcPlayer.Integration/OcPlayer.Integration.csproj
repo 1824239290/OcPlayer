@@ -19,6 +19,7 @@
     <Compile Include="..\..\src\OcPlayer.Windows\Services\PlaybackSkipMarks.cs" Link="PlaybackSkipMarks.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\ServerSubtitleService.cs" Link="ServerSubtitleService.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\LibrarySort.cs" Link="LibrarySort.cs" />
+    <Compile Include="..\..\src\OcPlayer.Windows\Services\FileLibraryService.cs" Link="FileLibraryService.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\CoreRuntime.cs" Link="CoreRuntime.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\BrowserCache.cs" Link="BrowserCache.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\ServerProfiles.cs" Link="ServerProfiles.cs" />

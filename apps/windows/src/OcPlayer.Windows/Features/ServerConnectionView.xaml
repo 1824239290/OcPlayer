@@ -107,6 +107,7 @@
                             </StackPanel>
                         </Expander>
                         <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                        <Button x:Name="FileLibraries" Content="文件媒体库与媒体来源…" HorizontalAlignment="Stretch" />
                         <Button x:Name="LocalPlayer" Click="LocalPlayer_Click" HorizontalAlignment="Stretch"
                                 HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="0,6">
                             <Grid ColumnSpacing="10">

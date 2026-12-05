@@ -30,15 +30,16 @@ public sealed partial class MainWindow
         var link = new KeyboardAccelerator { Key = VirtualKey.O, Modifiers = VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift };
         link.Invoked += (_, args) => { args.Handled = true; OpenLink_Click(this, new RoutedEventArgs()); };
         WindowRoot.KeyboardAccelerators.Add(open); WindowRoot.KeyboardAccelerators.Add(link);
-        _coreEvents.Tick += (_, _) => { if (!_closing) App.Core?.DrainEvents(); }; _coreEvents.Start();
+        _coreEvents.Tick += (_, _) => { if (!_closing) { App.Core?.DrainEvents(); PollFileLibrary(); } }; _coreEvents.Start();
         System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += NetworkAddressChanged;
         Root.Loaded += (_, _) =>
         {
-            if (App.Core is { } core) core.SessionExpired += SessionExpired;
+            if (App.Core is { } core) { core.SessionExpired += SessionExpired; core.FileLibrary.Changed += FileLibraryChanged; }
         };
         Root.Loaded += async (_, _) => { if (!App.DemoMode && !Environment.GetCommandLineArgs().Any(x => x.StartsWith("--verify"))) await Features.RuntimeSettingsPages.CheckAutomaticUpdate(Root); };
-        Closed += (_, _) => { _switchServer?.Cancel(); _avatarLoad?.Cancel(); _coreEvents.Stop(); System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= NetworkAddressChanged; if (App.Core is { } core) core.SessionExpired -= SessionExpired; };
+        Closed += (_, _) => { _fileOnline?.Cancel(); _switchServer?.Cancel(); _avatarLoad?.Cancel(); _coreEvents.Stop(); System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= NetworkAddressChanged; if (App.Core is { } core) { core.SessionExpired -= SessionExpired; core.FileLibrary.Changed -= FileLibraryChanged; } };
     }
+    private void FileLibraryChanged() => DispatcherQueue.TryEnqueue(() => _fileSnapshot = null);
     private static async Task<Preview.DemoMedia> EnrichDetail(Preview.DemoMedia media, MediaServer server, CancellationToken token)
     {
         try { return await App.Core!.Tmdb.Enrich(media, server.Profile.Id, token); }
@@ -60,6 +61,7 @@ public sealed partial class MainWindow
     private async Task ActivateServer(MediaServer server)
     {
         var core = App.EnsureCore();
+        _fileOnline?.Cancel(); _fileSnapshot = null;
         core.SessionExpired -= SessionExpired; core.SessionExpired += SessionExpired;
         _load?.Cancel(); ++_loadGeneration; DismissPlayer(false); MergeServerProfile(server); core.SetServer(server);
         App.LeaveDemo(); Title = "OcPlayer"; _model.LibraryId = null; _model.LibraryName = "全部媒体库";
@@ -168,6 +170,7 @@ public sealed partial class MainWindow
     private async Task<ContentDialogResult?> ShowDialogAsync(ContentDialog dialog)
     {
         if (_closing || dialog.XamlRoot is null) return null;
+        dialog.RequestedTheme = Root.ActualTheme;
         return await Features.RuntimeSettingsPages.ShowDialogSafe(dialog);
     }
     private async Task<bool> Confirm(string title, string message, string action = "删除") => await ShowDialogAsync(new ContentDialog

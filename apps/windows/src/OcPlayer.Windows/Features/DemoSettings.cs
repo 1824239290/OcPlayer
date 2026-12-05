@@ -11,7 +11,7 @@ namespace OcPlayer.Windows.Features;
 internal sealed class DemoSettings(DemoViewModel model, PageLayout pageLayout, Action<string> navigate, Action<bool> themeChanged)
 {
     public static readonly (string Title, string[] Pages)[] Groups =
-    [ ("服务", ["媒体服务器", "Bangumi", "MoviePilot", "TMDB 元数据补全", "网络"]),
+    [ ("服务", ["媒体来源", "媒体服务器", "Bangumi", "MoviePilot", "TMDB 元数据补全", "网络"]),
       ("播放与界面", ["播放", "弹幕", "首页栏目"]), ("应用", ["维护", "关于"]) ];
     public UIElement Hub()
     {
@@ -29,6 +29,7 @@ internal sealed class DemoSettings(DemoViewModel model, PageLayout pageLayout, A
                     var account = title == "Bangumi" ? App.Core?.Integrations.Bangumi : App.Core?.Integrations.MoviePilot;
                     value = account is null ? "未连接" : account.Enabled ? account.DisplayName : "已停用";
                 }
+                if (!model.DemoMode && title == "媒体来源") value = App.Core?.FileLibrary.ActiveSource?.DisplayName ?? App.Core?.Server?.Profile.DisplayName ?? "未选择";
                 var row = SettingsLine(title, Text(value, 13), () => navigate("settings:"+title), true);
                 rows.Children.Add(row);
                 if (title != group.Pages[^1]) rows.Children.Add(Divider());

@@ -137,7 +137,7 @@ internal sealed partial class IntegrationPages
     {
         var page = new Page(); var host = Stack(12); page.Body.Spacing = 8; page.Body.Children.Add(host);
         if (Gate(page, true)) return Show(page);
-        var source = ViewingHistory.Source(App.Core?.Server); var tried = false;
+        var source = App.Core?.ViewingSource ?? "local"; var tried = false;
         async Task Pick()
         {
             var fields = Stack(10); var search = new TextBox { Header = "搜索关联条目", Text = media.SeriesTitle ?? media.Title }; var candidates = new ListView { SelectionMode = ListViewSelectionMode.Single, MaxHeight = 360 };

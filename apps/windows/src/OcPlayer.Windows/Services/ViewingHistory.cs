@@ -168,8 +168,30 @@ internal sealed class ViewingHistory(string directory)
             }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         }
     }
+    public void RemoveFileItems(string source, IReadOnlySet<string>? itemIds = null)
+    {
+        if (!source.StartsWith("file-library:", StringComparison.Ordinal)) throw new ArgumentException("Expected a file-library source.");
+        foreach (var actual in new[] { false, true })
+        {
+            var archive = Read(source, actual);
+            Write(archive with { Records = itemIds is null ? [] : archive.Records.Where(x => !itemIds.Contains(x.Media.Id)).ToArray() }, actual);
+        }
+    }
+    public async Task SynchronizeFiles(FileLibraryService files, string sourceId, CancellationToken token)
+    {
+        var source = "file-library:" + sourceId; var archive = Read(source); var now = DateTimeOffset.Now;
+        var items = await files.LeafItems(sourceId, null, token);
+        var records = items.Where(x => x.Progress is { Played: true } or { Completed: true }).Select(x =>
+        {
+            var date = DateTimeOffset.FromUnixTimeMilliseconds(checked((long)(x.Progress!.RecordedAt * 1000)));
+            return new ViewingRecord(x.ItemId, source, files.Project(x), date, null, true);
+        }).Where(x => x.WatchedAt >= archive.RecordedFrom && x.WatchedAt <= now.AddMinutes(5)).ToArray();
+        token.ThrowIfCancellationRequested();
+        Write(archive with { Records = records, SyncedAt = now }, false);
+    }
     public ViewingRecord[] Entries(string source) => Merge(Read(source).Records,
-        Read("local", true).Records.Concat(source == "local" ? [] : Read(source, true).Records), DateTimeOffset.Now);
+        source.StartsWith("file-library:", StringComparison.Ordinal) ? Read(source, true).Records
+        : Read("local", true).Records.Concat(source == "local" ? [] : Read(source, true).Records), DateTimeOffset.Now);
     internal static ViewingRecord[] Merge(IEnumerable<ViewingRecord> server, IEnumerable<ViewingRecord> actual, DateTimeOffset now)
     {
         static string Key(ViewingRecord row) => $"{row.Source}/{row.Media.Id}/{row.WatchedAt.LocalDateTime:yyyy-MM-dd}";

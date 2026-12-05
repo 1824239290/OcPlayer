@@ -310,6 +310,7 @@ public sealed partial class PlayerView
 
     private Uri? ComputeShareUri()
     {
+        if (_source?.ResourceLease is not null) return null;
         var value = _source?.Uri ?? _media.SourceUri;
         if (string.IsNullOrWhiteSpace(value)) return null;
         if (File.Exists(value)) return new Uri(Path.GetFullPath(value));

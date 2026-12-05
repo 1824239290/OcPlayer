@@ -126,8 +126,26 @@ public sealed class OcpFileLibrary(OcpCoreClient client)
         => (await Invoke<BindResult>("library.match.bind", new { sourceId, itemId, inputVersion, tmdbId }, cancellation).ConfigureAwait(false)).Item;
     public async Task UnbindAsync(string sourceId, string itemId, CancellationToken cancellation = default)
         => _ = await Invoke<JsonElement>("library.match.unbind", new { sourceId, itemId }, cancellation).ConfigureAwait(false);
-    public Task<FileLibraryPlayback> PreparePlaybackAsync(string sourceId, string itemId, string assetId, CancellationToken cancellation = default)
-        => Invoke<FileLibraryPlayback>("library.playback.prepare", new { sourceId, itemId, assetId }, cancellation);
+    public async Task<FileLibraryPlayback> PreparePlaybackAsync(string sourceId, string itemId, string assetId, CancellationToken cancellation = default)
+    {
+        var json = JsonSerializer.Serialize(new { sourceId, itemId, assetId }, Json);
+        var response = await client.CallJSONPreservingResultAsync("library.playback.prepare", json, cancellation).ConfigureAwait(false);
+        return await CompletePlaybackPreparationAsync(response, cancellation).ConfigureAwait(false);
+    }
+
+    internal async Task<FileLibraryPlayback> CompletePlaybackPreparationAsync(OcpResponse response, CancellationToken cancellation)
+    {
+        if (cancellation.IsCancellationRequested)
+        {
+            if (response.Ok && response.Data.TryGetProperty("leaseId", out var value) && value.GetString() is { } leaseId)
+            {
+                try { await ReleasePlaybackAsync(leaseId).ConfigureAwait(false); }
+                catch (ObjectDisposedException) { }
+            }
+            cancellation.ThrowIfCancellationRequested();
+        }
+        return Decode<FileLibraryPlayback>(response, cancellation);
+    }
     public async Task<bool> RecordProgressAsync(FileLibraryProgress progress, CancellationToken cancellation = default)
         => (await Invoke<ProgressResult>("library.progress.record", progress, cancellation).ConfigureAwait(false)).Accepted;
     public async Task<FileLibraryProgress?> ProgressAsync(string sourceId, string itemId, CancellationToken cancellation = default)
@@ -139,6 +157,10 @@ public sealed class OcpFileLibrary(OcpCoreClient client)
     private async Task<T> Invoke<T>(string method, object input, CancellationToken cancellation)
     {
         var response = await client.CallJSONAsync(method, JsonSerializer.Serialize(input, Json), cancellation).ConfigureAwait(false);
+        return Decode<T>(response, cancellation);
+    }
+    private static T Decode<T>(OcpResponse response, CancellationToken cancellation)
+    {
         if (response.Code == 1003) throw new OperationCanceledException(cancellation);
         if (!response.Ok) throw new InvalidOperationException(response.Message);
         return response.DecodeData<T>(Json) ?? throw new JsonException("Core returned an empty file-library payload");

@@ -50,6 +50,7 @@ public sealed partial class MainWindow
     private async void Player_RetryRequested(object? sender, EventArgs args)
     {
         if (_playingMedia is not { } media || _player is null) return;
+        if (media.FileSourceId is not null) { await PrepareFilePlayback(media, _playingEpisode, true); return; }
         if (media.SourceUri is null && App.Core?.Server is { } server) { _sourceAttempt = 0; await PrepareServerPlayback(media, _playingEpisode, server, true); }
         else _player.RetryPlayback(_playingSource is { } source ? source with { ResumeSeconds = _player.PositionSeconds } : null);
     }
@@ -67,7 +68,7 @@ public sealed partial class MainWindow
         bool Current() => _player == player && ReferenceEquals(_playingSource, source) && ReferenceEquals(_playPrepare, preparation) && !_closing;
         if (App.Core is { } core && media.Kind == "series")
         {
-            var sync = core.Integrations.MarkLinkedEpisodeWatched(ViewingHistory.Source(core.Server), media, episode, CancellationToken.None);
+            var sync = core.Integrations.MarkLinkedEpisodeWatched(core.ViewingSource, media, episode, CancellationToken.None);
             core.TrackReports(SafeSync(sync));
         }
         var result = _nextEpisode is { } pending ? await pending : new NextEpisodeResult(null);
@@ -75,13 +76,18 @@ public sealed partial class MainWindow
         if (result.Failed && App.Core?.Server is { } retryServer && preparation is not null)
             result = await PrefetchNext(retryServer, media, episode, preparation.Token);
         if (!Current()) return;
+        if (result.Failed && media.FileSourceId is not null && App.Core is { } fileCore && preparation is not null)
+            result = await PrefetchFileNext(fileCore.FileLibrary, media, episode, preparation.Token);
+        if (!Current()) return;
         if (result.Failed)
         {
             player.ShowPreparationFailure("当前集已播放完，暂时无法查询下一集。可以重试当前集，或返回剧集页选择下一集。");
             return;
         }
         var next = result.Next;
-        if (next is { } candidate && App.Core?.Server is { } server)
+        if (next is { } fileCandidate && media.FileSourceId is not null)
+        { _model.SelectedMedia = fileCandidate.Media; _model.SelectedEpisode = fileCandidate.Episode; await PrepareFilePlayback(fileCandidate.Media, fileCandidate.Episode); }
+        else if (next is { } candidate && App.Core?.Server is { } server)
         { _model.SelectedMedia = candidate.Media; _model.SelectedEpisode = candidate.Episode; await PrepareServerPlayback(candidate.Media, candidate.Episode, server); }
         else DismissPlayer();
     }
