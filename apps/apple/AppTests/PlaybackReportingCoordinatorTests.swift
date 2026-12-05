@@ -538,6 +538,45 @@ final class PlaybackReportingCoordinatorTests: XCTestCase {
         reporter.resumeStoppedReport()
     }
 
+    @MainActor
+    func testLateProgressIsCorrectedByFinalStoppedReport() async {
+        PlaybackReportingCoordinator.reportTimeout = .milliseconds(40)
+        let source = TestPlaybackStateSource(snapshot: .active(position: 12))
+        let reporter = TestPlaybackReporter()
+        reporter.shouldSuspendProgress = true
+        let coordinator = PlaybackReportingCoordinator(stateSource: source, heartbeatInterval: .seconds(60))
+
+        coordinator.start(
+            reporter: reporter,
+            context: PlaybackSessionContext(itemID: "movie-late-progress"),
+            requestID: UUID(),
+            resumeSeconds: nil,
+            onTerminal: { _ in }
+        )
+        await waitUntil { reporter.events.count == 1 }
+
+        let progress = coordinator.reportBackgroundSnapshot()?.task
+        await progress?.value
+        XCTAssertTrue(reporter.isProgressSuspended)
+
+        source.snapshot = .active(position: 95)
+        await coordinator.stop()?.value
+        XCTAssertEqual(reporter.events.filter(\.isStopped).count, 1)
+
+        reporter.resumeProgressReport()
+        let repair = coordinator.lateReportRepairTask()
+        XCTAssertNotNil(repair, "迟到的 Progress 必须触发最终 Stopped 补报")
+        await repair?.value
+
+        XCTAssertEqual(
+            reporter.events.filter(\.isStopped),
+            [
+                .stopped(itemID: "movie-late-progress", position: 95),
+                .stopped(itemID: "movie-late-progress", position: 95),
+            ]
+        )
+    }
+
     /// 合作的上报（正常返回）不该等满超时。
     @MainActor
     func testCooperativeReportReturnsImmediately() async {
@@ -646,6 +685,9 @@ private final class TestPlaybackReporter: PlaybackReporting {
     var shouldSuspendStop = false
     private(set) var isStopSuspended = false
     private var stoppedContinuation: CheckedContinuation<Void, Never>?
+    var shouldSuspendProgress = false
+    private(set) var isProgressSuspended = false
+    private var progressContinuation: CheckedContinuation<Void, Never>?
 
     func reportPlaybackStart(
         context: PlaybackSessionContext,
@@ -664,6 +706,10 @@ private final class TestPlaybackReporter: PlaybackReporting {
             position: positionSeconds,
             isPaused: isPaused
         ))
+        guard shouldSuspendProgress else { return }
+        isProgressSuspended = true
+        await withCheckedContinuation { progressContinuation = $0 }
+        isProgressSuspended = false
     }
 
     func reportPlaybackStopped(
@@ -681,6 +727,12 @@ private final class TestPlaybackReporter: PlaybackReporting {
         shouldSuspendStop = false
         stoppedContinuation?.resume()
         stoppedContinuation = nil
+    }
+
+    func resumeProgressReport() {
+        shouldSuspendProgress = false
+        progressContinuation?.resume()
+        progressContinuation = nil
     }
 }
 

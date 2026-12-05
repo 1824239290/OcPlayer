@@ -6,6 +6,8 @@
 
 ### 改动
 
+- **修复电影播完返回详情页后进度回退**（2026-12-05）。Jellyfin 已收到片尾的最终 `PlaybackStopped`，但超时后仍在运行的旧 `PlaybackStart` / `PlaybackProgress` 请求可能迟到并覆盖最终位置。协调器现在追踪这类迟到请求，完成后补报最终 `Stopped` 并刷新详情；超时的 `Stopped` 自身不阻塞退出刷新。回归入口：`PlaybackReportingCoordinatorTests.testLateProgressIsCorrectedByFinalStoppedReport`、`StoppedProgressRegressionTests`。
+
 - **补全 iOS 配置导入的文件提供器交付阶段**（2026-12-01）。配置选择器显式使用 `asCopy: true`，先取得应用可读的副本再校验恢复，不再为一次性读取请求原地打开云端文件。补上选择器导入模式回归，记录选择器显示、文件交付和读取校验阶段，便于区分「选择器尚未交付文件」与「文件内容校验失败」；日志不记录配置正文或凭据。
 
 - **修复 iOS 配置备份导入失败或选完文件没有反应**（2026-12-01）。iOS 原生文件选择器关闭完成、备份读取成功后才呈现恢复确认，避免确认框与尚未关闭的选择器冲突；导入改用带沙盒授权的文件协调读取，并在后台等待 iCloud / 第三方文件提供器提交内容。兼容提供器把 JSON 标记为普通数据的情况，读取上限为 8 MiB，避免误选媒体文件时整文件载入内存；仍按原备份格式校验、由用户确认后覆盖，导出继续使用 `.json`。回归入口：`ConfigBackupTests`、`CoreSettingsBackupParityTests`、iOS `ConfigBackupPresentationTests`。
