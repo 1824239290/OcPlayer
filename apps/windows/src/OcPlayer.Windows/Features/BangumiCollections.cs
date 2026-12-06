@@ -29,7 +29,7 @@ internal sealed partial class IntegrationPages
                 var total = Math.Max(main.Length, TotalEpisodes(subject)); var seen = episodes is not null ? main.Count(x => ViewingIntegrations.EpisodeStatus(x) == 2) : Json.Number(Interest(raw), "epStatus", Json.Number(Interest(raw), "ep_status"));
                 var summary = new Grid { ColumnSpacing = 12 }; summary.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); summary.ColumnDefinitions.Add(new ColumnDefinition());
                 summary.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                var artwork = DashboardRow(DashboardArtwork(Cover(subject), 56, 84, 6), () => navigate("viewing:subject:" + id), "Bangumi 在看条目 " + id); artwork.Padding = new Thickness(0); summary.Children.Add(artwork);
+                var artwork = DashboardRow(DashboardArtwork(Cover(subject), 56, 84, 6), () => navigate("viewing:subject:" + id), "Bangumi 在看条目 " + id); artwork.Padding = new Thickness(0); KeepCardBackgroundTransparent(artwork); summary.Children.Add(artwork);
                 var info = new Grid(); info.RowDefinitions.Add(new RowDefinition()); info.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
                 var names = Stack(3); names.Children.Add(DashboardLabel(Json.Title(subject), 14, true)); var original = DashboardMuted(Json.Text(subject, "name"), 11); original.MaxLines = 1; original.TextTrimming = TextTrimming.CharacterEllipsis; names.Children.Add(original);
                 var nameLink = DashboardRow(names, () => navigate("viewing:subject:" + id), "Bangumi 在看标题 " + id); nameLink.Padding = new Thickness(0); nameLink.VerticalAlignment = VerticalAlignment.Top; info.Children.Add(nameLink);
@@ -241,7 +241,7 @@ internal sealed partial class IntegrationPages
                 foreach (var raw in rows.GetValueOrDefault(selected, []).Take(12))
                 {
                     var subject = Json.Subject(raw); var content = Stack(6); var art = DashboardArtwork(Cover(subject), 84, 126, 7); if (kind is 4 or 3 && art.Child is Image image) image.Stretch = Stretch.Uniform; content.Children.Add(art);
-                    var title = DashboardLabel(Json.Title(subject), 11); content.Children.Add(title); var button = DashboardRow(content, () => navigate("viewing:subject:" + SubjectId(raw)), $"Bangumi 主页条目 {SubjectId(raw)}"); button.Width = 84; button.Padding = new Thickness(0); posters.Children.Add(button);
+                    var title = DashboardLabel(Json.Title(subject), 11); content.Children.Add(title); var button = DashboardRow(content, () => navigate("viewing:subject:" + SubjectId(raw)), $"Bangumi 主页条目 {SubjectId(raw)}"); button.Width = 84; button.Padding = new Thickness(0); KeepCardBackgroundTransparent(button); posters.Children.Add(button);
                 }
                 if (posters.Children.Count == 0) rail.Children.Add(DashboardEmpty("此分类暂无收藏")); else rail.Children.Add(new HorizontalMediaRail(posters, label, 24));
             }

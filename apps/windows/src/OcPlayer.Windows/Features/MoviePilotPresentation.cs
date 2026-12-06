@@ -149,6 +149,7 @@ internal sealed partial class IntegrationPages
         stack.Children.Add(DashboardMuted(hasProgress ? $"已下 {downloaded:0}/{total:0} 集（缺 {lack:0}）" : MoviePilotPolicies.IsMovie(item) ? "电影" : "剧集", 11));
         var button = new Button { Content = stack, Tag = item, Padding = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Top, Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(8) };
+        KeepCardBackgroundTransparent(button);
         MpName(button, "MoviePilot 订阅 " + Json.Title(item)); button.Click += (_, _) => navigate(ResourceRoute(item));
         button.SizeChanged += (_, _) => poster.Height = Math.Max(1, button.ActualWidth) * 1.5;
         var menu = new MenuFlyout(); MpMenuAction(menu, page, "编辑订阅设置", "\uE70F", () => EditSubscription(page, item, true));

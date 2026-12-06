@@ -58,6 +58,7 @@ internal sealed partial class DemoPages
     {
         var root = Stack(12); root.Children.Add(Text("合集内容", 20, true));
         var items = (media.Members ?? []).ToList(); var list = new GridView { SelectionMode = ListViewSelectionMode.None, IsItemClickEnabled = true, MaxHeight = 600 };
+        KeepCardBackgroundTransparent(list);
         var count = Muted(""); var more = new Button { Content = "加载更多" }; var status = Muted(""); var start = items.Count;
         void Render()
         {

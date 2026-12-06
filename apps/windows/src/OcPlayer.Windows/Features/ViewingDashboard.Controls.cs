@@ -121,7 +121,7 @@ internal sealed partial class IntegrationPages
         var title = Text(Json.Title(subject), 12, true); title.MaxLines = 2; title.TextTrimming = TextTrimming.CharacterEllipsis; stack.Children.Add(title);
         stack.Children.Add(DashboardMuted(time?.LocalDateTime.ToString("HH:mm 更新") ?? "时间待定", 10));
         var button = DashboardRow(stack, () => navigate("viewing:subject:" + Json.Number(subject, "id")), Json.Title(subject) + " 更新安排");
-        button.Width = 92; button.Padding = new Thickness(0); return button;
+        button.Width = 92; button.Padding = new Thickness(0); KeepCardBackgroundTransparent(button); return button;
     }
     private UIElement DashboardMediaRow(Page page, DemoMedia media)
     {
