@@ -368,13 +368,13 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
     public async Task<DemoMedia?> CachedDetail(DemoMedia media, string? seasonId = null, CancellationToken token = default) => (await _cache.ReadAsync<DemoMedia>("detail:" + media.Id + ":" + seasonId, token))?.Value;
     public Task CacheDetail(DemoMedia input, DemoMedia value, long revision, string? seasonId = null) =>
         _cache.SaveAsync("detail:" + input.Id + ":" + seasonId, value with { DetailWarning = null }, revision);
-    public async Task<DemoMedia> Detail(DemoMedia media, CancellationToken token, string? seasonId = null, bool cacheResult = true)
+    public async Task<DemoMedia> Detail(DemoMedia media, CancellationToken token, string? seasonId = null, bool cacheResult = true, bool includeSimilar = true)
     {
         var key = "detail:" + media.Id + ":" + seasonId;
         var cacheRevision = CacheRevision;
         try
         {
-            var value = await FetchDetail(media, token, seasonId);
+            var value = await FetchDetail(media, token, seasonId, includeSimilar);
             if (cacheResult) await _cache.SaveAsync(key, value, cacheRevision);
             return value;
         }
@@ -388,7 +388,13 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
             throw;
         }
     }
-    private async Task<DemoMedia> FetchDetail(DemoMedia media, CancellationToken token, string? seasonId)
+    public async Task<DemoMedia[]> Similar(DemoMedia media, CancellationToken token)
+    {
+        if (media.Kind == "boxSet") return [];
+        var similar = await Request("browse.similar", new { itemId = media.Id, limit = 12 }, token);
+        return similar.GetProperty("items").EnumerateArray().Select(Project).ToArray();
+    }
+    private async Task<DemoMedia> FetchDetail(DemoMedia media, CancellationToken token, string? seasonId, bool includeSimilar)
     {
         var detail = await Request("browse.detail", new { itemId = media.Id }, token);
         var projected = Project(detail);
@@ -400,7 +406,7 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
             seasonId ??= entry.Kind == "season" ? entry.Id : entry.SeasonId ?? media.SeasonId;
             projected = Project(await Request("browse.detail", new { itemId = seriesId }, token));
         }
-        var similarTask = projected.Kind != "boxSet" ? Request("browse.similar", new { itemId = projected.Id, limit = 12 }, token) : null;
+        var similarTask = includeSimilar && projected.Kind != "boxSet" ? Similar(projected, token) : null;
         _ = similarTask?.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
         if (projected.Kind == "series")
         {
@@ -468,8 +474,7 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         {
             try
             {
-                var similar = await similarTask;
-                projected = projected with { Similar = similar.GetProperty("items").EnumerateArray().Select(Project).ToArray() };
+                projected = projected with { Similar = await similarTask };
             }
             catch (ServerConnectionException ex) when (ex is not ServerAuthenticationException) { projected = projected with { DetailWarning = "类似推荐加载失败，可刷新重试。" }; }
         }
