@@ -21,17 +21,12 @@ internal sealed class MediaLibraryGrid : GridView
         </ItemsPanelTemplate>
         """);
 
-    private static readonly Style SharedItemContainerStyle = new(typeof(GridViewItem))
-    {
-        Setters =
-        {
-            new Setter(Control.PaddingProperty, new Thickness(12, 8, 12, 16)),
-            new Setter(FrameworkElement.MarginProperty, new Thickness(0)),
-            new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch),
-            new Setter(Control.VerticalContentAlignmentProperty, VerticalAlignment.Stretch),
-            new Setter(Control.CornerRadiusProperty, new CornerRadius(8))
-        }
-    };
+    private static readonly Style SharedItemContainerStyle = DemoUi.CreateTransparentGridViewItemStyle(
+        new Setter(Control.PaddingProperty, new Thickness(12, 8, 12, 16)),
+        new Setter(FrameworkElement.MarginProperty, new Thickness(0)),
+        new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch),
+        new Setter(Control.VerticalContentAlignmentProperty, VerticalAlignment.Stretch),
+        new Setter(Control.CornerRadiusProperty, new CornerRadius(8)));
 
     private static readonly DataTemplate SharedItemTemplate = (DataTemplate)XamlReader.Load("""
         <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">

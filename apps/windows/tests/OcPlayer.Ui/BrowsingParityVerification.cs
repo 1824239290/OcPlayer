@@ -31,6 +31,24 @@ public sealed partial class MainWindow
             async Task Settle() { for (var i = 0; i < 50 && _transitions.IsTransitioning; i++) await Task.Delay(50); PageHost.UpdateLayout(); Check(!_transitions.IsTransitioning, "route transition finishes before inspecting controls"); }
             async Task Refresh(string route) { Navigate(route); await Task.Delay(120); await Settle(); }
             void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
+            static bool IsTransparentBrush(Brush? brush) => brush is SolidColorBrush solid && solid.Color.A == 0;
+            bool HasTransparentCardHover(Button button)
+            {
+                var presenter = Walk(button).OfType<ContentPresenter>().FirstOrDefault();
+                if (presenter is null) return false;
+                var hover = VisualStateManager.GoToState(button, "PointerOver", false) && IsTransparentBrush(presenter.Background);
+                var pressed = VisualStateManager.GoToState(button, "Pressed", false) && IsTransparentBrush(presenter.Background);
+                VisualStateManager.GoToState(button, "Normal", false);
+                return hover && pressed;
+            }
+            bool HasTransparentGridHover(GridViewItem item)
+            {
+                var presenter = Walk(item).OfType<Microsoft.UI.Xaml.Controls.Primitives.ListViewItemPresenter>().FirstOrDefault();
+                return presenter is not null
+                    && IsTransparentBrush(presenter.PointerOverBackground)
+                    && IsTransparentBrush(presenter.PressedBackground)
+                    && IsTransparentBrush(presenter.PointerOverBorderBrush);
+            }
             try
             {
                 _transitions.SetAnimationsEnabled(false);
@@ -40,6 +58,10 @@ public sealed partial class MainWindow
                 Check(Walk(PageHost).OfType<ProgressBar>().Any(x => x.IsIndeterminate), "home refresh exposes a busy indicator"); _model.HomeLoading = false;
                 var homeBeforeRefresh = _transitions.Content;
                 var homeImages = Walk(PageHost).OfType<Image>().ToArray();
+                var homeLibraryCard = Walk(PageHost).OfType<Controls.LibraryCard>().First();
+                var homeStillCard = Walk(PageHost).OfType<Button>().First(x => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(x).EndsWith("，查看详情"));
+                Check(HasTransparentCardHover(homeLibraryCard) && HasTransparentCardHover(homeStillCard),
+                    "home library and still cards keep hover and pressed backgrounds transparent");
                 RefreshHomePage(); await Task.Delay(80);
                 Check(ReferenceEquals(homeBeforeRefresh, _transitions.Content)
                     && homeImages.SequenceEqual(Walk(PageHost).OfType<Image>()), "home busy-state refresh preserves the page and its image controls");
@@ -52,6 +74,7 @@ public sealed partial class MainWindow
                 gridScroll.ChangeView(null, 500, null, true); await Task.Delay(100);
                 var offset = gridScroll.VerticalOffset;
                 var visible = Walk(grid).OfType<GridViewItem>().First(x => x.ActualHeight > 0);
+                Check(HasTransparentGridHover(visible), "media library grid cards keep hover and pressed backgrounds and border transparent");
                 grid.SyncItems(catalog.Select(x => x with { }).ToArray()); PageHost.UpdateLayout();
                 Check(grid.Items.Count == 180 && Math.Abs(gridScroll.VerticalOffset - offset) < 1
                     && Walk(grid).Contains(visible), "equivalent library refresh preserves realized containers and the scroll offset");
@@ -82,6 +105,8 @@ public sealed partial class MainWindow
                 Check(Walk(PageHost).OfType<Button>().Any(x => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(x) == "分集排序：倒序"), "episode direction toggle renders descending control");
                 await Refresh("detail-info");
                 Check(Texts().Contains("简介65"), "second detail page uses selected episode overview");
+                var recommendationCard = Walk(PageHost).OfType<Button>().First(x => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(x).EndsWith("，查看详情"));
+                Check(HasTransparentCardHover(recommendationCard), "detail recommendation media cards keep hover and pressed backgrounds transparent");
                 var restored = new ViewModels.DemoViewModel(); Check(restored.EpisodesDescending, "new view-model restores episode order");
                 _model.ThemeMode = "light"; SetTheme(false); await Task.Delay(150); Check(Root.RequestedTheme == ElementTheme.Light, "manual light theme is applied");
                 await Refresh("home");
@@ -89,6 +114,9 @@ public sealed partial class MainWindow
                     .Where(x => x.Foreground is SolidColorBrush b && b.Color.R + b.Color.G + b.Color.B > 500 && x.ActualWidth > 0 && x.Text.Length > 0)
                     .Select(x => x.Text).ToArray();
                 Check(whiteHomeTexts.Length == 0, "light theme home contains no white foreground text: " + string.Join(", ", whiteHomeTexts));
+                await Refresh("library");
+                var lightLibraryCard = Walk(PageHost).OfType<GridViewItem>().First(x => x.ActualHeight > 0);
+                Check(HasTransparentGridHover(lightLibraryCard), "light theme media library cards keep hover and pressed backgrounds and border transparent");
                 await Refresh("detail");
                 var whiteDetailTexts = Walk(PageHost).OfType<TextBlock>()
                     .Where(x => x.Foreground is SolidColorBrush b && b.Color.R + b.Color.G + b.Color.B > 500 && x.ActualWidth > 0 && x.Text.Length > 0)

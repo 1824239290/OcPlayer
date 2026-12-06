@@ -2,6 +2,7 @@ using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using OcPlayer.Windows.Preview;
@@ -93,6 +94,66 @@ internal static class DemoUi
         grid.Children.Add(Image(media.PosterPath, decodePixelWidth: (int)Math.Ceiling(height / 1.5)));
         return new Border { CornerRadius = new CornerRadius(10), Child = grid };
     }
+    private static ControlTemplate? _transparentGridViewItemTemplate;
+    private static Style? _transparentGridViewItemStyle;
+    private static ControlTemplate TransparentGridViewItemTemplate => _transparentGridViewItemTemplate ??= (ControlTemplate)XamlReader.Load("""
+        <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                         TargetType="GridViewItem">
+            <ListViewItemPresenter
+                x:Name="Root"
+                ContentTransitions="{TemplateBinding ContentTransitions}"
+                Control.IsTemplateFocusTarget="True"
+                FocusVisualMargin="{TemplateBinding FocusVisualMargin}"
+                FocusVisualPrimaryBrush="{TemplateBinding FocusVisualPrimaryBrush}"
+                FocusVisualPrimaryThickness="{TemplateBinding FocusVisualPrimaryThickness}"
+                FocusVisualSecondaryBrush="{TemplateBinding FocusVisualSecondaryBrush}"
+                FocusVisualSecondaryThickness="{TemplateBinding FocusVisualSecondaryThickness}"
+                FocusBorderBrush="{ThemeResource GridViewItemFocusBorderBrush}"
+                PlaceholderBackground="{ThemeResource GridViewItemPlaceholderBackground}"
+                PointerOverBackground="Transparent"
+                PointerOverForeground="{ThemeResource GridViewItemForegroundPointerOver}"
+                PressedBackground="Transparent"
+                PointerOverBorderBrush="Transparent"
+                SelectedBackground="Transparent"
+                SelectedPointerOverBackground="Transparent"
+                SelectedPressedBackground="Transparent"
+                DisabledOpacity="{ThemeResource ListViewItemDisabledThemeOpacity}"
+                HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                ContentMargin="{TemplateBinding Padding}"
+                CornerRadius="{TemplateBinding CornerRadius}" />
+        </ControlTemplate>
+        """);
+    private static Style? DefaultGridViewItemBaseStyle() =>
+        Application.Current.Resources.TryGetValue("DefaultGridViewItemStyle", out var style) ? style as Style : null;
+    private static Style TransparentGridViewItemStyle => _transparentGridViewItemStyle ??= CreateTransparentGridViewItemStyle();
+    public static Style CreateTransparentGridViewItemStyle(params Setter[] setters)
+    {
+        var style = new Style(typeof(GridViewItem))
+        {
+            BasedOn = DefaultGridViewItemBaseStyle()
+        };
+        foreach (var setter in setters) style.Setters.Add(setter);
+        style.Setters.Add(new Setter(Control.TemplateProperty, TransparentGridViewItemTemplate));
+        return style;
+    }
+    public static void KeepCardBackgroundTransparent(Button button)
+    {
+        // Native buttons paint PointerOver/Pressed backgrounds across the whole
+        // control, including caption text below artwork and behind rounded corners.
+        var transparent = new SolidColorBrush(Colors.Transparent);
+        button.Resources["ButtonBackgroundPointerOver"] = transparent;
+        button.Resources["ButtonBackgroundPressed"] = transparent;
+        button.Resources["ButtonBorderBrushPointerOver"] = transparent;
+        button.Resources["ButtonBorderBrushPressed"] = transparent;
+    }
+    public static void KeepCardBackgroundTransparent(GridView grid)
+    {
+        // Native GridViewItem presenters paint hover/pressed fill and border
+        // over the entire container, including outer padding and captions.
+        grid.ItemContainerStyle = TransparentGridViewItemStyle;
+    }
     public static Button MediaCard(DemoMedia media, Action<DemoMedia> open, double width = 174)
     {
         var stack = Stack(8);
@@ -104,6 +165,7 @@ internal static class DemoUi
         stack.Children.Add(Muted(media.Subtitle, 12));
         var button = new Button { Content = stack, Width = width, Padding = new Thickness(0), Background = new SolidColorBrush(Colors.Transparent),
             BorderThickness = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        KeepCardBackgroundTransparent(button);
         AutomationProperties.SetName(button, $"{media.Title}，{media.Subtitle}，查看详情");
         button.Click += (_, _) => open(media);
         HoverScaleEffect.Attach(button);
@@ -118,6 +180,7 @@ internal static class DemoUi
         var artwork = new Button { Content = new Border { Child = image, CornerRadius = new CornerRadius(10) },
             Padding = new Thickness(0), BorderThickness = new Thickness(0), Background = new SolidColorBrush(Colors.Transparent),
             HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        KeepCardBackgroundTransparent(artwork);
         AutomationProperties.SetName(artwork, $"{media.Title}，查看详情");
         artwork.Click += (_, _) => open(media);
         stack.Children.Add(artwork);
