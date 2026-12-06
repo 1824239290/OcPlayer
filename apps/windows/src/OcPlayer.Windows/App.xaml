@@ -15,12 +15,6 @@
                     <SolidColorBrush x:Key="DashboardCardBorderBrush" Color="#26FFFFFF" />
                     <SolidColorBrush x:Key="BangumiWatchedBackgroundBrush" Color="#2EFFFFFF" />
                     <SolidColorBrush x:Key="BangumiWatchedBorderBrush" Color="#55FFFFFF" />
-                    <LinearGradientBrush x:Key="OcHeaderScrimBrush" StartPoint="0,0" EndPoint="0,1">
-                        <GradientStop Color="#B8000000" Offset="0" />
-                        <GradientStop Color="#8C000000" Offset="0.4" />
-                        <GradientStop Color="#30000000" Offset="0.75" />
-                        <GradientStop Color="#00000000" Offset="1" />
-                    </LinearGradientBrush>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Light">
                     <SolidColorBrush x:Key="WindowCaptionBackground" Color="Transparent" />
@@ -29,12 +23,6 @@
                     <SolidColorBrush x:Key="DashboardCardBorderBrush" Color="#20000000" />
                     <SolidColorBrush x:Key="BangumiWatchedBackgroundBrush" Color="#10000000" />
                     <SolidColorBrush x:Key="BangumiWatchedBorderBrush" Color="#38000000" />
-                    <LinearGradientBrush x:Key="OcHeaderScrimBrush" StartPoint="0,0" EndPoint="0,1">
-                        <GradientStop Color="#CCFFFFFF" Offset="0" />
-                        <GradientStop Color="#A6FFFFFF" Offset="0.4" />
-                        <GradientStop Color="#40FFFFFF" Offset="0.75" />
-                        <GradientStop Color="#00FFFFFF" Offset="1" />
-                    </LinearGradientBrush>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="HighContrast">
                     <SolidColorBrush x:Key="WindowCaptionBackground" Color="Transparent" />
@@ -43,7 +31,6 @@
                     <SolidColorBrush x:Key="DashboardCardBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
                     <SolidColorBrush x:Key="BangumiWatchedBackgroundBrush" Color="{ThemeResource SystemColorHighlightColor}" />
                     <SolidColorBrush x:Key="BangumiWatchedBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
-                    <SolidColorBrush x:Key="OcHeaderScrimBrush" Color="{ThemeResource SystemColorWindowColor}" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
             <SolidColorBrush x:Key="OcAccentBrush" Color="#ECA66B" />

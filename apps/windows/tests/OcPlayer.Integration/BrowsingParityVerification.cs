@@ -40,6 +40,17 @@ internal static partial class Program
         File.WriteAllText(Path.Combine(data, "detail.json"), JsonSerializer.Serialize(detail));
         Assert(detail.SelectedSeasonId == "s1" && detail.InitialEpisodeNumber == 2 && detail.Episodes?.Single(x => x.Number == 2).Overview == "episode overview", "smart default skips specials and selects first unfinished regular episode with synopsis");
         Assert(detail.OfficialRating == "TV-14" && detail.Cast?.Single().Name == "Actor" && detail.Similar?.Single().Id == "similar", "detail projects real rating, cast and similar endpoint results");
+        var portrait = detail.Cast!.Single().Artwork;
+        Assert(portrait.Contains("/Items/actor/Images/Primary?") && portrait.Contains("maxWidth=360") && portrait.Contains("api_key=cache-secret") && !portrait.Contains("tag="),
+            "actor portrait uses its server ID and current authentication without requiring an image tag");
+        var portraitFile = await ImageDiskCache.Resolve(portrait);
+        Assert(File.Exists(portraitFile) && File.ReadAllBytes(portraitFile).SequenceEqual(BrowsingFixture.Portrait),
+            "actor portrait downloads successfully through the real image cache and authenticated server endpoint");
+        Assert((await server.CachedDetail(new DemoMedia("series", "Series", "", "", "", "", "", Kind: "series")))?.Cast?.Single().Artwork == portrait,
+            "cached actor portrait restores the current server authentication");
+        var noArtwork = server.Project(JsonSerializer.SerializeToElement(new { id = "no-artwork", name = "No artwork", kind = "movie", cast = new[] { new { id = "", name = "Unknown actor", kind = "Actor" } } }));
+        Assert(noArtwork.Artwork.Length == 0 && noArtwork.BackdropArtwork.Length == 0 && noArtwork.Cast!.Single().Artwork.Length == 0,
+            "untagged portrait support does not invent missing media artwork or request a person with an empty ID");
         var detailInput = new DemoMedia("series", "Series", "", "", "", "", "", Kind: "series");
         fixture.DetailName = "refreshed-series";
         var refreshedDetail = await server.Detail(detailInput, default);
@@ -90,6 +101,7 @@ internal static partial class Program
 
     private sealed class BrowsingFixture : IDisposable
     {
+        public static readonly byte[] Portrait = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aavsAAAAASUVORK5CYII=");
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource _stop = new();
         public string Url { get; }
@@ -119,6 +131,12 @@ internal static partial class Program
                 while (await reader.ReadLineAsync(_stop.Token) is { Length: > 0 }) { }
                 var uri = new Uri(Url + target); var path = uri.AbsolutePath; int status = 200; object body;
                 var query = uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Split('=', 2)).GroupBy(x => x[0].ToLowerInvariant()).ToDictionary(x => x.Key, x => Uri.UnescapeDataString(x.First().Length > 1 ? x.First()[1] : ""));
+                if (path.EndsWith("/Items/actor/Images/Primary") && query.GetValueOrDefault("api_key") == "cache-secret")
+                {
+                    await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {Portrait.Length}\r\nConnection: close\r\n\r\n"), _stop.Token);
+                    await stream.WriteAsync(Portrait, _stop.Token);
+                    return;
+                }
                 if (path.EndsWith("/Views") || path.EndsWith("/UserViews")) body = new { Items = new[] { new { Id = "movies", Name = "Movies", CollectionType = "movies", ImageTags = new { Primary = "cover" } }, new { Id = "tv", Name = "TV", CollectionType = "tvshows", ImageTags = new { Primary = "cover" } }, new { Id = "boxes", Name = "Boxes", CollectionType = "boxsets", ImageTags = new { Primary = "cover" } } } };
                 else if (path.EndsWith("/Resume")) body = new { Items = new[] { Item("resume") } };
                 else if (path.EndsWith("/Latest")) body = new[] { Item("latest") };
