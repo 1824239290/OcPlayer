@@ -584,7 +584,7 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
             TmdbId: long.TryParse(NullableString(item, "tmdbID"), out var tmdb) ? tmdb : null,
             OfficialRating: NullableString(item, "officialRating"),
             Cast: item.TryGetProperty("cast", out var cast) && cast.ValueKind == JsonValueKind.Array ? cast.EnumerateArray().Select(person =>
-                new DemoPerson(String(person, "name"), NullableString(person, "role") ?? String(person, "kind"), Image(String(person, "id"), "Primary", "", 360))).ToArray() : []);
+                new DemoPerson(String(person, "name"), NullableString(person, "role") ?? String(person, "kind"), Image(String(person, "id"), "Primary", null, 360, allowUntagged: true))).ToArray() : []);
     }
 
     private sealed record CachedImageBase(string Source, string Normalized);
@@ -602,11 +602,12 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         return normalized;
     }
 
-    private string Image(string id, string type, string? tag, int maxWidth = 1280)
+    private string Image(string id, string type, string? tag, int maxWidth = 1280, bool allowUntagged = false)
     {
-        if (string.IsNullOrWhiteSpace(tag)) return "";
+        if (string.IsNullOrWhiteSpace(id)) return "";
         if (Profile.Kind == "fnos")
         {
+            if (string.IsNullOrWhiteSpace(tag)) return "";
             var baseUrl = NormalizeFnOsAddress(ImageBaseUrl());
             if (!string.IsNullOrWhiteSpace(Profile.Token) && Uri.TryCreate(baseUrl, UriKind.Absolute, out var origin))
                 ImageDiskCache.RegisterOriginAuthorization(origin, Profile.Token, origin.AbsolutePath.TrimEnd('/') + "/api/v1/sys/img/");
@@ -616,7 +617,11 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
             var clean = trimmed.TrimStart('/');
             return maxWidth > 0 ? $"{baseUrl}/api/v1/sys/img/{clean}?w={maxWidth}" : $"{baseUrl}/api/v1/sys/img/{clean}";
         }
-        var url = $"{ImageBaseUrl()}/Items/{Uri.EscapeDataString(id)}/Images/{Uri.EscapeDataString(type)}?tag={Uri.EscapeDataString(tag)}&maxWidth={maxWidth}";
+        // Core's cast entries contain person IDs but no image tags. Jellyfin
+        // and Emby can serve these portraits by ID without probing media art.
+        if (string.IsNullOrWhiteSpace(tag) && !allowUntagged) return "";
+        var tagQuery = string.IsNullOrWhiteSpace(tag) ? "" : $"tag={Uri.EscapeDataString(tag)}&";
+        var url = $"{ImageBaseUrl()}/Items/{Uri.EscapeDataString(id)}/Images/{Uri.EscapeDataString(type)}?{tagQuery}maxWidth={maxWidth}";
         // BitmapImage cannot supply authentication headers. Keep the token in
         // the in-memory URL; profiles and images are never written to recent files.
         return string.IsNullOrEmpty(Profile.Token) ? url : url + "&api_key=" + Uri.EscapeDataString(Profile.Token);

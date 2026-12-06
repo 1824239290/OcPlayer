@@ -21,6 +21,10 @@ internal sealed class LibraryCard : Button
         Background = new SolidColorBrush(Colors.Transparent);
         BorderThickness = new Thickness(0);
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        // The native button changes its background in these states, including
+        // the caption area below the cover. Keep the whole card transparent.
+        Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(Colors.Transparent);
+        Resources["ButtonBackgroundPressed"] = new SolidColorBrush(Colors.Transparent);
 
         var content = Stack(0);
         content.Children.Add(Cover(library));

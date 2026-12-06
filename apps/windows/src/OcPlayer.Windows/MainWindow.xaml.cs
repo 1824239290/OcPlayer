@@ -195,7 +195,6 @@ public sealed partial class MainWindow : Window
         HeaderActions.Visibility = !serverConnectionPage && (route is "home" or "library") ? Visibility.Visible : Visibility.Collapsed;
         ViewingActions.Visibility = route == "viewing" ? Visibility.Visible : Visibility.Collapsed;
         NavGroup.Visibility = !serverConnectionPage && (route is "home" or "settings" or "viewing") ? Visibility.Visible : Visibility.Collapsed;
-        HeaderShade.Visibility = serverConnectionPage ? Visibility.Collapsed : Visibility.Visible;
         // When the focused back button disappears, keep focus on the selected section.
         // SelectionFollowsFocus would otherwise select the first (home) item on return.
         if (restoreNavigationFocus && NavGroup.Visibility == Visibility.Visible && MainNavigation.SelectedItem is Control navigationItem)

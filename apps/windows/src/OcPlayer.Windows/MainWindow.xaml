@@ -22,9 +22,6 @@
         <controls:AmbientBackdropView x:Name="Ambience" Grid.RowSpan="2" Visibility="Collapsed" />
         <!-- The viewport fills the window; the title bar floats above scrolling content. -->
         <Grid x:Name="PageHost" Grid.RowSpan="2" />
-        <!-- Keep the scrim inside the title-bar row so it cannot fade page content. -->
-        <Border x:Name="HeaderShade"
-                Background="{ThemeResource OcHeaderScrimBrush}" IsHitTestVisible="False" />
         <Grid x:Name="TitleBar" Background="Transparent" Margin="18,0,148,0" ColumnSpacing="12">
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
             <StackPanel x:Name="NavGroup" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left">
