@@ -57,7 +57,9 @@ internal static class ImageDiskCache
             if (!Inflight.TryGetValue(path, out var pending))
             {
                 var generation = _generation;
-                pending = new Lazy<Task<string>>(() => ResolveOrDownload(uri, directory, path, generation));
+                // Start the entire pipeline off the dispatcher, including cache
+                // maintenance and synchronous file metadata/rename operations.
+                pending = new Lazy<Task<string>>(() => Task.Run(() => ResolveOrDownload(uri, directory, path, generation)));
                 Inflight.Add(path, pending);
             }
             task = pending.Value;
@@ -159,7 +161,7 @@ internal static class ImageDiskCache
         try
         {
             try { await Task.WhenAll(pending); } catch (Exception) { /* Failed downloads cannot prevent deletion. */ }
-            CacheFiles.Clear(directory, x => x.Extension == ".image");
+            await Task.Run(() => CacheFiles.Clear(directory, x => x.Extension == ".image"));
         }
         finally { lock (Sync) _clearing = false; }
     }

@@ -134,10 +134,11 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         var url = NullableString(result, "url");
         UserAvatarUrl = url is null ? null : url + (url.Contains('?') ? "&" : "?") + "api_key=" + Uri.EscapeDataString(Profile.Token ?? "");
     }
-    public bool RestoreHome()
+    public async Task<bool> RestoreHome(CancellationToken token = default)
     {
         RegisterImageOrigins(Profile);
-        if (_cache.Read<HomeSnapshot>("home") is not { } cached) return false;
+        if (await _cache.ReadAsync<HomeSnapshot>("home", token) is not { } cached) return false;
+        token.ThrowIfCancellationRequested();
         ApplyHome(cached.Value); HomeUpdatedAt = cached.SavedAt; HomeWarning = $"正在显示缓存内容 · 更新于 {cached.SavedAt.LocalDateTime:g}"; return true;
     }
     private sealed record HomeSnapshot(MediaLibrary[] Libraries, DemoMedia[] Latest, DemoMedia[] Resume, DemoMedia[] NextUp);
@@ -282,7 +283,7 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         if (!Failed("nextUp")) { NextUp.Clear(); NextUp.AddRange(next); }
         NextUp.RemoveAll(x => Resume.Any(y => y.Id == x.Id));
         HomeUpdatedAt = DateTimeOffset.UtcNow;
-        _cache.Save("home", new HomeSnapshot(Libraries.ToArray(), Latest.ToArray(), Resume.ToArray(), NextUp.ToArray()), cacheRevision);
+        await _cache.SaveAsync("home", new HomeSnapshot(Libraries.ToArray(), Latest.ToArray(), Resume.ToArray(), NextUp.ToArray()), cacheRevision);
         try { await RefreshAvatar(token); } catch (ServerConnectionException) { }
         HomeWarning = failures.Length > 0 ? "部分首页栏目加载失败（" + string.Join("、", failures.Select(x => x.Name switch { "resume" => "继续观看", "latest" => "最近添加", "nextUp" => "接下来看", _ => x.Name })) + "），可点击刷新重试。" : null;
     }
@@ -325,8 +326,8 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         return (await BrowsePage(libraryId, query, settings, 0, token)).Items;
     }
     private static string BrowseKey(string? libraryId, string query, LibrarySortSettings settings) => "browse:" + JsonSerializer.Serialize(new { libraryId, query, settings });
-    public (BrowserPage Value, DateTimeOffset SavedAt)? CachedBrowse(string? libraryId, string query, LibrarySortSettings settings) => _cache.Read<BrowserPage>(BrowseKey(libraryId, query, settings));
-    public void CacheBrowse(string? libraryId, string query, LibrarySortSettings settings, BrowserPage page, long? revision = null) => _cache.Save(BrowseKey(libraryId, query, settings), page, revision);
+    public Task<(BrowserPage Value, DateTimeOffset SavedAt)?> CachedBrowse(string? libraryId, string query, LibrarySortSettings settings, CancellationToken token = default) => _cache.ReadAsync<BrowserPage>(BrowseKey(libraryId, query, settings), token);
+    public Task CacheBrowse(string? libraryId, string query, LibrarySortSettings settings, BrowserPage page, long? revision = null) => _cache.SaveAsync(BrowseKey(libraryId, query, settings), page, revision);
     public async Task<BrowserPage> BrowsePage(string? libraryId, string query, LibrarySortSettings settings, int start, CancellationToken token, bool collection = false)
     {
         const int limit = 60;
@@ -364,18 +365,22 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         return builder.Uri.AbsoluteUri;
     }
 
-    public DemoMedia? CachedDetail(DemoMedia media, string? seasonId = null) => _cache.Read<DemoMedia>("detail:" + media.Id + ":" + seasonId)?.Value;
-    public async Task<DemoMedia> Detail(DemoMedia media, CancellationToken token, string? seasonId = null)
+    public async Task<DemoMedia?> CachedDetail(DemoMedia media, string? seasonId = null, CancellationToken token = default) => (await _cache.ReadAsync<DemoMedia>("detail:" + media.Id + ":" + seasonId, token))?.Value;
+    public Task CacheDetail(DemoMedia input, DemoMedia value, long revision, string? seasonId = null) =>
+        _cache.SaveAsync("detail:" + input.Id + ":" + seasonId, value with { DetailWarning = null }, revision);
+    public async Task<DemoMedia> Detail(DemoMedia media, CancellationToken token, string? seasonId = null, bool cacheResult = true)
     {
         var key = "detail:" + media.Id + ":" + seasonId;
         var cacheRevision = CacheRevision;
         try
         {
-            var value = await FetchDetail(media, token, seasonId); _cache.Save(key, value, cacheRevision); return value;
+            var value = await FetchDetail(media, token, seasonId);
+            if (cacheResult) await _cache.SaveAsync(key, value, cacheRevision);
+            return value;
         }
         catch (ServerConnectionException ex) when (ex is not ServerAuthenticationException)
         {
-            if (_cache.Read<DemoMedia>(key) is { } cached)
+            if (await _cache.ReadAsync<DemoMedia>(key, token) is { } cached)
             {
                 AppDiagnostics.Write("debug", "详情缓存后台更新失败：" + ex.Message);
                 return cached.Value with { DetailWarning = null };
@@ -543,7 +548,7 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
     {
         if (media.Kind is not ("episode" or "season")) return media.Artwork;
         if (media.SeriesId is not { Length: > 0 } seriesId) return "";
-        var cached = CachedDetail(media);
+        var cached = await CachedDetail(media, token: token);
         if (cached is { Kind: "series", Artwork.Length: > 0 }) return cached.Artwork;
         return Project(await Request("browse.detail", new { itemId = seriesId }, token)).Artwork;
     }

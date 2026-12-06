@@ -54,7 +54,7 @@ internal sealed class PageTransitionVerification : Window
                 await Task.Delay(220);
                 Sample("route-exit", second, third);
                 Check(second.Opacity is > 0 and < 1 && third.Opacity == 0, "route keeps new content hidden during exit");
-                await Task.Delay(420);
+                await Task.Delay(300);
                 Sample("route-entry", second, third);
                 Check(second.Opacity == 0 && third.Opacity is > 0 and < 1, "route fades in after the outgoing page disappears");
                 await Task.Delay(400);
@@ -71,10 +71,10 @@ internal sealed class PageTransitionVerification : Window
 
                 var fourth = Page("Detail body");
                 transitions.Show(fourth, PageTransitionKind.DetailFlip);
-                await Task.Delay(520);
+                await Task.Delay(420);
                 Sample("detail-background-only", third, fourth);
                 Check(third.Opacity == 0 && fourth.Opacity == 0, "detail leaves a foreground-free interval for mask expansion");
-                await Task.Delay(260);
+                await Task.Delay(220);
                 Sample("detail-reveal", third, fourth);
                 Check(fourth.Opacity is > 0 and < 1 && !fourth.IsHitTestVisible, "detail body fades in while repeated input is blocked");
                 await Task.Delay(300);

@@ -64,6 +64,10 @@ internal static partial class Program
                 Assert(files.Libraries.Length == 2 && files.Latest.Length == 3, "file catalog projects movie and TV categories into the shared home presentation");
                 var movies = await files.Browse(localId, local.Library.LibraryId, "", new(), 0, token);
                 Assert(movies.Items.Length == 2 && movies.Items.All(x => x.FileSourceId == localId && x.SourceUri is null), "browse keeps stable source identities without persisting playback URLs");
+                var firstMovie = await files.Browse(localId, local.Library.LibraryId, "", new(), 0, token, limit: 1);
+                var visibleMovies = await files.Browse(localId, local.Library.LibraryId, "", new(), 0, token, limit: 120);
+                Assert(firstMovie.Items.Length == 1 && firstMovie.HasMore && visibleMovies.Items.Select(x => x.Id).SequenceEqual(movies.Items.Select(x => x.Id)),
+                    "file-library refresh can request the retained visible range instead of resetting to the default page size");
                 var movie = movies.Items[0]; movieId = movie.Id;
                 var resolved = await files.Resolve(movie, 1, null, token);
                 Assert(File.Exists(resolved.Uri) && resolved.FileLibrarySourceId == localId && resolved.Report is null, "local resolution produces an existing Windows path and no media-server report");

@@ -38,6 +38,27 @@ public sealed partial class MainWindow
                 Check(Texts().Contains("首页栏目都已关闭") && Walk(PageHost).OfType<Button>().Any(x => Equals(x.Content, "去设置")), "all-disabled home explains state and exposes settings action");
                 _model.HiddenSections.Clear(); _model.HomeLoading = true; await Refresh("home");
                 Check(Walk(PageHost).OfType<ProgressBar>().Any(x => x.IsIndeterminate), "home refresh exposes a busy indicator"); _model.HomeLoading = false;
+                var homeBeforeRefresh = _transitions.Content;
+                var homeImages = Walk(PageHost).OfType<Image>().ToArray();
+                RefreshHomePage(); await Task.Delay(80);
+                Check(ReferenceEquals(homeBeforeRefresh, _transitions.Content)
+                    && homeImages.SequenceEqual(Walk(PageHost).OfType<Image>()), "home busy-state refresh preserves the page and its image controls");
+                await Refresh("settings"); await Refresh("home");
+                Check(ReferenceEquals(homeBeforeRefresh, _transitions.Content), "returning home reuses the existing viewport and cards");
+                var catalog = Enumerable.Range(0, 180).Select(i => new DemoMedia("perf-" + i, "Movie " + i, "", "2026", "", "", "")).ToArray();
+                var grid = new Controls.MediaLibraryGrid(catalog, _ => { });
+                _transitions.Show(grid, PageTransitionKind.None); await Task.Delay(100); PageHost.UpdateLayout();
+                var gridScroll = Walk(grid).OfType<ScrollViewer>().First();
+                gridScroll.ChangeView(null, 500, null, true); await Task.Delay(100);
+                var offset = gridScroll.VerticalOffset;
+                var visible = Walk(grid).OfType<GridViewItem>().First(x => x.ActualHeight > 0);
+                grid.SyncItems(catalog.Select(x => x with { }).ToArray()); PageHost.UpdateLayout();
+                Check(grid.Items.Count == 180 && Math.Abs(gridScroll.VerticalOffset - offset) < 1
+                    && Walk(grid).Contains(visible), "equivalent library refresh preserves realized containers and the scroll offset");
+                var changed = catalog.Where(x => x.Id != "perf-0").Append(catalog[0] with { Title = "Updated" }).ToArray();
+                grid.SyncItems(changed); PageHost.UpdateLayout();
+                Check(grid.Items.Count == 180 && ((DemoMedia)grid.Items[179]).Title == "Updated", "library reconciliation handles moved and changed entries without dropping pages");
+                await Refresh("home");
                 var media = DemoCatalog.All[4] with { Id = "parity-long", Description = new string('长', 2000), CommunityRating = 8.8, OfficialRating = "TV-14", SeasonNumber = 1,
                     SelectedSeasonId = "s1", Seasons = [new("s1", "第1季", 1)], EpisodeNumber = 65, EpisodeLabel = "S1E65",
                     Episodes = Enumerable.Range(1, 70).Select(n => new DemoEpisode(n, "标题" + n, "", MediaId: "e" + n, Overview: "简介" + n)).ToArray() };
@@ -106,6 +127,7 @@ public sealed partial class MainWindow
         async Task WaitFor(Func<bool> condition)
         {
             for (var i = 0; i < 100 && !condition(); i++) await Task.Delay(50);
+            if (!condition()) throw new InvalidOperationException($"Detail refresh timed out (route={_model.Route}, title={_model.SelectedMedia.Title}, generation={_loadGeneration}, cancelled={_load?.IsCancellationRequested}).");
             check(condition(), "detail refresh reaches the expected completion state");
         }
         void CheckQuiet(string stage)
@@ -116,8 +138,12 @@ public sealed partial class MainWindow
                 && !Walk(PageHost).OfType<TextBlock>().Any(x => x.Text.Contains("缓存详情") || x.Text.Contains("更新失败")),
                 stage + " renders no cache-update text or retry action");
         }
-        ListView EpisodeNumbers() => Walk(_transitions.Content!).OfType<ListView>()
-            .Single(x => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(x) == "集号");
+        ListView EpisodeNumbers()
+        {
+            PageHost.UpdateLayout();
+            return Walk(_transitions.Content!).OfType<ListView>()
+                .Single(x => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(x) == "集号");
+        }
         ScrollViewer DetailInfoScroll() => Walk(_transitions.Content!).OfType<ScrollViewer>()
             .Single(x => x.VerticalScrollMode != ScrollMode.Disabled && x.Content is DependencyObject body
                 && Walk(body).OfType<TextBlock>().Any(text => text.Text == "媒体信息"));
@@ -133,7 +159,8 @@ public sealed partial class MainWindow
             await encoder.FlushAsync();
         }
         using var fixture = new DetailCacheFixture();
-        var core = App.EnsureCore("OcPlayer.UiDetailCache." + Guid.NewGuid().ToString("N"));
+        var resource = "OcPlayer.UiDetailCache." + Guid.NewGuid().ToString("N");
+        var core = App.EnsureCore(resource);
         var profile = new ServerProfile("ui-detail-cache", "jellyfin", fixture.Url, "user", "fixture-only");
         var server = new MediaServer(core.Client, profile);
         var input = new DemoMedia("series", "Series", "", "", "", "", "", Kind: "series");
@@ -164,6 +191,13 @@ public sealed partial class MainWindow
             Navigate("detail-info");
             await WaitFor(() => !_transitions.IsTransitioning); PageHost.UpdateLayout();
             var scroll = DetailInfoScroll();
+            var bodyPage = (FrameworkElement)_transitions.Content!;
+            var bodyUnloads = 0;
+            bodyPage.Unloaded += (_, _) => bodyUnloads++;
+            var bodyImages = Walk(bodyPage).OfType<Image>().ToArray();
+            check(bodyImages.Length > 0, "detail refresh fixture includes actual episode and recommendation image controls");
+            await WaitFor(() => bodyImages.All(x => x.Source is not null));
+            var bodySources = bodyImages.Select(x => x.Source).ToArray();
             check(scroll.ScrollableHeight > 50, "cached detail information provides a real scrollable viewport for refresh verification");
             scroll.ChangeView(null, 50, null, true); await Task.Delay(60);
             var offset = scroll.VerticalOffset;
@@ -174,8 +208,59 @@ public sealed partial class MainWindow
             check(_model.SelectedEpisode == 1, "successful background refresh preserves the user's selected episode");
             await Task.Delay(60);
             check(Math.Abs(DetailInfoScroll().VerticalOffset - offset) < .5, "successful background refresh preserves the detail scroll position");
-            check(server.CachedDetail(input)?.Title == "Refreshed series", "successful UI refresh also updates the disk cache");
+            check(ReferenceEquals(bodyPage, _transitions.Content) && ReferenceEquals(scroll, DetailInfoScroll()) && bodyUnloads == 0,
+                "successful background refresh never unloads or replaces the detail information page");
+            check(bodyImages.SequenceEqual(Walk(bodyPage).OfType<Image>()) && bodySources.SequenceEqual(bodyImages.Select(x => x.Source)),
+                "title-only background refresh preserves episode artwork and recommendation bitmap sources");
+            check((await server.CachedDetail(input))?.Title == "Refreshed series", "successful UI refresh also updates the disk cache");
             CheckQuiet("successful background refresh");
+
+            fixture.PauseDetails();
+            OpenDetail(input); await fixture.DetailStarted.WaitAsync(TimeSpan.FromSeconds(5));
+            var unchangedMedia = _model.SelectedMedia;
+            var unchangedHero = (FrameworkElement)_transitions.Content!;
+            var heroUnloads = 0; unchangedHero.Unloaded += (_, _) => heroUnloads++;
+            var unchangedPicker = EpisodeNumbers();
+            var unchangedImages = Walk(unchangedHero).OfType<Image>().ToArray();
+            await WaitFor(() => unchangedImages.All(x => x.Source is not null));
+            var unchangedSources = unchangedImages.Select(x => x.Source).ToArray();
+            var unchangedPlay = Walk(unchangedHero).OfType<Controls.PlaybackProgressButton>().Single();
+            EpisodeNumbers().SelectedIndex = 0;
+            fixture.ReleaseDetails(); await WaitFor(() => !ReferenceEquals(unchangedMedia, _model.SelectedMedia));
+            check(ReferenceEquals(unchangedHero, _transitions.Content) && heroUnloads == 0 && ReferenceEquals(unchangedPicker, EpisodeNumbers()),
+                "identical server data preserves the hero and episode picker without unloading");
+            check(unchangedImages.SequenceEqual(Walk(unchangedHero).OfType<Image>()) && unchangedSources.SequenceEqual(unchangedImages.Select(x => x.Source)),
+                "identical server data does not recreate image controls or bitmap sources");
+            check(ReferenceEquals(unchangedPlay, Walk(unchangedHero).OfType<Controls.PlaybackProgressButton>().Single()) && _model.SelectedEpisode == 1,
+                "background refresh preserves the play action and user episode selection");
+
+            _model.SelectedEpisode = 2;
+            RefreshPlaybackPage("detail");
+            check(ReferenceEquals(unchangedHero, _transitions.Content) && EpisodeNumbers().SelectedItem is ListViewItem { Tag: DemoEpisode { Number: 2 } },
+                "an externally changed playback episode updates the retained picker selection");
+
+            Navigate("home");
+            _transitions.SetAnimationsEnabled(true);
+            fixture.PauseDetails(); OpenDetail(input); await fixture.DetailStarted.WaitAsync(TimeSpan.FromSeconds(5));
+            var enteringPage = (FrameworkElement)_transitions.Content!;
+            var enteringMedia = _model.SelectedMedia;
+            var enteringUnloads = 0; enteringPage.Unloaded += (_, _) => enteringUnloads++;
+            check(_transitions.IsTransitioning, "fast refresh regression starts while the detail entrance animation is active");
+            fixture.ReleaseDetails(); await WaitFor(() => !ReferenceEquals(enteringMedia, _model.SelectedMedia));
+            await WaitFor(() => !_transitions.IsTransitioning);
+            check(ReferenceEquals(enteringPage, _transitions.Content) && enteringUnloads == 0 && enteringPage.Opacity == 1,
+                "refresh completing during entrance does not replace or unload the page after the animation");
+            _transitions.SetAnimationsEnabled(false);
+
+            fixture.PauseDetails(); fixture.EpisodeSuffix = " updated";
+            OpenDetail(input); await fixture.DetailStarted.WaitAsync(TimeSpan.FromSeconds(5));
+            var changedHero = _transitions.Content;
+            var changedPlay = Walk(changedHero!).OfType<Controls.PlaybackProgressButton>().Single();
+            fixture.ReleaseDetails(); await WaitFor(() => _model.SelectedMedia.Episodes?.First().Title.EndsWith(" updated") == true);
+            PageHost.UpdateLayout();
+            check(ReferenceEquals(changedHero, _transitions.Content) && ReferenceEquals(changedPlay, Walk(changedHero!).OfType<Controls.PlaybackProgressButton>().Single())
+                && Walk(changedHero!).OfType<TextBlock>().Any(x => x.Text.Contains("Episode 1 updated")),
+                "changed episode metadata updates its region while preserving the foreground and play controls");
 
             fixture.PauseDetails(); fixture.DetailName = "Partial series"; fixture.FailSimilar = true;
             OpenDetail(input); await fixture.DetailStarted.WaitAsync(TimeSpan.FromSeconds(5)); fixture.ReleaseDetails();
@@ -184,12 +269,30 @@ public sealed partial class MainWindow
             fixture.PauseDetails(); fixture.FailDetail = true;
             OpenDetail(input); await fixture.DetailStarted.WaitAsync(TimeSpan.FromSeconds(5));
             var cachedPageMedia = _model.SelectedMedia; CheckQuiet("cached optional warning");
+            var failurePage = _transitions.Content;
+            var failureImages = Walk(failurePage!).OfType<Image>().ToArray();
             EpisodeNumbers().SelectedIndex = 0; fixture.ReleaseDetails();
             await WaitFor(() => !ReferenceEquals(_model.SelectedMedia, cachedPageMedia));
             check(_model.SelectedMedia.Title == "Partial series" && _model.SelectedMedia.Episodes?.Length == 2,
                 "failed background refresh retains the cached title and playable episodes");
             check(_model.SelectedEpisode == 1, "failed background refresh also preserves the user's episode selection");
+            check(ReferenceEquals(failurePage, _transitions.Content) && failureImages.SequenceEqual(Walk(failurePage!).OfType<Image>()),
+                "failed background refresh preserves the displayed page and image controls");
             CheckQuiet("failed background refresh"); await Capture("detail-cache-fallback");
+
+            fixture.FailDetail = false; fixture.FailSimilar = false;
+            core.Tmdb.Settings.Save(new TmdbPreferences(ApiKey: "fixture-only", UseMirror: true,
+                ApiMirror: fixture.Url + "/3", ImageMirror: fixture.Url + "/t/p"));
+            core.Tmdb.Bind(input, profile.Id, "tv/700");
+            var beforePlaybackRefresh = _transitions.Content;
+            RefreshAfterPlayback();
+            await WaitFor(() => _model.SelectedMedia.Title == "Enriched series");
+            var playbackCache = await server.CachedDetail(input, "s1");
+            check(playbackCache?.Title == "Enriched series" && playbackCache.SeasonOverview == "Enriched season synopsis",
+                "post-playback refresh caches the final TMDB projection instead of raw server metadata");
+            check(ReferenceEquals(beforePlaybackRefresh, _transitions.Content) && _model.SelectedEpisode == 1,
+                "post-playback enrichment preserves the detail foreground and selected episode");
+            core.Tmdb.Settings.Save(new TmdbPreferences());
 
             fixture.FailDetail = false; fixture.FailSimilar = false; fixture.PauseDetails();
             OpenDetail(input); await fixture.DetailStarted.WaitAsync(TimeSpan.FromSeconds(5));
@@ -199,7 +302,12 @@ public sealed partial class MainWindow
             fixture.FailDetail = true; OpenDetail(input with { Id = "uncached" }); await WaitFor(() => Notice.IsOpen);
             check(Notice.Message.StartsWith("无法加载详情："), "a first-load failure without cached content still explains the error");
         }
-        finally { fixture.ReleaseDetails(); _load?.Cancel(); core.DisconnectServer(); core.Servers.Delete(profile.Id); }
+        finally
+        {
+            fixture.ReleaseDetails(); _load?.Cancel(); core.DisconnectServer(); core.Servers.Delete(profile.Id);
+            var vault = new global::Windows.Security.Credentials.PasswordVault();
+            foreach (var credential in vault.RetrieveAll().Where(x => x.Resource == resource)) vault.Remove(credential);
+        }
     }
 
     private sealed class DetailCacheFixture : IDisposable
@@ -210,6 +318,7 @@ public sealed partial class MainWindow
         private TaskCompletionSource _detailStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string Url { get; }
         public string DetailName = "Cached series";
+        public string EpisodeSuffix = "";
         public bool FailDetail, FailSimilar;
         public Task DetailStarted => _detailStarted.Task;
         public DetailCacheFixture() { _listener.Start(); Url = "http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port; _ = Listen(); }
@@ -230,6 +339,12 @@ public sealed partial class MainWindow
                 var uri = new Uri(Url + line.Split(' ')[1]); var path = uri.AbsolutePath;
                 while (await reader.ReadLineAsync(_stop.Token) is { Length: > 0 }) { }
                 var status = 200; object body;
+                if (path.Contains("/Images/", StringComparison.Ordinal))
+                {
+                    var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9i8AAAAASUVORK5CYII=");
+                    await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 Fixture\r\nContent-Type: image/png\r\nContent-Length: {png.Length}\r\nConnection: close\r\n\r\n"), _stop.Token);
+                    await stream.WriteAsync(png, _stop.Token); return;
+                }
                 if (path.EndsWith("/Items/series") || path.EndsWith("/Items/uncached"))
                 {
                     _detailStarted.TrySetResult(); if (_detailGate is { } gate) await gate.Task.WaitAsync(_stop.Token);
@@ -240,14 +355,18 @@ public sealed partial class MainWindow
                 }
                 else if (path.EndsWith("/Seasons") || Uri.UnescapeDataString(uri.Query).Contains("includeItemTypes=Season", StringComparison.OrdinalIgnoreCase))
                     body = new { Items = new[] { new { Id = "s1", Name = "第 1 季", Type = "Season", IndexNumber = 1 } } };
-                else if (path.EndsWith("/Episodes")) body = new { Items = Enumerable.Range(1, 2).Select(n => new { Id = "e" + n, Name = "Episode " + n,
+                else if (path.EndsWith("/Episodes")) body = new { Items = Enumerable.Range(1, 2).Select(n => new { Id = "e" + n, Name = "Episode " + n + EpisodeSuffix,
                     Type = "Episode", SeriesId = "series", SeasonId = "s1", IndexNumber = n, ParentIndexNumber = 1, RunTimeTicks = 12000000000L,
-                    UserData = new { Played = n == 1 } }).ToArray() };
+                    ImageTags = new { Thumb = "episode-thumb" }, UserData = new { Played = n == 1 } }).ToArray() };
                 else if (path.EndsWith("/Similar"))
                 {
                     status = FailSimilar ? 503 : 200;
-                    body = new { Items = FailSimilar ? Array.Empty<object>() : new object[] { new { Id = "sim1", Name = "Similar Series", Type = "Series" } } };
+                    body = new { Items = FailSimilar ? Array.Empty<object>() : new object[] { new { Id = "sim1", Name = "Similar Series", Type = "Series", ImageTags = new { Primary = "similar-poster" } } } };
                 }
+                else if (path == "/3/tv/700") body = new { id = 700, name = "Enriched series", overview = "Enriched series synopsis",
+                    seasons = new[] { new { season_number = 1, name = "Season 1", overview = "Enriched season synopsis" } } };
+                else if (path == "/3/tv/700/season/1") body = new { id = 701, season_number = 1, name = "Season 1",
+                    overview = "Enriched season synopsis", episodes = Array.Empty<object>() };
                 else body = new { Items = Array.Empty<object>() };
                 var payload = JsonSerializer.SerializeToUtf8Bytes(body);
                 await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n"), _stop.Token);

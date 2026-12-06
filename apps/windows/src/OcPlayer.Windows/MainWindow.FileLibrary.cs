@@ -12,6 +12,7 @@ public sealed partial class MainWindow
     private DateTime _lastFilePoll;
     private bool _filePollBusy;
     private string? _fileSnapshot;
+    private DateTime _lastFileRefresh;
     private CancellationTokenSource? _fileOnline;
     private async void PollFileLibrary()
     {
@@ -22,12 +23,21 @@ public sealed partial class MainWindow
         try
         {
             await files.Setup();
-            var jobs = await files.Sdk.JobsAsync(id); var scrapes = await files.Sdk.ScrapesAsync(id);
-            var snapshot = id + System.Text.Json.JsonSerializer.Serialize(new { jobs, scrapes });
+            var jobsTask = files.Sdk.JobsAsync(id); var scrapesTask = files.Sdk.ScrapesAsync(id);
+            await Task.WhenAll(jobsTask, scrapesTask);
+            var jobs = await jobsTask; var scrapes = await scrapesTask;
+            // Ignore directory counters, retry timers and diagnostics. Only
+            // catalog changes or a task transition require refreshing cards.
+            var snapshot = id + System.Text.Json.JsonSerializer.Serialize(new {
+                jobs = jobs.OrderBy(x => x.JobId).Select(x => new { x.JobId, x.Generation, x.Status, x.FilesFound }),
+                scrapes = scrapes.OrderBy(x => x.RunId).Select(x => new { x.RunId, x.Status, x.Completed, x.Unmatched }) });
             if (files.ActiveId != id || generation != _loadGeneration || _closing || _player is not null || _model.HomeLoading || _model.LibraryLoading) return;
             if (snapshot != _fileSnapshot)
             {
+                var running = jobs.Any(x => x.Status is "running" or "queued") || scrapes.Any(x => x.Status is "running" or "queued");
+                if (running && _fileSnapshot is not null && DateTime.UtcNow - _lastFileRefresh < TimeSpan.FromSeconds(10)) return;
                 _fileSnapshot = snapshot;
+                _lastFileRefresh = DateTime.UtcNow;
                 if (_model.Route == "home") await LoadFileHome();
                 else if (_model.Route == "library") await LoadFileLibrary(false, false);
             }
@@ -83,14 +93,24 @@ public sealed partial class MainWindow
         var key = id + ":" + library + ":" + query + ":" + sort;
         if (append && key != _libraryQueryKey) return;
         var (token, generation) = BeginLoad();
-        if (!append) { _libraryQueryKey = key; _model.ServerItems = []; _model.LibraryNextIndex = 0; _model.LibraryHasMore = false; }
+        var retainedCount = !append && key == _libraryQueryKey ? _model.ServerItems?.Count ?? 0 : 0;
+        if (!append && key != _libraryQueryKey)
+        { _libraryQueryKey = key; _model.ServerItems = []; _model.LibraryNextIndex = 0; _model.LibraryHasMore = false; _model.LibraryTotalCount = null; }
         _model.LibraryCacheNotice = null; _model.LibraryLoading = true; _model.LibraryError = null; RenderLibrary();
         try
         {
             if (debounce) await Task.Delay(350, token);
-            var page = await files.Browse(id, library, query, sort, append ? _model.LibraryNextIndex : 0, token);
+            var start = append ? _model.LibraryNextIndex : 0;
+            var target = append ? start + 60 : Math.Max(60, retainedCount);
+            var refreshed = new List<DemoMedia>();
+            BrowserPage page;
+            do
+            {
+                page = await files.Browse(id, library, query, sort, start, token, Math.Min(500, target - start));
+                refreshed.AddRange(page.Items); start = page.NextIndex;
+            } while (page.HasMore && page.Items.Length > 0 && start < target);
             if (generation != _loadGeneration || _model.Route != "library") return;
-            _model.ServerItems = (append ? (_model.ServerItems ?? []).Concat(page.Items) : page.Items).DistinctBy(x => x.Id).ToArray();
+            _model.ServerItems = (append ? (_model.ServerItems ?? []).Concat(refreshed) : refreshed).DistinctBy(x => x.Id).ToArray();
             _model.LibraryNextIndex = page.NextIndex; _model.LibraryHasMore = page.HasMore; _model.LibraryTotalCount = page.TotalCount;
         }
         catch (OperationCanceledException) { }

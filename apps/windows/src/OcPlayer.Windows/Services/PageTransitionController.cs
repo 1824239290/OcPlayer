@@ -6,14 +6,14 @@ namespace OcPlayer.Windows.Services;
 
 internal enum PageTransitionKind { None, Section, Route, DetailFlip }
 
-// Matches macOS AppDesignKit/Motion and DetailPagePager (888ccdd).
+// Keep the staged transitions, with shorter waits for desktop navigation.
 internal static class PageMotion
 {
     public static readonly TimeSpan Standard = TimeSpan.FromSeconds(.2);
-    public static readonly TimeSpan RouteFade = TimeSpan.FromSeconds(.45);
-    public static readonly TimeSpan RestoreDelay = TimeSpan.FromSeconds(.05);
-    public static readonly TimeSpan DetailRevealDelay = TimeSpan.FromSeconds(.6);
-    public static readonly TimeSpan DetailReveal = TimeSpan.FromSeconds(.4);
+    public static readonly TimeSpan RouteFade = TimeSpan.FromSeconds(.35);
+    public static readonly TimeSpan RestoreDelay = TimeSpan.FromSeconds(.04);
+    public static readonly TimeSpan DetailRevealDelay = TimeSpan.FromSeconds(.48);
+    public static readonly TimeSpan DetailReveal = TimeSpan.FromSeconds(.32);
     public static readonly TimeSpan DetailMask = TimeSpan.FromSeconds(.55);
     public static TimeSpan DetailMaskDelay(bool expanded) => TimeSpan.FromSeconds(expanded ? .05 : .2);
 }
@@ -30,6 +30,7 @@ internal sealed class PageTransitionController(Grid host) : IDisposable
 
     public void Show(UIElement content, PageTransitionKind kind)
     {
+        if (ReferenceEquals(content, Content)) return;
         // A fast server response rebuilds the same route while its foreground
         // is still entering. Finish that transition before applying the refresh.
         if (kind == PageTransitionKind.None && IsTransitioning)

@@ -205,9 +205,9 @@ internal sealed class FileLibraryService : IDisposable
         var continuing = resume.Select(x => x.SeriesId).Where(x => x is not null).ToHashSet();
         NextUp = next.Where(x => !continuing.Contains(x.SeriesId)).Select(Project).ToArray(); Error = null;
     }
-    public async Task<BrowserPage> Browse(string sourceId, string? library, string query, LibrarySortSettings sort, int start, CancellationToken token)
+    public async Task<BrowserPage> Browse(string sourceId, string? library, string query, LibrarySortSettings sort, int start, CancellationToken token, int limit = 60)
     {
-        var page = await Sdk.PageAsync(new(sourceId, library, Search: query, StartIndex: start, Limit: 60,
+        var page = await Sdk.PageAsync(new(sourceId, library, Search: query, StartIndex: start, Limit: Math.Clamp(limit, 1, 500),
             SortBy: sort.Field is "name" or "dateAdded" or "year" or "rating" ? sort.Field : "name", SortAscending: sort.Ascending,
             WatchState: sort.WatchState switch { "watched" => "played", "unwatched" => "unplayed", _ => "all" }), token);
         return new(page.Items.Select(Project).ToArray(), start, checked((int)page.TotalCount), start + page.Items.Length < page.TotalCount);

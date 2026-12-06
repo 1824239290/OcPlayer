@@ -66,6 +66,7 @@ internal static partial class Program
                 }
                 if (args[0] == "--browser-only")
                 {
+                    VerifyBackdropLifecycle();
                     VerifyBrowsingParity(core, data).GetAwaiter().GetResult();
                     File.WriteAllText(Path.Combine(output, "results.json"), JsonSerializer.Serialize(new { passed = true, assertions = _assertions, evidence = Evidence }, new JsonSerializerOptions { WriteIndented = true }));
                     Console.WriteLine($"Passed {_assertions} browser integration assertions."); return 0;
@@ -177,6 +178,16 @@ internal static partial class Program
         model.Route = "home"; controller.Update();
         Assert(view.CurrentSource is not null, "detail navigation retains a usable session background");
         var sessionSource = view.CurrentSource;
+        model.SelectedMedia = model.SelectedMedia with { BackdropArtwork = "https://example.invalid/first-detail.jpg" };
+        model.Route = "detail"; controller.Update();
+        var displayedBeforeRefresh = view.DisplayedSources.Count;
+        model.SelectedMedia = model.SelectedMedia with { BackdropArtwork = "https://example.invalid/enriched-detail.jpg" };
+        controller.Update();
+        Assert(view.DisplayedSources.Skip(displayedBeforeRefresh).SequenceEqual(new[] { MediaServer.DetailImage(model.SelectedMedia.BackdropArtwork) }),
+            "same-media artwork enrichment goes directly to the new detail image without flashing the ambient pool");
+        model.SelectedMedia = model.SelectedMedia with { Id = "another-film", BackdropArtwork = "" }; controller.Update();
+        Assert(view.CurrentSource == sessionSource, "opening another film without artwork restores the entry pool rather than retaining the previous film image");
+        model.Route = "home"; controller.Update();
         model.Route = "viewing:resources:media=one"; controller.Update(resourceArtwork: "https://example.invalid/poster-one.jpg");
         Assert(view.CurrentSource == "https://example.invalid/poster-one.jpg", "MoviePilot resources use the selected media poster as a fixed backdrop");
         controller.Update();

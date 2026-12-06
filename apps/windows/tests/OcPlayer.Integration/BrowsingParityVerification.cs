@@ -19,7 +19,7 @@ internal static partial class Program
         fixture.FailNext = true; await server.Refresh(default);
         Assert(server.NextUp.Count == 1 && server.HomeWarning?.Contains("接下来看") == true, "failed home section preserves previous successful entries");
         var restored = new MediaServer(core, profile);
-        Assert(restored.RestoreHome() && restored.NextUp.Count == 1 && restored.HomeWarning?.Contains("缓存") == true, "new server session restores disk home snapshot with age notice");
+        Assert(await restored.RestoreHome() && restored.NextUp.Count == 1 && restored.HomeWarning?.Contains("缓存") == true, "new server session restores disk home snapshot with age notice");
         var all = new List<DemoMedia>(); BrowserPage? page = null;
         do { page = await server.BrowsePage("movies", "alias", new(), page?.NextIndex ?? 0, default); all.AddRange(page.Items); } while (page.HasMore);
         Assert(all.Count == 611 && all.Select(x => x.Id).Distinct().Count() == 611 && page.TotalCount == 611, "library paginates beyond 500 with exact total and no duplicates");
@@ -29,13 +29,13 @@ internal static partial class Program
         Assert(fixture.Queries.Last(x => x.Contains("parentId=tv")).Contains("includeItemTypes=Series"), "series library selects series only");
         await server.BrowsePage("boxes", "", new(), 0, default);
         Assert(!fixture.Queries.Last(x => x.Contains("parentId=boxes")).Contains("includeItemTypes="), "collection library does not discard other kinds");
-        server.CacheBrowse("movies", "alias", new(), new(all.ToArray(), 0, 611, false));
-        Assert(server.CachedBrowse("movies", "alias", new())?.Value.Items.Length == 611, "all accumulated pages survive catalog restoration");
+        await server.CacheBrowse("movies", "alias", new(), new(all.ToArray(), 0, 611, false));
+        Assert((await server.CachedBrowse("movies", "alias", new()))?.Value.Items.Length == 611, "all accumulated pages survive catalog restoration");
         var caches = Directory.GetFiles(Path.Combine(data, "browser-cache"), "*.json", SearchOption.AllDirectories);
         Assert(caches.Length > 0 && caches.All(path => !File.ReadAllText(path).Contains("cache-secret")), "browser cache never persists token-bearing image URLs");
         Assert(restored.Latest.All(x => x.Artwork.Contains("api_key=cache-secret")), "cached artwork regains current in-memory authentication");
         var otherUser = new MediaServer(core, profile with { UserId = "other" });
-        Assert(!otherUser.RestoreHome(), "cache identities isolate users on the same server");
+        Assert(!await otherUser.RestoreHome(), "cache identities isolate users on the same server");
         var detail = await server.Detail(new DemoMedia("series", "Series", "", "", "", "", "", Kind: "series"), default);
         File.WriteAllText(Path.Combine(data, "detail.json"), JsonSerializer.Serialize(detail));
         Assert(detail.SelectedSeasonId == "s1" && detail.InitialEpisodeNumber == 2 && detail.Episodes?.Single(x => x.Number == 2).Overview == "episode overview", "smart default skips specials and selects first unfinished regular episode with synopsis");
@@ -43,14 +43,23 @@ internal static partial class Program
         var detailInput = new DemoMedia("series", "Series", "", "", "", "", "", Kind: "series");
         fixture.DetailName = "refreshed-series";
         var refreshedDetail = await server.Detail(detailInput, default);
-        Assert(refreshedDetail.Title == "refreshed-series" && server.CachedDetail(detailInput)?.Title == "refreshed-series", "successful detail refresh persists new metadata for later visits");
+        Assert(refreshedDetail.Title == "refreshed-series" && (await server.CachedDetail(detailInput))?.Title == "refreshed-series", "successful detail refresh persists new metadata for later visits");
+        var finalProjection = refreshedDetail with { Title = "Enriched title", LogoArtwork = "https://images.invalid/logo.png", SeasonOverview = "Enriched season synopsis" };
+        await server.CacheDetail(detailInput, finalProjection, server.CacheRevision);
+        fixture.DetailName = "raw-server-title";
+        await server.Detail(detailInput, default, cacheResult: false);
+        var finalCached = await server.CachedDetail(detailInput);
+        Assert(finalCached?.Title == finalProjection.Title && finalCached.LogoArtwork == finalProjection.LogoArtwork && finalCached.SeasonOverview == finalProjection.SeasonOverview,
+            "raw background fetch does not overwrite the fully enriched detail cache used for the next visit");
+        await server.CacheDetail(detailInput, refreshedDetail, server.CacheRevision);
+        fixture.DetailName = "refreshed-series";
         new BrowserCache(profile).Save("detail:series:", refreshedDetail with { DetailWarning = "old optional metadata warning" });
         fixture.FailDetail = true;
         var fallbackDetail = await server.Detail(detailInput, default);
         Assert(fallbackDetail.Title == refreshedDetail.Title && fallbackDetail.Episodes?.Length == refreshedDetail.Episodes?.Length,
             "failed detail refresh preserves cached metadata and episode availability");
         Assert(fallbackDetail.DetailWarning is null, "cache fallback does not expose refresh failures or stored optional warnings");
-        Assert(server.CachedDetail(detailInput)?.Title == refreshedDetail.Title, "failed refresh leaves the last successful cache intact");
+        Assert((await server.CachedDetail(detailInput))?.Title == refreshedDetail.Title, "failed refresh leaves the last successful cache intact");
         var coldServer = new MediaServer(core, profile with { Id = "parity-browser-cold" });
         try { await coldServer.Detail(detailInput, default); Assert(false, "detail failure without a cache must reach the caller"); }
         catch (ServerConnectionException) { Assert(true, "detail failure without a cache remains actionable"); }

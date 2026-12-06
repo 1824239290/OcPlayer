@@ -17,41 +17,17 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
     Action<DemoMedia, DemoEpisode, bool>? markEpisodeWatched = null, Action? loadMore = null, Action? retryLibrary = null,
     Action? refreshHome = null, Action? configureHome = null, Action? retrySeason = null)
 {
-    public UIElement Home()
-    {
-        if (!model.DemoMode && App.Core?.Server is null && App.Core?.FileLibrary.ActiveId is null && model.Catalog.Count == 0) return Welcome();
-        var page = Stack(48);
-        if (model.HomeLoading) page.Children.Add(new ProgressBar { IsIndeterminate = true, Height = 3 });
-        if (App.Core?.Server?.HomeWarning is { } warning)
-        { var status = Stack(8); status.Children.Add(Muted(warning)); status.Children.Add(Button("重试刷新", () => refreshHome?.Invoke())); page.Children.Add(status); }
-        if (model.HomeSections.All(model.HiddenSections.Contains))
-        { page.Children.Add(Text("首页栏目都已关闭", 20, true)); page.Children.Add(Button("去设置", () => configureHome?.Invoke())); }
-        foreach (var title in model.HomeSections.Where(x => !model.HiddenSections.Contains(x)))
-        {
-            if (title == "继续观看" && model.ResumeItems.Any()) page.Children.Add(StillSection(title, model.ResumeItems, true));
-            else if (title == "最近添加" && model.LatestItems.Any()) page.Children.Add(StillSection(title, model.LatestItems, false));
-            else if (title == "接下来看" && model.NextItems.Any()) page.Children.Add(StillSection(title, model.NextItems, true, showProgress: false));
-            else if (title == "媒体库" && (model.DemoMode || App.Core?.Server is null || App.Core.Server.Libraries.Count > 0)) page.Children.Add(Libraries());
-        }
-        if (model.HomeLoading && !model.LatestItems.Any())
-        { var placeholders = Row(20); for (var i = 0; i < 4; i++) placeholders.Children.Add(new Border { Width = 200, Height = 130, CornerRadius = new CornerRadius(8), Background = Resource("CardBackgroundFillColorDefaultBrush") }); page.Children.Add(placeholders); }
-        if (!model.DemoMode && !model.HomeLoading && App.Core?.Server is { Libraries.Count: 0 })
-        { page.Children.Add(Muted("服务器没有可见的媒体内容，请检查媒体库和账号权限。")); page.Children.Add(Button("重试", () => refreshHome?.Invoke())); }
-        if (!model.DemoMode && !model.HomeLoading && App.Core?.FileLibrary.ActiveId is { } sourceId && !model.LatestItems.Any())
-        { page.Children.Add(Muted("文件媒体库暂无作品，可添加分类文件夹或检查扫描任务。")); page.Children.Add(Button("管理分类与扫描", () => navigate("settings:文件媒体库:" + sourceId))); }
-        return pageLayout.Scroll(page, new Thickness(52, 56, 0, 36));
-    }
-    private UIElement Libraries()
+    private UIElement Libraries(MediaLibrary[]? supplied = null)
     {
         var librarySection = Stack(26);
         librarySection.Children.Add(Text("媒体库", 14, true));
         var libraries = Row(22);
-        var entries = model.DemoMode ? new[] {
+        var entries = supplied ?? (model.DemoMode ? new[] {
             new MediaLibrary("", "电视剧", DemoCatalog.All[4].Backdrop, "tvshows"),
             new MediaLibrary("", "电影", DemoCatalog.All[1].Backdrop, "movies"),
             new MediaLibrary("", "合集", "", "boxsets", DemoCatalog.All.Take(4).Select(x => x.PosterPath).ToArray()) }
             : App.Core?.FileLibrary is { ActiveId: not null } files ? files.Libraries
-            : App.Core?.Server is { } server ? server.Libraries.ToArray() : new[] { new MediaLibrary("", "本地媒体", "") };
+            : App.Core?.Server is { } server ? server.Libraries.ToArray() : new[] { new MediaLibrary("", "本地媒体", "") });
         foreach (var library in entries)
         {
             libraries.Children.Add(new LibraryCard(library, () => {
@@ -159,33 +135,41 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
     public UIElement Detail()
     {
         var media=model.SelectedMedia;
-        var layout=new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        var layout=new DetailPageView(media.Id, media.Kind) { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         DetailPageWheelNavigation.Attach(layout, () => navigate("detail-info"));
         var body=new Grid{Margin=new Thickness(52,8,40,12),RowSpacing=10};
         pageLayout.ApplyInset(body, FrameworkElement.MarginProperty, new Thickness(52,8,40,12));
         body.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});body.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
         var content=Stack(10);content.Width=430;content.HorizontalAlignment=HorizontalAlignment.Left;
-        if(media.LogoArtwork.Length>0){var logo=Image(media.LogoPath,Stretch.Uniform,decodePixelWidth:220);logo.MaxWidth=220;logo.MaxHeight=72;logo.HorizontalAlignment=HorizontalAlignment.Left;content.Children.Add(logo);}else content.Children.Add(Text(media.Title,26,true));
-        if(!string.IsNullOrWhiteSpace(media.OriginalTitle) && media.OriginalTitle != media.Title) content.Children.Add(Muted(media.OriginalTitle,12));
-        var facts = new List<string> { media.Year, media.Category };
-        if (double.IsFinite(media.DurationSeconds) && media.DurationSeconds > 0)
-            facts.Add(media.DurationSeconds < 60 ? $"{Math.Max(1, (int)media.DurationSeconds)} 秒" : $"{(int)(media.DurationSeconds / 60)} 分钟");
-        if (media.Kind == "series" && media.Seasons is { Length: > 0 } seasons) facts.Add($"{seasons.Length} 季");
-        var factsText = string.Join("   ·   ", facts.Where(fact => !string.IsNullOrWhiteSpace(fact)));
-        if (factsText.Length > 0) content.Children.Add(Muted(factsText, 11));
-        var tags = Row(6);
-        foreach (var genre in media.Category.Split(" / ", StringSplitOptions.RemoveEmptyEntries))
+        var heading = new DetailRegion(); content.Children.Add(heading);
+        var title = Text(media.Title,26,true);
+        var original = Muted(media.OriginalTitle,12); content.Children.Add(original);
+        var factsLabel = Muted("", 11); content.Children.Add(factsLabel);
+        string Facts()
         {
-            if (media.FileSourceId is not null) { tags.Children.Add(Muted(genre, 12)); continue; }
-            var tag = new Button { Content = genre, Padding = new Thickness(10, 3, 10, 3), FontSize = 12 };
-            tag.Click += (_, _) => navigate("genre:" + genre);
-            tags.Children.Add(tag);
+            var facts = new List<string> { media.Year, media.Category };
+            if (double.IsFinite(media.DurationSeconds) && media.DurationSeconds > 0)
+                facts.Add(media.DurationSeconds < 60 ? $"{Math.Max(1, (int)media.DurationSeconds)} 秒" : $"{(int)(media.DurationSeconds / 60)} 分钟");
+            if (media.Kind == "series" && media.Seasons is { Length: > 0 } seasons) facts.Add($"{seasons.Length} 季");
+            return string.Join("   ·   ", facts.Where(fact => !string.IsNullOrWhiteSpace(fact)));
         }
-        if (media.CommunityRating is { } rating) tags.Children.Add(Muted($"★ {rating:0.0}", 12));
-        if (!string.IsNullOrEmpty(media.OfficialRating)) tags.Children.Add(Muted(media.OfficialRating, 12));
-        content.Children.Add(tags);
-        content.Children.Add(ExpandableSynopsis(string.IsNullOrWhiteSpace(media.SeasonOverview) ? media.Description : media.SeasonOverview, 2));
-        if (media.DetailWarning is { } detailWarning) { content.Children.Add(Muted(detailWarning)); content.Children.Add(Button("重试", () => navigate("detail:retry"))); }
+        var tagRegion = new DetailRegion(); content.Children.Add(tagRegion);
+        UIElement Tags()
+        {
+            var tags = Row(6);
+            foreach (var genre in media.Category.Split(" / ", StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (media.FileSourceId is not null) { tags.Children.Add(Muted(genre, 12)); continue; }
+                var tag = new Button { Content = genre, Padding = new Thickness(10, 3, 10, 3), FontSize = 12 };
+                tag.Click += (_, _) => navigate("genre:" + genre);
+                tags.Children.Add(tag);
+            }
+            if (media.CommunityRating is { } rating) tags.Children.Add(Muted($"★ {rating:0.0}", 12));
+            if (!string.IsNullOrEmpty(media.OfficialRating)) tags.Children.Add(Muted(media.OfficialRating, 12));
+            return tags;
+        }
+        var synopsis = new DetailRegion(); content.Children.Add(synopsis);
+        var warning = new DetailRegion(); content.Children.Add(warning);
         var actions = Row(10);
         var playButton = new PlaybackProgressButton(() => play(media));
         playButton.SetProgress(media, model.SelectedEpisode, model.DemoMode);
@@ -193,7 +177,6 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         playButton.IsEnabled = media.Kind != "boxSet" && (media.Kind != "series" || media.Episodes?.Any(x => x.Available) == true);
         var watched = new ToggleButton { Height = 36 };
         var updatingWatched = false;
-        UpdateWatched();
         void ToggleMovieWatched(bool isWatched)
         {
             if (!model.DemoMode && markWatched is not null)
@@ -245,32 +228,71 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         content.Children.Add(actions);
         Grid.SetRow(content, 0);
         body.Children.Add(content);
-        var lower=Stack(10);Grid.SetRow(lower,1);
-        if(media.Kind=="series")
+        var lower = new DetailRegion(); Grid.SetRow(lower,1);
+        UIElement Picker()
         {
-            lower.Children.Add(CreateEpisodePicker(media, false, () =>
+            if(media.Kind=="series")
             {
-                playButton.SetProgress(media, model.SelectedEpisode, model.DemoMode);
-                UpdateWatched();
-            }));
+                return CreateEpisodePicker(media, false, () =>
+                {
+                    lower.UpdateKey(PickerKey(media));
+                    playButton.SetProgress(media, model.SelectedEpisode, model.DemoMode);
+                    UpdateWatched();
+                });
+            }
+            return media.Kind == "boxSet" ? Button($"合集内容 · {media.MemberCount ?? media.Members?.Length ?? 0} 项", () => navigate("detail-info"))
+                : CreateMoviePicker(media, ToggleMovieWatched);
         }
-        else if (media.Kind == "boxSet") lower.Children.Add(Button($"合集内容 · {media.MemberCount ?? media.Members?.Length ?? 0} 项", () => navigate("detail-info")));
-        else lower.Children.Add(CreateMoviePicker(media, ToggleMovieWatched));
-        body.Children.Add(lower);layout.Children.Add(body);return layout;
+        body.Children.Add(lower);layout.Children.Add(body);
+        layout.Initialize(updated =>
+        {
+            media = updated;
+            title.Text = media.Title;
+            heading.Set(media.LogoArtwork, () =>
+            {
+                if (media.LogoArtwork.Length == 0) return title;
+                var logo = Image(media.LogoPath, Stretch.Uniform, decodePixelWidth:220);
+                logo.MaxWidth=220; logo.MaxHeight=72; logo.HorizontalAlignment=HorizontalAlignment.Left; return logo;
+            });
+            original.Text = media.OriginalTitle;
+            original.Visibility = !string.IsNullOrWhiteSpace(media.OriginalTitle) && media.OriginalTitle != media.Title ? Visibility.Visible : Visibility.Collapsed;
+            factsLabel.Text = Facts(); factsLabel.Visibility = factsLabel.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            tagRegion.Set((media.Category, media.CommunityRating, media.OfficialRating, media.FileSourceId), Tags);
+            var summary = string.IsNullOrWhiteSpace(media.SeasonOverview) ? media.Description : media.SeasonOverview;
+            synopsis.Set(summary, () => ExpandableSynopsis(summary, 2));
+            warning.Visibility = media.DetailWarning is null ? Visibility.Collapsed : Visibility.Visible;
+            warning.Set(media.DetailWarning ?? "", () =>
+            {
+                var panel = Stack(10); panel.Children.Add(Muted(media.DetailWarning ?? ""));
+                panel.Children.Add(Button("重试", () => navigate("detail:retry"))); return panel;
+            });
+            lower.Set(PickerKey(media, featureFilm: media.Kind != "series"), Picker);
+            updatingWatched = false;
+            playButton.SetProgress(media, model.SelectedEpisode, model.DemoMode);
+            playButton.IsEnabled = media.Kind != "boxSet" && (media.Kind != "series" || media.Episodes?.Any(x => x.Available) == true);
+            UpdateWatched();
+        }, media);
+        return layout;
     }
     public UIElement DetailInformation()
     {
         var media=model.SelectedMedia;var page=Stack(26);
-        var synopsis = new ContentControl();
-        void UpdateSynopsis() => synopsis.Content = ExpandableSynopsis(media.Episodes?.FirstOrDefault(x => x.Number == model.SelectedEpisode)?.Overview is { Length: > 0 } overview ? overview : media.SeasonOverview is { Length: > 0 } seasonOverview ? seasonOverview : media.Description, 4);
+        var synopsis = new DetailRegion();
+        void UpdateSynopsis()
+        {
+            var summary = media.Episodes?.FirstOrDefault(x => x.Number == model.SelectedEpisode)?.Overview is { Length: > 0 } overview ? overview : media.SeasonOverview is { Length: > 0 } seasonOverview ? seasonOverview : media.Description;
+            synopsis.Set(summary, () => ExpandableSynopsis(summary, 4));
+        }
         UpdateSynopsis(); page.Children.Add(synopsis);
-        var fileInfo = new ContentControl();
+        var fileInfo = new DetailRegion();
+        void UpdateFileInfo() => fileInfo.Set((media.FileSourceId, media.Kind == "series" ? media.Episodes?.FirstOrDefault(x => x.Number == model.SelectedEpisode)?.MediaId : media.Id), () => MediaInformation(media));
+        var picker = new DetailRegion();
         if(media.Kind=="series")
         {
-            page.Children.Add(CreateEpisodePicker(media, true, () => { UpdateSynopsis(); fileInfo.Content = MediaInformation(media); }));
+            page.Children.Add(picker);
         }
-        if(!model.DemoMode && model.BangumiEnabled && media.Kind=="series")
-            page.Children.Add(new IntegrationPages(pageLayout, navigate, open).MediaAssociation(media));
+        var association = new DetailRegion();
+        if(!model.DemoMode && model.BangumiEnabled && media.Kind=="series") page.Children.Add(association);
         if(model.DemoMode&&model.BangumiEnabled&&media.Kind=="series")
         {
             page.Children.Add(Text("Bangumi   "+media.Title,16,true));var chapters=Row(6);
@@ -278,10 +300,11 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
             page.Children.Add(Muted("其他",12));var extras=Row(6);foreach(var label in new[]{"OP 01","ED 01","ED 02"})extras.Children.Add(Button(label+"\n未看",()=>{}));page.Children.Add(extras);
         }
         if(model.MoviePilotEnabled){page.Children.Add(Text("MoviePilot",16,true));var stack=Stack(5);stack.Children.Add(Text("搜索站点资源并下载",13,true));stack.Children.Add(Muted("按标题搜、可选站点；下载完成后 MoviePilot 自动整理入库，稍后出现在媒体库",11));var action=Button("",()=>navigate(model.DemoMode ? "settings:MoviePilot" : "viewing:resources:" + Uri.EscapeDataString(media.Title)));action.Content=stack;action.HorizontalAlignment=HorizontalAlignment.Stretch;action.HorizontalContentAlignment=HorizontalAlignment.Stretch;page.Children.Add(action);}
-        if(media.Cast is {Length:>0})
+        var castRegion = new DetailRegion(); page.Children.Add(castRegion);
+        UIElement Cast()
         {
-            page.Children.Add(Text("演员",16,true));var cast=Row(22);
-            foreach (var person in media.Cast)
+            var section = Stack(26); section.Children.Add(Text("演员",16,true));var cast=Row(22);
+            foreach (var person in media.Cast ?? [])
             {
                 var tile = Stack(6); tile.Width = 110;
                 var portrait = new Grid { Background = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255)) };
@@ -295,20 +318,47 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
                 var role = Muted(person.Role, 10); role.MaxLines = 2; tile.Children.Add(role);
                 cast.Children.Add(tile);
             }
-            page.Children.Add(new HorizontalMediaRail(cast, "演员"));
+            section.Children.Add(new HorizontalMediaRail(cast, "演员")); return section;
         }
         page.Children.Add(Text("媒体信息",16,true));
         if (model.DemoMode) foreach(var (heading,fields) in new[]{("视频",new[]{"分辨率          1920 × 1080 · 16:9","编码              H264 · High","码率              1.7 Mbps","帧率              23.976 fps","动态范围      SDR","位深              8 bit"}),("音频",new[]{"音轨              日语 · AAC · stereo (2ch) · 48 kHz"}),("文件",new[]{"容器              MP4","大小              364.8 MB",$"时长              {(int)(media.DurationSeconds/60)} 分钟"})}){var block=Stack(10);block.Children.Add(Text(heading,13,true));foreach(var field in fields)block.Children.Add(Muted(field,12));page.Children.Add(Panel(block,new Thickness(18)));}
-        else { fileInfo.Content = MediaInformation(media); page.Children.Add(fileInfo); }
-        if (media.Kind == "boxSet") page.Children.Add(CollectionMembers(media));
-        var recommendations = model.DemoMode ? model.Catalog.Where(x=>x.Id!=media.Id).Take(8) : media.Similar ?? [];
-        if (recommendations.Any()) { page.Children.Add(Text("类似推荐",16,true));var similar=Row(16);foreach(var item in recommendations)similar.Children.Add(MediaCard(item,open,150));page.Children.Add(new HorizontalMediaRail(similar, "类似推荐")); }
+        else page.Children.Add(fileInfo);
+        var members = new DetailRegion(); if (media.Kind == "boxSet") page.Children.Add(members);
+        var similarRegion = new DetailRegion(); page.Children.Add(similarRegion);
         var scroll=pageLayout.Scroll(page, new Thickness(52,20,52,48));
-        var layout = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        var layout = new DetailPageView(media.Id, media.Kind) { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         layout.Children.Add(scroll);
         DetailPageWheelNavigation.Attach(layout, () => navigate("detail"), scroll);
+        layout.Initialize(updated =>
+        {
+            media = updated;
+            if (media.Kind == "series") picker.Set(PickerKey(media), () => CreateEpisodePicker(media, true, () => { picker.UpdateKey(PickerKey(media)); UpdateSynopsis(); UpdateFileInfo(); }));
+            UpdateSynopsis();
+            if (!model.DemoMode) UpdateFileInfo();
+            if (!model.DemoMode && model.BangumiEnabled && media.Kind == "series")
+                association.Set((media.SeriesId, media.TmdbId, media.SeasonNumber), () => new IntegrationPages(pageLayout, navigate, open).MediaAssociation(media));
+            castRegion.Visibility = media.Cast is { Length: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+            if (media.Cast is { Length: > 0 }) castRegion.Set(new DetailSequence<DemoPerson>(media.Cast), Cast);
+            if (media.Kind == "boxSet") members.Set((media.MemberCount, CardKeys(media.Members ?? [])), () => CollectionMembers(media));
+            var recommendations = (model.DemoMode ? model.Catalog.Where(x=>x.Id!=media.Id).Take(8) : media.Similar ?? []).ToArray();
+            similarRegion.Visibility = recommendations.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (recommendations.Length > 0) similarRegion.Set(CardKeys(recommendations), () =>
+            {
+                var section = Stack(26); section.Children.Add(Text("类似推荐",16,true)); var similar=Row(16);
+                foreach(var item in recommendations) similar.Children.Add(MediaCard(item,open,150));
+                section.Children.Add(new HorizontalMediaRail(similar, "类似推荐")); return section;
+            });
+        }, media);
         return layout;
     }
+
+    private object PickerKey(DemoMedia media, bool featureFilm = false) => featureFilm
+        ? (object)(media.Title, media.StillPath, media.Backdrop, media.Description, media.Progress, media.Played, media.DurationSeconds, media.MemberCount)
+        : (media.SelectedSeasonId, model.SelectedEpisode, new DetailSequence<DemoSeason>(media.Seasons ?? []), new DetailSequence<DemoEpisode>(media.Episodes ?? []),
+            model.EpisodesDescending, model.EpisodesLoading, model.EpisodeError);
+
+    private static DetailSequence<(string, string, string, string)> CardKeys(IEnumerable<DemoMedia> items) =>
+        new(items.Select(x => (x.Id, x.Title, x.Subtitle, x.PosterPath)));
     public UIElement Viewing()
     {
         if (!model.DemoMode)
@@ -356,7 +406,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
             : media.StillPath;
         var feature = new DemoEpisode(1, media.Title, artwork, true, media.Id, 1,
             media.PlaybackProgress(1, model.DemoMode), media.DurationSeconds, media.IsPlayed, media.Description);
-        return new EpisodePicker(heading, [feature], 1, static _ => { }, _ => play(media),
+        return new EpisodePicker(heading, [feature], 1, static _ => { }, _ => play(model.SelectedMedia),
             (_, isWatched) => toggleWatched(isWatched), expanded: false, featureFilm: true);
     }
 
@@ -399,10 +449,10 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         {
         host.Content = new EpisodePicker(controls, ordered.Skip(index * 30).Take(30).ToArray(), model.SelectedEpisode,
             episode => { model.SelectedEpisode = episode.Number; changed?.Invoke(); },
-            episode => { model.SelectedEpisode = episode.Number; play(media); },
+            episode => { model.SelectedEpisode = episode.Number; play(model.SelectedMedia); },
             (episode, watched) =>
             {
-                if (!model.DemoMode && markEpisodeWatched is not null) { markEpisodeWatched(media, episode, watched); return; }
+                if (!model.DemoMode && markEpisodeWatched is not null) { markEpisodeWatched(model.SelectedMedia, episode, watched); return; }
                 model.SelectedMedia = model.SelectedMedia with { Episodes = model.SelectedMedia.Episodes?.Select(x =>
                     x.Number == episode.Number ? x with { Progress = watched ? 100 : 0, Played = watched } : x).ToArray() };
                 navigate(model.Route);
