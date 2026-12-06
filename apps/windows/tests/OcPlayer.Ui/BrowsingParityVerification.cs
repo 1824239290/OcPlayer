@@ -149,6 +149,7 @@ public sealed partial class MainWindow
                 && Walk(body).OfType<TextBlock>().Any(text => text.Text == "媒体信息"));
         async Task Capture(string name)
         {
+            await WaitFor(() => !_transitions.IsTransitioning);
             Directory.CreateDirectory(outputDirectory); await Task.Delay(150); PageHost.UpdateLayout();
             var bitmap = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
             await bitmap.RenderAsync(WindowRoot); var pixels = await bitmap.GetPixelsAsync();
@@ -301,10 +302,132 @@ public sealed partial class MainWindow
 
             fixture.FailDetail = true; OpenDetail(input with { Id = "uncached" }); await WaitFor(() => Notice.IsOpen);
             check(Notice.Message.StartsWith("无法加载详情："), "a first-load failure without cached content still explains the error");
+
+            Notice.IsOpen = false; fixture.FailDetail = false; fixture.FailSimilar = false;
+            fixture.DetailName = "Progressive series"; fixture.EpisodeSuffix = "";
+            core.Tmdb.Settings.Save(new TmdbPreferences(ApiKey: "fixture-only", UseMirror: true,
+                ApiMirror: fixture.Url + "/3", ImageMirror: fixture.Url + "/t/p"));
+            async Task<MediaServer> OpenCold(string id)
+            {
+                _load?.Cancel();
+                await core.Tmdb.Clear();
+                var cold = new MediaServer(core.Client, profile with { Id = id });
+                core.SetServer(cold);
+                core.Tmdb.Bind(input, cold.Profile.Id, "tv/700");
+                Navigate("home");
+                await Task.Delay(120);
+                fixture.PauseOptional();
+                OpenDetail(input);
+                await WaitFor(() => _model.Route == "detail" && _model.SelectedMedia.Title == "Progressive series"
+                    && !_transitions.IsTransitioning && _transitions.Content is { Opacity: 1, IsHitTestVisible: true });
+                await Task.WhenAll(fixture.TmdbStarted, fixture.SimilarStarted).WaitAsync(TimeSpan.FromSeconds(5));
+                return cold;
+            }
+
+            var progressive = await OpenCold("ui-progressive-tmdb-first");
+            var firstPage = _transitions.Content;
+            check(!fixture.OptionalReleased && _model.SelectedMedia.Episodes?.Length == 2
+                && Walk(PageHost).OfType<Controls.PlaybackProgressButton>().Single().IsEnabled,
+                "cold detail and playable episodes appear while both TMDB and recommendations are held indefinitely");
+            check((await progressive.CachedDetail(input))?.Episodes?.Length == 2,
+                "cold essential detail is cached before optional metadata finishes");
+            EpisodeNumbers().SelectedIndex = 0;
+            await Capture("detail-progressive-pending");
+            fixture.ReleaseTmdb();
+            await WaitFor(() => _model.SelectedMedia.Title == "Enriched series");
+            check(ReferenceEquals(firstPage, _transitions.Content) && _model.SelectedEpisode == 1
+                && _model.SelectedMedia.Similar is null,
+                "TMDB updates the retained page and keeps the selected episode while recommendations are still pending");
+            fixture.ReleaseSimilar();
+            await WaitFor(() => _model.SelectedMedia.Similar?.Length == 1);
+            check(_model.SelectedMedia.Title == "Enriched series" && ReferenceEquals(firstPage, _transitions.Content),
+                "late recommendations preserve the completed TMDB enrichment and foreground");
+
+            progressive = await OpenCold("ui-progressive-similar-first");
+            fixture.ReleaseSimilar();
+            await WaitFor(() => _model.SelectedMedia.Similar?.Length == 1);
+            check(_model.SelectedMedia.Title == "Progressive series", "recommendations appear independently while TMDB remains pending");
+            EpisodeNumbers().SelectedIndex = 0;
+            LoadSeason("s1");
+            await WaitFor(() => !_model.EpisodesLoading);
+            check(_model.SelectedMedia.Episodes?.Length == 2 && _model.SelectedEpisode == 1 && !fixture.OptionalReleased,
+                "server season selection finishes and remains playable before optional metadata is released");
+            fixture.ReleaseTmdb();
+            await WaitFor(() => _model.SelectedMedia.Title == "Enriched series");
+            check(_model.SelectedMedia.Similar?.Length == 1 && _model.SelectedEpisode == 1,
+                "late TMDB enrichment preserves recommendations and the remembered season episode");
+
+            progressive = await OpenCold("ui-progressive-switch");
+            var next = input with { Id = "another" };
+            core.Tmdb.Bind(next, progressive.Profile.Id, "tv/700");
+            OpenDetail(next);
+            await WaitFor(() => _model.SelectedMedia.Id == "another" && _model.Route == "detail");
+            fixture.ReleaseOptional();
+            await WaitFor(() => _model.SelectedMedia.Title == "Enriched series" && _model.SelectedMedia.Similar?.Length == 1);
+            check(_model.SelectedMedia.Id == "another" && !Notice.IsOpen,
+                "switching titles cancels old optional requests without overwriting the newly opened title");
+            check((await progressive.CachedDetail(next)) is { Title: "Enriched series", Similar.Length: 1 },
+                "the final cache contains both optional results regardless of completion order");
+            check(_model.SelectedMedia.DetailWarning is null && _model.EpisodeError is null && !Notice.IsOpen,
+                "progressive metadata refresh completes without optional warnings or episode errors");
+            await Capture("detail-progressive-complete");
+
+            _load?.Cancel();
+            await core.Tmdb.Clear();
+            var cachedServer = new MediaServer(core.Client, profile with { Id = "ui-progressive-cached-refresh" });
+            core.SetServer(cachedServer);
+            core.Tmdb.Bind(input, cachedServer.Profile.Id, "tv/700");
+            new BrowserCache(cachedServer.Profile).Save("detail:series:", seed with { Title = "Stale cached series", Similar = null });
+            Navigate("home");
+            await Task.Delay(120);
+            fixture.DetailName = "Fresh server series"; fixture.EpisodeSuffix = " fresh";
+            fixture.PauseOptional();
+            OpenDetail(input);
+            await WaitFor(() => _model.Route == "detail" && _model.SelectedMedia.Title == "Fresh server series"
+                && _model.SelectedMedia.Episodes?.First().Title == "Episode 1 fresh");
+            await Task.WhenAll(fixture.TmdbStarted, fixture.SimilarStarted).WaitAsync(TimeSpan.FromSeconds(5));
+            check(!fixture.OptionalReleased && (await cachedServer.CachedDetail(input))?.Title == "Fresh server series",
+                "cached detail applies and caches fresh server metadata before held optional requests finish");
+            fixture.ReleaseSimilar();
+            await WaitFor(() => _model.SelectedMedia.Similar?.Length == 1);
+            check(_model.SelectedMedia.Title == "Fresh server series"
+                && (await cachedServer.CachedDetail(input)) is { Title: "Fresh server series", Similar.Length: 1 },
+                "recommendations on a cache hit merge onto fresh server detail rather than stale cached data");
+            fixture.ReleaseTmdb();
+            await WaitFor(() => _model.SelectedMedia.Title == "Enriched series");
+
+            fixture.PauseOptional();
+            LoadSeason("tmdb:2");
+            await fixture.TmdbStarted.WaitAsync(TimeSpan.FromSeconds(5));
+            check(_model.EpisodesLoading, "switching to a synthetic TMDB season keeps the loading state until TMDB episodes arrive");
+            fixture.ReleaseTmdb();
+            await WaitFor(() => !_model.EpisodesLoading && _model.SelectedMedia.SelectedSeasonId == "tmdb:2");
+            check(_model.SelectedMedia.Episodes?.Single().Title == "TMDB Season 2 Ep 1" && _model.EpisodeError is null,
+                "synthetic TMDB season finishes loading with its fetched episodes");
+            fixture.ReleaseOptional();
+
+            fixture.DetailName = "Progressive series"; fixture.EpisodeSuffix = "";
+            await OpenCold("ui-progressive-timeout");
+            var timedOutPage = _transitions.Content;
+            await Task.Delay(TimeSpan.FromSeconds(12));
+            var diagnostics = await AppDiagnostics.Read();
+            for (var i = 0; i < 100 && !(diagnostics.Recent.Any(x => x.Message.Contains("stage=tmdb-timeout"))
+                && diagnostics.Recent.Any(x => x.Message.Contains("stage=similar-timeout"))); i++)
+            {
+                await Task.Delay(50);
+                diagnostics = await AppDiagnostics.Read();
+            }
+            check(diagnostics.Recent.Any(x => x.Message.Contains("stage=tmdb-timeout"))
+                && diagnostics.Recent.Any(x => x.Message.Contains("stage=similar-timeout")),
+                "both held optional requests respect their twelve-second budget and record distinct timeout stages");
+            check(ReferenceEquals(timedOutPage, _transitions.Content) && _model.SelectedMedia.Title == "Progressive series"
+                && _model.SelectedMedia.Episodes?.Length == 2 && _model.SelectedMedia.DetailWarning is null && !Notice.IsOpen,
+                "optional timeouts retain the useful server detail and playable episodes without a foreground error");
+            fixture.ReleaseOptional();
         }
         finally
         {
-            fixture.ReleaseDetails(); _load?.Cancel(); core.DisconnectServer(); core.Servers.Delete(profile.Id);
+            fixture.ReleaseDetails(); fixture.ReleaseOptional(); _load?.Cancel(); core.DisconnectServer(); core.Servers.Delete(profile.Id);
             var vault = new global::Windows.Security.Credentials.PasswordVault();
             foreach (var credential in vault.RetrieveAll().Where(x => x.Resource == resource)) vault.Remove(credential);
         }
@@ -316,11 +439,27 @@ public sealed partial class MainWindow
         private readonly CancellationTokenSource _stop = new();
         private TaskCompletionSource? _detailGate;
         private TaskCompletionSource _detailStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private TaskCompletionSource? _tmdbGate, _similarGate;
+        private TaskCompletionSource _tmdbStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private TaskCompletionSource _similarStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string Url { get; }
         public string DetailName = "Cached series";
         public string EpisodeSuffix = "";
         public bool FailDetail, FailSimilar;
         public Task DetailStarted => _detailStarted.Task;
+        public Task TmdbStarted => _tmdbStarted.Task;
+        public Task SimilarStarted => _similarStarted.Task;
+        public bool OptionalReleased => _tmdbGate?.Task.IsCompleted == true && _similarGate?.Task.IsCompleted == true;
+        public void PauseOptional()
+        {
+            _tmdbGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _similarGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _tmdbStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _similarStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        public void ReleaseTmdb() => _tmdbGate?.TrySetResult();
+        public void ReleaseSimilar() => _similarGate?.TrySetResult();
+        public void ReleaseOptional() { ReleaseTmdb(); ReleaseSimilar(); }
         public DetailCacheFixture() { _listener.Start(); Url = "http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port; _ = Listen(); }
         public void PauseDetails()
         { _detailStarted = new(TaskCreationOptions.RunContinuationsAsynchronously); _detailGate = new(TaskCreationOptions.RunContinuationsAsynchronously); }
@@ -338,6 +477,11 @@ public sealed partial class MainWindow
                 var line = await reader.ReadLineAsync(_stop.Token); if (line is null) return;
                 var uri = new Uri(Url + line.Split(' ')[1]); var path = uri.AbsolutePath;
                 while (await reader.ReadLineAsync(_stop.Token) is { Length: > 0 }) { }
+                if (path.StartsWith("/3/", StringComparison.Ordinal))
+                {
+                    _tmdbStarted.TrySetResult();
+                    if (_tmdbGate is { } gate) await gate.Task.WaitAsync(_stop.Token);
+                }
                 var status = 200; object body;
                 if (path.Contains("/Images/", StringComparison.Ordinal))
                 {
@@ -345,11 +489,11 @@ public sealed partial class MainWindow
                     await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 Fixture\r\nContent-Type: image/png\r\nContent-Length: {png.Length}\r\nConnection: close\r\n\r\n"), _stop.Token);
                     await stream.WriteAsync(png, _stop.Token); return;
                 }
-                if (path.EndsWith("/Items/series") || path.EndsWith("/Items/uncached"))
+                if (path.EndsWith("/Items/series") || path.EndsWith("/Items/uncached") || path.EndsWith("/Items/another"))
                 {
                     _detailStarted.TrySetResult(); if (_detailGate is { } gate) await gate.Task.WaitAsync(_stop.Token);
                     status = FailDetail ? 503 : 200;
-                    body = new { Id = "series", Name = DetailName, Type = "Series", OriginalTitle = string.Concat(Enumerable.Repeat("Cached original title. ", 50)),
+                    body = new { Id = path.EndsWith("/another") ? "another" : "series", Name = DetailName, Type = "Series", OriginalTitle = string.Concat(Enumerable.Repeat("Cached original title. ", 50)),
                         Overview = "The cached synopsis stays available during refresh.",
                         People = Enumerable.Range(1, 3).Select(n => new { Id = "p" + n, Name = "Actor " + n, Type = "Actor", Role = "Role " + n }).ToArray() };
                 }
@@ -360,6 +504,8 @@ public sealed partial class MainWindow
                     ImageTags = new { Thumb = "episode-thumb" }, UserData = new { Played = n == 1 } }).ToArray() };
                 else if (path.EndsWith("/Similar"))
                 {
+                    _similarStarted.TrySetResult();
+                    if (_similarGate is { } gate) await gate.Task.WaitAsync(_stop.Token);
                     status = FailSimilar ? 503 : 200;
                     body = new { Items = FailSimilar ? Array.Empty<object>() : new object[] { new { Id = "sim1", Name = "Similar Series", Type = "Series", ImageTags = new { Primary = "similar-poster" } } } };
                 }
@@ -367,6 +513,8 @@ public sealed partial class MainWindow
                     seasons = new[] { new { season_number = 1, name = "Season 1", overview = "Enriched season synopsis" } } };
                 else if (path == "/3/tv/700/season/1") body = new { id = 701, season_number = 1, name = "Season 1",
                     overview = "Enriched season synopsis", episodes = Array.Empty<object>() };
+                else if (path == "/3/tv/700/season/2") body = new { id = 702, season_number = 2, name = "Season 2",
+                    overview = "Enriched season 2 synopsis", episodes = new[] { new { episode_number = 1, name = "TMDB Season 2 Ep 1", overview = "Season 2 ep 1", runtime = 24, air_date = "2026-01-01", still_path = "" } } };
                 else body = new { Items = Array.Empty<object>() };
                 var payload = JsonSerializer.SerializeToUtf8Bytes(body);
                 await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n"), _stop.Token);
@@ -374,7 +522,7 @@ public sealed partial class MainWindow
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { }
         }
-        public void Dispose() { ReleaseDetails(); _stop.Cancel(); _listener.Stop(); _stop.Dispose(); }
+        public void Dispose() { ReleaseDetails(); ReleaseOptional(); _stop.Cancel(); _listener.Stop(); _stop.Dispose(); }
     }
 }
 #endif

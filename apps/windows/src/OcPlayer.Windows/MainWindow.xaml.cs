@@ -230,57 +230,6 @@ public sealed partial class MainWindow : Window
         DispatcherQueue.TryEnqueue(UpdateTitleBarRegions);
         if (!App.DemoMode && route == "library" && previous != "detail" && previous != "detail-info") LoadLibrary();
     }
-    private async void OpenDetail(DemoMedia media)
-    {
-        if (_model.Route is not ("detail" or "detail-info")) _detailOrigin = _model.Route;
-        if (!App.DemoMode && media.FileSourceId is not null) { await OpenFileDetail(media); return; }
-        if (!App.DemoMode && media.SourceUri is null && App.Core?.Server is { } server)
-        {
-            var detailInput = media;
-            var cacheRevision = server.CacheRevision;
-            var pending = BeginLoad();
-            DemoMedia? cached;
-            try { cached = await server.CachedDetail(media, token: pending.Token); }
-            catch (OperationCanceledException) { return; }
-            if (pending.Generation != _loadGeneration || _closing) return;
-            if (cached is not null)
-            {
-                _model.SelectedMedia = cached with { DetailWarning = null };
-                _model.SelectedEpisode = cached.InitialEpisodeNumber; ClearDetailPages(); Navigate("detail");
-            }
-            var (token, generation) = BeginLoad();
-            try
-            {
-                media = await server.Detail(media, token, cacheResult: false);
-                media = await EnrichDetail(media, server, token);
-                if (generation != _loadGeneration) return;
-                await server.CacheDetail(detailInput, media, cacheRevision).WaitAsync(token);
-                if (generation != _loadGeneration) return;
-                if (cached is not null)
-                {
-                    if (media.DetailWarning is { } warning) AppDiagnostics.Write("debug", warning);
-                    if (media.Progress >= 100) _model.Watched.Add(media.Id);
-                    var selectedNumber = _model.SelectedEpisode;
-                    _model.SelectedMedia = media with { DetailWarning = null };
-                    _model.SelectedEpisode = cached.SelectedSeasonId == media.SelectedSeasonId
-                        && media.Episodes?.Any(x => x.Number == selectedNumber) == true ? selectedNumber : media.InitialEpisodeNumber;
-                    RefreshPlaybackPage(_model.Route);
-                    return;
-                }
-            }
-            catch (OperationCanceledException) { return; }
-            catch (Exception ex)
-            {
-                if (generation != _loadGeneration) return;
-                if (cached is not null) AppDiagnostics.Write("debug", "详情缓存后台更新失败：" + ex.Message);
-                else Notify("无法加载详情：" + ex.Message);
-                return;
-            }
-        }
-        if (media.Progress >= 100) _model.Watched.Add(media.Id);
-        ClearDetailPages();
-        _model.SelectedMedia = media; _model.SelectedEpisode = media.InitialEpisodeNumber; Navigate("detail");
-    }
     private void ClearDetailPages()
     {
         _cachedDetailPages.Clear();
@@ -449,22 +398,25 @@ public sealed partial class MainWindow : Window
         var media = _model.SelectedMedia;
         var cacheRevision = server.CacheRevision;
         var (token, generation) = BeginLoad();
+        var trace = new DetailLoadTrace(media.Id, "after-playback");
+        trace.Stage("start");
         try
         {
             await core.FinishReports();
-            var refreshed = await server.Detail(media, token, media.SelectedSeasonId, cacheResult: false);
-            refreshed = await EnrichDetail(refreshed, server, token);
+            var refreshed = await server.Detail(media, token, media.SelectedSeasonId, cacheResult: false, includeSimilar: false);
             if (generation != _loadGeneration || _closing || _player is not null) return;
+            refreshed = refreshed with { Similar = media.Similar };
+            UpdateDetail(refreshed);
+            trace.Stage("visible-server");
             await server.CacheDetail(media, refreshed, cacheRevision, media.SelectedSeasonId).WaitAsync(token);
-            if (generation != _loadGeneration || _closing || _player is not null) return;
-            var selectedNumber = _model.SelectedEpisode;
-            _model.SelectedMedia = refreshed;
-            _model.SelectedEpisode = refreshed.Episodes?.Any(x => x.Number == selectedNumber) == true
-                ? selectedNumber : refreshed.InitialEpisodeNumber;
-            RefreshPlaybackPage(route);
+            await RefreshDetailExtras(server, media, refreshed, cacheRevision, token, generation, trace, media.SelectedSeasonId);
         }
-        catch (OperationCanceledException) { }
-        catch (Exception ex) { Notify("无法刷新观看状态：" + ex.Message); }
+        catch (OperationCanceledException) { trace.Stage("cancelled"); }
+        catch (Exception ex)
+        {
+            trace.Stage("failed");
+            if (!_closing && generation == _loadGeneration) Notify("无法刷新观看状态：" + ex.Message);
+        }
     }
     private void RefreshPlaybackPage(string route)
     {
@@ -883,24 +835,60 @@ public sealed partial class MainWindow : Window
         var (token, generation) = BeginLoad();
         var detailInput = _model.SelectedMedia;
         var cacheRevision = server.CacheRevision;
+        var trace = new DetailLoadTrace(detailInput.Id, "season");
+        trace.Stage("start");
         _model.PendingSeasonId = seasonId; _model.EpisodesLoading = true; _model.EpisodeError = null;
         RefreshPlaybackPage(_model.Route);
+        var refreshOnFinally = true;
         try
         {
-            var media = seasonId.StartsWith("tmdb:") && int.TryParse(seasonId[5..], out var tmdbSeason)
-                ? _model.SelectedMedia with { SelectedSeasonId = seasonId, SeasonNumber = tmdbSeason, EpisodeNumber = null, EpisodeLabel = null, Episodes = [] }
-                : await server.Detail(_model.SelectedMedia, token, seasonId, cacheResult: false);
-            media = await EnrichDetail(media, server, token);
-            if (generation != _loadGeneration) return;
+            if (seasonId.StartsWith("tmdb:", StringComparison.Ordinal) && int.TryParse(seasonId[5..], out var tmdbSeasonNumber))
+            {
+                var synthetic = detailInput with { SelectedSeasonId = seasonId, SeasonNumber = tmdbSeasonNumber, EpisodeNumber = null, EpisodeLabel = null, Episodes = [] };
+                var enriched = await EnrichDetail(synthetic, server, token);
+                if (generation != _loadGeneration || _closing) return;
+                if (enriched.DetailWarning is { } warning)
+                {
+                    trace.Stage("tmdb-failed");
+                    _model.EpisodeError = warning;
+                    return;
+                }
+                enriched = enriched with { Similar = detailInput.Similar };
+                _model.EpisodesLoading = false;
+                refreshOnFinally = false;
+                var rememberedTmdb = _model.SeasonSelection.TryGetValue(server.Profile.Id + ":" + enriched.Id + ":" + seasonId, out var savedTmdb)
+                    && enriched.Episodes?.Any(x => x.Number == savedTmdb && x.Available) == true ? savedTmdb : enriched.InitialEpisodeNumber;
+                UpdateDetail(enriched, rememberedTmdb);
+                trace.Stage("visible-tmdb");
+                await server.CacheDetail(detailInput, enriched, cacheRevision, seasonId).WaitAsync(token);
+                return;
+            }
+            var media = await server.Detail(detailInput, token, seasonId, cacheResult: false, includeSimilar: false);
+            if (generation != _loadGeneration || _closing) return;
+            media = media with { Similar = detailInput.Similar };
+            _model.EpisodesLoading = false;
+            refreshOnFinally = false;
+            var remembered = _model.SeasonSelection.TryGetValue(server.Profile.Id + ":" + media.Id + ":" + seasonId, out var saved)
+                && media.Episodes?.Any(x => x.Number == saved && x.Available) == true ? saved : media.InitialEpisodeNumber;
+            UpdateDetail(media, remembered);
+            trace.Stage("visible-server");
             await server.CacheDetail(detailInput, media, cacheRevision, seasonId).WaitAsync(token);
-            if (generation != _loadGeneration) return;
-            _model.SelectedMedia = media;
-            _model.SelectedEpisode = _model.SeasonSelection.TryGetValue(server.Profile.Id + ":" + media.Id + ":" + seasonId, out var remembered)
-                && media.Episodes?.Any(x => x.Number == remembered && x.Available) == true ? remembered : media.InitialEpisodeNumber;
+            await RefreshDetailExtras(server, detailInput, media, cacheRevision, token, generation, trace, seasonId);
         }
-        catch (OperationCanceledException) { }
-        catch (Exception ex) { if (generation == _loadGeneration) _model.EpisodeError = "加载分季失败：" + ex.Message; }
-        finally { if (generation == _loadGeneration) { _model.EpisodesLoading = false; RefreshPlaybackPage(_model.Route); } }
+        catch (OperationCanceledException) { trace.Stage("cancelled"); }
+        catch (Exception ex)
+        {
+            trace.Stage("failed");
+            if (generation == _loadGeneration && !_closing) _model.EpisodeError = "加载分季失败：" + ex.Message;
+        }
+        finally
+        {
+            if (generation == _loadGeneration && !_closing)
+            {
+                _model.EpisodesLoading = false;
+                if (refreshOnFinally || _model.EpisodeError is not null) RefreshPlaybackPage(_model.Route);
+            }
+        }
     }
     private void ConnectServer()
     {

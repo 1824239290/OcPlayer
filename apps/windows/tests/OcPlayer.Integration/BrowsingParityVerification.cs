@@ -40,6 +40,30 @@ internal static partial class Program
         File.WriteAllText(Path.Combine(data, "detail.json"), JsonSerializer.Serialize(detail));
         Assert(detail.SelectedSeasonId == "s1" && detail.InitialEpisodeNumber == 2 && detail.Episodes?.Single(x => x.Number == 2).Overview == "episode overview", "smart default skips specials and selects first unfinished regular episode with synopsis");
         Assert(detail.OfficialRating == "TV-14" && detail.Cast?.Single().Name == "Actor" && detail.Similar?.Single().Id == "similar", "detail projects real rating, cast and similar endpoint results");
+        fixture.PauseSimilar();
+        try
+        {
+            var similarRequests = fixture.Queries.Count(x => x.Contains("/Similar"));
+            var essential = await server.Detail(new DemoMedia("series", "Series", "", "", "", "", "", Kind: "series"),
+                default, cacheResult: false, includeSimilar: false).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(essential.Episodes?.Length == 2 && essential.Similar is null
+                && fixture.Queries.Count(x => x.Contains("/Similar")) == similarRequests,
+                "essential detail returns playable episodes without issuing optional recommendation requests");
+            var recommendations = server.Similar(essential, default);
+            await fixture.SimilarStarted.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(!recommendations.IsCompleted, "recommendations can remain pending after essential detail is ready");
+            fixture.ReleaseSimilar();
+            Assert((await recommendations).Single().Id == "similar", "deferred recommendations retain the normal server projection");
+
+            fixture.PauseSimilar();
+            using var cancelled = new CancellationTokenSource();
+            var pendingSimilar = server.Similar(essential, cancelled.Token);
+            await fixture.SimilarStarted.WaitAsync(TimeSpan.FromSeconds(5));
+            cancelled.Cancel();
+            try { await pendingSimilar.WaitAsync(TimeSpan.FromSeconds(5)); Assert(false, "cancelled recommendations must stop"); }
+            catch (OperationCanceledException) { Assert(true, "leaving detail cancels a pending recommendation request through the real Core"); }
+        }
+        finally { fixture.ReleaseSimilar(); }
         var portrait = detail.Cast!.Single().Artwork;
         Assert(portrait.Contains("/Items/actor/Images/Primary?") && portrait.Contains("maxWidth=360") && portrait.Contains("api_key=cache-secret") && !portrait.Contains("tag="),
             "actor portrait uses its server ID and current authentication without requiring an image tag");
@@ -107,6 +131,12 @@ internal static partial class Program
         public string Url { get; }
         public bool FailNext, FailPlayback, FailDetail;
         public string DetailName = "series";
+        private TaskCompletionSource? _similarGate;
+        private TaskCompletionSource _similarStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task SimilarStarted => _similarStarted.Task;
+        public void PauseSimilar()
+        { _similarStarted = new(TaskCreationOptions.RunContinuationsAsynchronously); _similarGate = new(TaskCreationOptions.RunContinuationsAsynchronously); }
+        public void ReleaseSimilar() => _similarGate?.TrySetResult();
         public ConcurrentQueue<string> Queries { get; } = new();
         public BrowsingFixture() { _listener.Start(); Url = "http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port; _ = Listen(); }
         private async Task Listen()
@@ -143,7 +173,12 @@ internal static partial class Program
                 else if (path.EndsWith("/NextUp")) { status = FailNext ? 503 : 200; body = new { Items = new[] { Item("resume"), Item("next") } }; }
                 else if (path.EndsWith("/Seasons") || query.TryGetValue("includeitemtypes", out var kinds) && kinds == "Season") body = new { Items = new[] { Item("sp", "Season", number: 0), Item("s1", "Season", number: 1) } };
                 else if (path.EndsWith("/Episodes")) body = new { Items = new[] { Item("e1", "Episode", "s1", 1, true), Item("e2", "Episode", "s1", 2) } };
-                else if (path.EndsWith("/Similar")) body = new { Items = new[] { Item("similar") } };
+                else if (path.EndsWith("/Similar"))
+                {
+                    _similarStarted.TrySetResult();
+                    if (_similarGate is { } gate) await gate.Task.WaitAsync(_stop.Token);
+                    body = new { Items = new[] { Item("similar") } };
+                }
                 else if (path.EndsWith("/Items/series"))
                 {
                     status = FailDetail ? 503 : 200;
@@ -158,7 +193,7 @@ internal static partial class Program
                 await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n"), _stop.Token);
                 await stream.WriteAsync(payload, _stop.Token);
             }
-            catch (Exception ex) { if (!_stop.IsCancellationRequested) Console.WriteLine("Browser fixture: " + ex); }
+            catch (Exception ex) when (ex is IOException or OperationCanceledException or SocketException or ObjectDisposedException) { }
         }
         public void Dispose() { _stop.Cancel(); _listener.Stop(); }
     }
