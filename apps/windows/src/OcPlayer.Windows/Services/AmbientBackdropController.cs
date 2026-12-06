@@ -17,6 +17,7 @@ internal sealed class AmbientBackdropController : IDisposable
     private string? _fileSource;
     private bool _demo, _hasSession, _loadingPool, _active = true, _animations = true, _rotating, _disposed;
     private string _detailSource = "";
+    private string _detailIdentity = "";
     private string _resourceRoute = "", _resourceSource = "";
     private string[] _pool = [];
     private int _index, _generation;
@@ -37,6 +38,7 @@ internal sealed class AmbientBackdropController : IDisposable
         if (!resource || _resourceRoute != _model.Route) { _resourceRoute = resource ? _model.Route : ""; _resourceSource = resourceArtwork ?? ""; }
         else if (resourceArtwork is not null) _resourceSource = resourceArtwork;
         var detail = _model.Route is "detail" or "detail-info" || resource;
+        var identity = detail ? resource ? _model.Route : _model.SelectedMedia.Id : "";
         var source = resource ? _resourceSource : detail && _model.SelectedMedia.BackdropArtwork.Length > 0
             ? MediaServer.DetailImage(DemoMedia.AssetPath(_model.SelectedMedia.BackdropArtwork)) : "";
         _view.SetStyle(_model.DarkTheme, _model.Route == "detail-info" || resource);
@@ -48,12 +50,14 @@ internal sealed class AmbientBackdropController : IDisposable
             _view.Hide(true);
             _server = server; _fileSource = fileSource; _demo = _model.DemoMode; _hasSession = true;
         }
-        if (changedSession || source != _detailSource || detail != _inDetail)
+        if (changedSession || source != _detailSource || detail != _inDetail || identity != _detailIdentity)
         {
+            var enteringDetail = changedSession || !_inDetail || identity != _detailIdentity;
             _displayLoad?.Cancel(); _displayLoad?.Dispose(); _displayLoad = new CancellationTokenSource();
-            _detailSource = source; _inDetail = detail;
-            if (detail) _ = PrepareDetailAsync(source, _displayLoad.Token);
-            else if (_pool.Length > 0) _ = DisplayAsync(_pool[_index], false, _displayLoad.Token);
+            _detailSource = source; _detailIdentity = identity; _inDetail = detail;
+            if (detail && enteringDetail) _ = PrepareDetailAsync(source, _displayLoad.Token);
+            else if (detail && source.Length > 0) _ = DisplayAsync(source, true, _displayLoad.Token);
+            else if (!detail && _pool.Length > 0) _ = DisplayAsync(_pool[_index], false, _displayLoad.Token);
             else if (!detail) _view.Hide();
             // A detail with no artwork keeps the blurred entry snapshot, never a
             // clear frame from a different film, and never the live carousel.

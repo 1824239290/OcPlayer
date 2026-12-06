@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -8,11 +9,13 @@ namespace OcPlayer.Windows.Services;
 // Cache only catalog metadata. Credentials and signed image parameters are never persisted.
 internal sealed class BrowserCache(ServerProfile profile)
 {
+    private static readonly ConcurrentDictionary<string, long> LatestWrites = new(StringComparer.OrdinalIgnoreCase);
+    private static long _writeSequence;
     public const long CapacityBytes = 128L * 1024 * 1024;
     public static string DirectoryPath => Path.Combine(AppPaths.DataDirectory, "browser-cache");
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     private string ServerDirectory => Path.Combine(DirectoryPath, Hash(profile.Id));
-    public long Revision { get { var state = CacheFiles.For(ServerDirectory); lock (state.Gate) return state.Generation; } }
+    public long Revision => Interlocked.Read(ref CacheFiles.For(ServerDirectory).Generation);
     public static long UsedBytes => CacheFiles.UsedBytes(DirectoryPath, CacheFiles.HashedJson);
     private string FileName(string key)
     {
@@ -30,23 +33,43 @@ internal sealed class BrowserCache(ServerProfile profile)
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException) { return null; }
     }
-    public void Save<T>(string key, T value, long? revision = null)
+    public Task<(T Value, DateTimeOffset SavedAt)?> ReadAsync<T>(string key, CancellationToken token = default) where T : class =>
+        Task.Run(() => Read<T>(key), token).WaitAsync(token);
+
+    public Task SaveAsync<T>(string key, T value, long? revision = null)
     {
+        var generation = revision ?? Revision;
+        var path = FileName(key);
+        var sequence = Interlocked.Increment(ref _writeSequence);
+        LatestWrites[path] = sequence;
+        return Task.Run(() => SaveCore(key, value, generation, sequence));
+    }
+    public void Save<T>(string key, T value, long? revision = null)
+        => SaveCore(key, value, revision);
+
+    private void SaveCore<T>(string key, T value, long? revision, long? sequence = null)
+    {
+        var path = FileName(key);
         try
         {
             var state = CacheFiles.For(ServerDirectory);
             lock (state.Gate)
             {
                 if (revision is not null && revision != state.Generation) return;
-                var path = FileName(key); AppPaths.RejectReparsePoints(path, DirectoryPath); Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                if (sequence is not null && LatestWrites.GetValueOrDefault(path) != sequence) return;
+                AppPaths.RejectReparsePoints(path, DirectoryPath); Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 var envelope = new JsonObject { ["savedAt"] = DateTimeOffset.UtcNow, ["value"] = Transform(JsonSerializer.SerializeToNode(value, MediaServer.JsonOptions), false) };
                 var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 try { File.WriteAllText(temp, envelope.ToJsonString()); File.Move(temp, path, true); }
                 finally { if (File.Exists(temp)) File.Delete(temp); }
-                CacheFiles.Prune(DirectoryPath, CapacityBytes, CacheFiles.HashedJson, TimeSpan.FromDays(30), path);
             }
+            CacheFiles.Prune(DirectoryPath, CapacityBytes, CacheFiles.HashedJson, TimeSpan.FromDays(30), path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { System.Diagnostics.Debug.WriteLine(ex.Message); }
+        finally
+        {
+            if (sequence is { } completed) ((ICollection<KeyValuePair<string, long>>)LatestWrites).Remove(new(path, completed));
+        }
     }
     public static void ClearServer(string serverId)
     {

@@ -237,7 +237,13 @@ public sealed partial class MainWindow : Window
         if (!App.DemoMode && media.FileSourceId is not null) { await OpenFileDetail(media); return; }
         if (!App.DemoMode && media.SourceUri is null && App.Core?.Server is { } server)
         {
-            var cached = server.CachedDetail(media);
+            var detailInput = media;
+            var cacheRevision = server.CacheRevision;
+            var pending = BeginLoad();
+            DemoMedia? cached;
+            try { cached = await server.CachedDetail(media, token: pending.Token); }
+            catch (OperationCanceledException) { return; }
+            if (pending.Generation != _loadGeneration || _closing) return;
             if (cached is not null)
             {
                 _model.SelectedMedia = cached with { DetailWarning = null };
@@ -246,8 +252,10 @@ public sealed partial class MainWindow : Window
             var (token, generation) = BeginLoad();
             try
             {
-                media = await server.Detail(media, token);
+                media = await server.Detail(media, token, cacheResult: false);
                 media = await EnrichDetail(media, server, token);
+                if (generation != _loadGeneration) return;
+                await server.CacheDetail(detailInput, media, cacheRevision).WaitAsync(token);
                 if (generation != _loadGeneration) return;
                 if (cached is not null)
                 {
@@ -440,11 +448,15 @@ public sealed partial class MainWindow : Window
         if (App.DemoMode || route is not ("detail" or "detail-info") || _model.SelectedMedia.SourceUri is not null
             || App.Core is not { Server: { } server } core) return;
         var media = _model.SelectedMedia;
+        var cacheRevision = server.CacheRevision;
         var (token, generation) = BeginLoad();
         try
         {
             await core.FinishReports();
-            var refreshed = await server.Detail(media, token, media.SelectedSeasonId);
+            var refreshed = await server.Detail(media, token, media.SelectedSeasonId, cacheResult: false);
+            refreshed = await EnrichDetail(refreshed, server, token);
+            if (generation != _loadGeneration || _closing || _player is not null) return;
+            await server.CacheDetail(media, refreshed, cacheRevision, media.SelectedSeasonId).WaitAsync(token);
             if (generation != _loadGeneration || _closing || _player is not null) return;
             var selectedNumber = _model.SelectedEpisode;
             _model.SelectedMedia = refreshed;
@@ -457,6 +469,16 @@ public sealed partial class MainWindow : Window
     }
     private void RefreshPlaybackPage(string route)
     {
+        if (route is "detail" or "detail-info" && _transitions.Content is DetailPageView detail && detail.CanRefresh(_model.SelectedMedia))
+        {
+            detail.Refresh(_model.SelectedMedia);
+            foreach (var cached in _cachedDetailPages.Values)
+                if (cached.Page is DetailPageView other && other.CanRefresh(_model.SelectedMedia)) other.Refresh(_model.SelectedMedia);
+            _detailPageEpisode = _model.SelectedEpisode;
+            PageTitle.Text = _model.SelectedMedia.Title;
+            _ambient.Update();
+            return;
+        }
         static IEnumerable<ScrollViewer> Scrolls(DependencyObject parent)
         {
             if (parent is ScrollViewer scroll) yield return scroll;
@@ -780,7 +802,15 @@ public sealed partial class MainWindow : Window
         if (App.Core?.Server is not { } server) return;
         var (token, generation) = BeginLoad();
         _model.HomeLoading = true; RefreshHomePage();
-        try { await server.Refresh(token); if (generation != _loadGeneration) return; _model.ServerItems = server.Latest; _cachedPages.Clear(); UpdateServerLabel(); await LoadNavigationAvatar(); _ambient.Update(true); }
+        try
+        {
+            if (server.HomeUpdatedAt is null && await server.RestoreHome(token))
+            {
+                if (generation != _loadGeneration) return;
+                _model.ServerItems = server.Latest; RefreshHomePage();
+            }
+            await server.Refresh(token); if (generation != _loadGeneration) return; _model.ServerItems = server.Latest; _cachedPages.Clear(); UpdateServerLabel(); await LoadNavigationAvatar(); _ambient.Update(true);
+        }
         catch (OperationCanceledException) { }
         catch (Exception ex) { if (generation == _loadGeneration) { server.HomeRefreshFailed("刷新失败：" + ex.Message); Notify(server.HomeWarning!); } }
         finally { if (generation == _loadGeneration) { _model.HomeLoading = false; RefreshHomePage(); } }
@@ -801,23 +831,28 @@ public sealed partial class MainWindow : Window
         {
             if (key != _libraryQueryKey) { _model.ServerItems = []; _model.LibraryNextIndex = 0; _model.LibraryHasMore = false; _model.LibraryTotalCount = null; }
             _libraryQueryKey = key; _model.LibraryCacheNotice = null;
-            if (server.CachedBrowse(libraryId, query, sort) is { } cached)
+        }
+        _model.LibraryLoading = true; _model.LibraryError = null;
+        RenderLibrary();
+        try
+        {
+            if (!append && await server.CachedBrowse(libraryId, query, sort, token) is { } cached)
             {
+                if (generation != _loadGeneration || _model.Route != "library") return;
                 _model.ServerItems = cached.Value.Items; _model.LibraryTotalCount = cached.Value.TotalCount;
                 _model.LibraryNextIndex = cached.Value.NextIndex; _model.LibraryHasMore = cached.Value.HasMore;
                 _model.LibraryCacheNotice = $"缓存更新于 {cached.SavedAt.LocalDateTime:g}";
+                RenderLibrary();
             }
-        }
-        _model.LibraryLoading = true; _model.LibraryError = null; RenderLibrary();
-        try
-        {
             if (!append && debounce) await Task.Delay(350, token);
             var page = await server.BrowsePage(libraryId, query, sort, append ? _model.LibraryNextIndex : 0, token);
             if (generation != _loadGeneration || _model.Route != "library") return;
             _model.ServerItems = (append ? (_model.ServerItems ?? []).Concat(page.Items) : page.Items).DistinctBy(x => x.Id).ToArray();
             _model.LibraryNextIndex = page.NextIndex; _model.LibraryHasMore = page.HasMore; _model.LibraryTotalCount = page.TotalCount;
             _model.LibraryCacheNotice = null;
-            server.CacheBrowse(libraryId, query, sort, new BrowserPage(_model.ServerItems.ToArray(), 0, page.TotalCount, page.HasMore), cacheRevision);
+            // A first-page snapshot restores the viewport quickly without
+            // serializing the entire accumulated library on every append.
+            if (!append) await server.CacheBrowse(libraryId, query, sort, page, cacheRevision);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { if (generation == _loadGeneration) _model.LibraryError = "加载失败：" + ex.Message; }
@@ -847,14 +882,18 @@ public sealed partial class MainWindow : Window
         if (App.Core?.Server is not { } server) return;
         _model.SeasonSelection[server.Profile.Id + ":" + _model.SelectedMedia.Id + ":" + _model.SelectedMedia.SelectedSeasonId] = _model.SelectedEpisode;
         var (token, generation) = BeginLoad();
+        var detailInput = _model.SelectedMedia;
+        var cacheRevision = server.CacheRevision;
         _model.PendingSeasonId = seasonId; _model.EpisodesLoading = true; _model.EpisodeError = null;
         RefreshPlaybackPage(_model.Route);
         try
         {
             var media = seasonId.StartsWith("tmdb:") && int.TryParse(seasonId[5..], out var tmdbSeason)
                 ? _model.SelectedMedia with { SelectedSeasonId = seasonId, SeasonNumber = tmdbSeason, EpisodeNumber = null, EpisodeLabel = null, Episodes = [] }
-                : await server.Detail(_model.SelectedMedia, token, seasonId);
+                : await server.Detail(_model.SelectedMedia, token, seasonId, cacheResult: false);
             media = await EnrichDetail(media, server, token);
+            if (generation != _loadGeneration) return;
+            await server.CacheDetail(detailInput, media, cacheRevision, seasonId).WaitAsync(token);
             if (generation != _loadGeneration) return;
             _model.SelectedMedia = media;
             _model.SelectedEpisode = _model.SeasonSelection.TryGetValue(server.Profile.Id + ":" + media.Id + ":" + seasonId, out var remembered)

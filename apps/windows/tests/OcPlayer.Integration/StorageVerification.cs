@@ -71,6 +71,24 @@ internal static partial class Program
         Assert(a.Read<Dictionary<string, string>>("home") is null && a2.Read<Dictionary<string, string>>("home") is null
             && b.Read<Dictionary<string, string>>("home") is not null, "clearing a server removes all its users' browser files while preserving other servers");
         Assert(a.Read<Dictionary<string, string>>("delayed") is null, "requests started before cache clear cannot repopulate browser metadata");
+        var serverCachePath = Path.Combine(BrowserCache.DirectoryPath, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("storage-a"))));
+        Task pendingCacheWrite;
+        lock (CacheFiles.For(serverCachePath).Gate)
+        {
+            pendingCacheWrite = a.SaveAsync("pending", payload);
+            Assert(!pendingCacheWrite.IsCompleted, "cache writes return without waiting for disk access or the cache lock");
+            BrowserCache.ClearServer("storage-a");
+        }
+        await pendingCacheWrite;
+        Assert(await a.ReadAsync<Dictionary<string, string>>("pending") is null, "clearing metadata invalidates an already queued background write");
+        Task olderWrite, newerWrite;
+        lock (CacheFiles.For(serverCachePath).Gate)
+        {
+            olderWrite = a.SaveAsync("latest", new Dictionary<string, string> { ["name"] = "older" });
+            newerWrite = a.SaveAsync("latest", new Dictionary<string, string> { ["name"] = "newer" });
+        }
+        await Task.WhenAll(olderWrite, newerWrite);
+        Assert((await a.ReadAsync<Dictionary<string, string>>("latest"))?.Value["name"] == "newer", "queued writes for the same catalog cannot restore an older snapshot");
         foreach (var tenant in new[] { "storage-a", "storage-a:user-1", "storage-b:user-1" })
             PlaybackSession.Require(core.Call("cache.saveItems", new { tenantId = tenant, items = new[] { new { id = "item", name = "Fixture", kind = "movie" } }, now = 10, requestStartedAt = 9 }));
         CoreRuntime.ClearServerMetadata(core, new ServerProfile("storage-a", "jellyfin", "http://localhost", "user-1"));

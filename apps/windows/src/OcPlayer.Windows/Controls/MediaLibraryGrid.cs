@@ -108,8 +108,30 @@ internal sealed class MediaLibraryGrid : GridView
                 return;
             }
         }
-        _items.Clear();
-        foreach (var item in media) _items.Add(item);
+        // Preserve containers and the scroll anchor when a background refresh
+        // returns new instances of the same catalog entries.
+        var remaining = media.Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
+        for (var i = _items.Count - 1; i >= 0; i--)
+            if (!remaining.Contains(_items[i].Id)) _items.RemoveAt(i);
+        for (var i = 0; i < media.Count; i++)
+        {
+            var item = media[i];
+            if (i < _items.Count && _items[i].Id == item.Id)
+            {
+                if (_items[i] != item) _items[i] = item;
+                continue;
+            }
+            var existing = -1;
+            for (var j = i + 1; j < _items.Count; j++)
+                if (_items[j].Id == item.Id) { existing = j; break; }
+            if (existing >= 0)
+            {
+                _items.Move(existing, i);
+                if (_items[i] != item) _items[i] = item;
+            }
+            else _items.Insert(i, item);
+        }
+        while (_items.Count > media.Count) _items.RemoveAt(_items.Count - 1);
     }
 
     private static BitmapImage CreatePosterBitmap(Uri uri) => new(uri)

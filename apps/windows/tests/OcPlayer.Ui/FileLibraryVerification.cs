@@ -55,6 +55,16 @@ public sealed partial class MainWindow
                 var source = files.LocalSource ?? throw new InvalidOperationException("Run the file-library integration fixture first, then point OCP_DATA_DIRECTORY to its data directory.");
                 await ActivateFileSource(source.SourceId);
                 Check(_model.ServerItems?.Any(x => x.FileSourceId == source.SourceId) == true && App.Core.Server is null, "file source drives the existing home without a media-server session");
+                Navigate("library");
+                for (var i = 0; i < 100 && _model.LibraryLoading; i++) await Task.Delay(50);
+                var libraryPage = _transitions.Content;
+                var countBefore = _model.ServerItems?.Count ?? 0;
+                var refreshing = LoadFileLibrary(false, false);
+                Check(countBefore > 0 && _model.ServerItems?.Count == countBefore, "file-library background refresh retains existing cards while the query is pending");
+                await refreshing;
+                Check(ReferenceEquals(libraryPage, _transitions.Content) && _model.ServerItems?.Count == countBefore,
+                    "file-library refresh reuses the existing grid and retains its loaded entries");
+                Navigate("home");
                 WindowRoot.RequestedTheme = Root.RequestedTheme = ElementTheme.Light; await Capture("home-light");
                 WindowRoot.RequestedTheme = Root.RequestedTheme = ElementTheme.Dark; await Capture("home-dark");
                 var series = files.Latest.Single(x => x.Kind == "series");

@@ -86,7 +86,10 @@ internal sealed class CoreRuntime : IDisposable
 
     public void DrainEvents()
     {
-        while (Client.TryPollEvent(out var entry)) if (entry is not null)
+        // A burst of scan/search events must yield back to input and rendering.
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        for (var count = 0; count < 32 && System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds < 2
+            && Client.TryPollEvent(out var entry); count++) if (entry is not null)
         { Integrations.ReceiveCoreEvent(entry.Kind, entry.Data); AppDiagnostics.Write("debug", "Core event: " + entry.Kind); }
     }
 
@@ -120,7 +123,6 @@ internal sealed class CoreRuntime : IDisposable
             if (!ReferenceEquals(previous, server)) ImageDiskCache.ClearOriginAuthorizations();
         }
         Server = server; server.AuthenticationExpired += ExpireSession; server.ProfileChanged += SaveProfile;
-        if (server.HomeUpdatedAt is null) server.RestoreHome();
     }
     private void SaveProfile(ServerProfile profile) => Servers.Save(profile);
     private void ExpireSession(MediaServer server)
