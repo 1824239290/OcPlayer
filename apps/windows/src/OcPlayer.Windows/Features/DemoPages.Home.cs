@@ -68,7 +68,7 @@ internal sealed partial class DemoPages
                 CornerRadius = new CornerRadius(8), Background = Resource("CardBackgroundFillColorDefaultBrush") });
             var page = Stack(48);
             foreach (var child in new UIElement[] { _loading, _warningPanel, _disabled, _sections, _placeholders, _empty }) page.Children.Add(child);
-            Children.Add(owner.HomeLayout.Scroll(page, new Thickness(52, 56, 0, 36)));
+            Children.Add(owner.HomeLayout.Scroll(page, new Thickness(52, 20, 0, 36)));
         }
 
         public void Refresh()
