@@ -281,16 +281,18 @@ public sealed partial class PlayerView
             // The presenter renders video and subtitles into RGBA8, excluding HUD and danmaku.
             var pixels = session.CaptureFrameRgba(width, height);
             var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "OcPlayer");
-            Directory.CreateDirectory(directory);
             var title = string.Concat(MediaTitle.Text.Take(40).Select(character => Path.GetInvalidFileNameChars().Contains(character) || char.IsControl(character) ? '_' : character));
             var fileName = $"截图-{title}-{DateTime.Now:yyyyMMdd-HHmmss-fff}.png";
-            using (var file = new FileStream(Path.Combine(directory, fileName), FileMode.CreateNew, FileAccess.Write))
-            using (var stream = file.AsRandomAccessStream())
+            var outputPath = Path.Combine(directory, fileName);
+            await Task.Run(async () =>
             {
+                Directory.CreateDirectory(directory);
+                using var file = new FileStream(outputPath, FileMode.CreateNew, FileAccess.Write);
+                using var stream = file.AsRandomAccessStream();
                 var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
                 encoder.SetPixelData(BitmapPixelFormat.Rgba8, BitmapAlphaMode.Straight, width, height, 96, 96, pixels);
                 await encoder.FlushAsync();
-            }
+            });
             if (!_closed && generation == _mediaGeneration) ShowMoreNotice($"已保存：{fileName}", InfoBarSeverity.Success, 2);
         }
         catch (Exception ex) { if (!_closed && generation == _mediaGeneration) ShowMoreNotice($"截图失败：{ex.Message}", InfoBarSeverity.Error); }

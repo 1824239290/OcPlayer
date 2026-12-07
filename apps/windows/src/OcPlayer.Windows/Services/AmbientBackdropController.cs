@@ -59,6 +59,7 @@ internal sealed class AmbientBackdropController : IDisposable
             else if (detail && source.Length > 0) _ = DisplayAsync(source, true, _displayLoad.Token);
             else if (!detail && _pool.Length > 0) _ = DisplayAsync(_pool[_index], false, _displayLoad.Token);
             else if (!detail) _view.Hide();
+            ResumeTimer();
             // A detail with no artwork keeps the blurred entry snapshot, never a
             // clear frame from a different film, and never the live carousel.
         }
@@ -73,6 +74,7 @@ internal sealed class AmbientBackdropController : IDisposable
     }
 
     private bool _inDetail;
+    private bool _poolIncomplete;
 
     private async Task LoadPoolAsync(MediaServer? server, bool demo, int generation, CancellationToken token)
     {
@@ -92,6 +94,7 @@ internal sealed class AmbientBackdropController : IDisposable
             Random.Shared.Shuffle(picked);
             var sources = picked.Take(8).Select(x => MediaServer.AmbientImage(DemoMedia.AssetPath(x.BackdropArtwork))).Distinct().ToArray();
             var ready = new List<string>();
+            _poolIncomplete = false;
             foreach (var source in sources)
             {
                 if (!await _view.WarmAsync(source, token)) continue;
@@ -100,6 +103,7 @@ internal sealed class AmbientBackdropController : IDisposable
                 {
                     _pool = ready.ToArray();
                     if (!_inDetail) await _view.ShowAsync(source, false, token);
+                    if (!_animations && sources.Length > 1) { _poolIncomplete = true; break; }
                 }
             }
             token.ThrowIfCancellationRequested();
@@ -148,12 +152,18 @@ internal sealed class AmbientBackdropController : IDisposable
         if (_disposed) return;
         _active = active; _animations = animations;
         _view.SetAnimationsEnabled(animations);
+        if (animations && _poolIncomplete && !_loadingPool && _hasSession)
+        {
+            _poolLoad?.Cancel(); _poolLoad?.Dispose(); _poolLoad = new CancellationTokenSource();
+            _loadingPool = true;
+            _ = LoadPoolAsync(_server, _demo, _generation, _poolLoad.Token);
+        }
         ResumeTimer();
     }
 
     private void ResumeTimer()
     {
-        if (_active && _animations && _pool.Length > 1) { if (!_timer.IsEnabled) _timer.Start(); }
+        if (_active && _animations && !_inDetail && _pool.Length > 1) { if (!_timer.IsEnabled) _timer.Start(); }
         else _timer.Stop();
     }
 

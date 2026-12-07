@@ -10,7 +10,7 @@ namespace OcPlayer.Windows;
 
 public sealed partial class MainWindow
 {
-    private CancellationTokenSource? _switchServer;
+    private CancellationTokenSource? _switchServer, _networkDebounce;
     internal void HandleExternalActivation(Microsoft.Windows.AppLifecycle.AppActivationArguments activation)
     {
         if (activation.Data is global::Windows.ApplicationModel.Activation.IFileActivatedEventArgs files
@@ -30,14 +30,25 @@ public sealed partial class MainWindow
         var link = new KeyboardAccelerator { Key = VirtualKey.O, Modifiers = VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift };
         link.Invoked += (_, args) => { args.Handled = true; OpenLink_Click(this, new RoutedEventArgs()); };
         WindowRoot.KeyboardAccelerators.Add(open); WindowRoot.KeyboardAccelerators.Add(link);
-        _coreEvents.Tick += (_, _) => { if (!_closing) { App.Core?.DrainEvents(); PollFileLibrary(); } }; _coreEvents.Start();
+        _coreEvents.Tick += (_, _) => { if (!_closing) { App.Core?.DrainEvents(); PollFileLibrary(); } };
+        if (!App.DemoMode) _coreEvents.Start();
         System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += NetworkAddressChanged;
         Root.Loaded += (_, _) =>
         {
             if (App.Core is { } core) { core.SessionExpired += SessionExpired; core.FileLibrary.Changed += FileLibraryChanged; }
+            if (!App.DemoMode) _ = Task.Run(KernelVersion.Read);
         };
         Root.Loaded += async (_, _) => { if (!App.DemoMode && !Environment.GetCommandLineArgs().Any(x => x.StartsWith("--verify"))) await Features.RuntimeSettingsPages.CheckAutomaticUpdate(Root); };
-        Closed += (_, _) => { _fileOnline?.Cancel(); _switchServer?.Cancel(); _avatarLoad?.Cancel(); _coreEvents.Stop(); System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= NetworkAddressChanged; if (App.Core is { } core) { core.SessionExpired -= SessionExpired; core.FileLibrary.Changed -= FileLibraryChanged; } };
+        Closed += (_, _) =>
+        {
+            _fileOnline?.Cancel(); _fileOnline?.Dispose(); _fileOnline = null;
+            _switchServer?.Cancel(); _switchServer?.Dispose(); _switchServer = null;
+            _networkDebounce?.Cancel(); _networkDebounce?.Dispose(); _networkDebounce = null;
+            _avatarLoad?.Cancel(); _avatarLoad?.Dispose(); _avatarLoad = null;
+            _coreEvents.Stop();
+            System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= NetworkAddressChanged;
+            if (App.Core is { } core) { core.SessionExpired -= SessionExpired; core.FileLibrary.Changed -= FileLibraryChanged; }
+        };
     }
     private void FileLibraryChanged() => DispatcherQueue.TryEnqueue(() => _fileSnapshot = null);
     private static async Task<Preview.DemoMedia> EnrichDetail(Preview.DemoMedia media, MediaServer server, CancellationToken token)
@@ -49,25 +60,49 @@ public sealed partial class MainWindow
     private void NetworkAddressChanged(object? sender, EventArgs args) => DispatcherQueue.TryEnqueue(async () =>
     {
         if (App.Core?.Server is not { } server || _closing) return;
-        try { using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12)); await server.SelectEndpoint(timeout.Token); UpdateServerLabel(); }
-        catch (OperationCanceledException) { } catch (Exception ex) { Notify("网络已变更，地址重选失败：" + ex.Message); }
+        _networkDebounce?.Cancel();
+        var debounce = _networkDebounce = new CancellationTokenSource();
+        var token = debounce.Token;
+        try
+        {
+            await Task.Delay(1200, token);
+            token.ThrowIfCancellationRequested();
+            if (_closing || !ReferenceEquals(App.Core?.Server, server)) return;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(12));
+            await server.SelectEndpoint(timeout.Token);
+            UpdateServerLabel();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Notify("网络已变更，地址重选失败：" + ex.Message); }
+        finally
+        {
+            if (ReferenceEquals(_networkDebounce, debounce)) _networkDebounce = null;
+            debounce.Dispose();
+        }
     });
     private void SessionExpired() => DispatcherQueue.TryEnqueue(() =>
     {
         _load?.Cancel(); ++_loadGeneration; DismissPlayer(false); _cachedPages.Clear(); ClearDetailPages();
-        _model.ServerItems = null; _model.LibraryId = null; _model.Watched.Clear(); UpdateServerLabel(); Navigate("home");
+        _model.ServerItems = null; _model.LibraryId = null; _model.Watched.Clear(); _model.SeasonSelection.Clear(); UpdateServerLabel(); Navigate("home");
         Notify("媒体服务器登录已失效，已停止播放。请重新登录。"); ConnectServer();
     });
-    private async Task ActivateServer(MediaServer server)
+    private async Task ActivateServer(MediaServer server, bool refreshHome = true)
     {
         var core = App.EnsureCore();
         _fileOnline?.Cancel(); _fileSnapshot = null;
         core.SessionExpired -= SessionExpired; core.SessionExpired += SessionExpired;
+        var originalProfileId = server.Profile.Id;
         _load?.Cancel(); ++_loadGeneration; DismissPlayer(false); MergeServerProfile(server); core.SetServer(server);
+        var mergedProfile = server.Profile.Id != originalProfileId;
         App.LeaveDemo(); Title = "OcPlayer"; _model.LibraryId = null; _model.LibraryName = "全部媒体库";
-        _model.ServerItems = server.Latest; _model.Query = ""; GlobalSearch.Text = ""; _model.Watched.Clear();
+        _model.ServerItems = server.Latest; _model.Query = ""; GlobalSearch.Text = ""; _model.Watched.Clear(); _model.SeasonSelection.Clear();
         _cachedPages.Clear(); ClearDetailPages(); _libraryQueryKey = null;
-        UpdateServerLabel(); Navigate("home"); await LoadNavigationAvatar(); LoadHome();
+        if (!_coreEvents.IsEnabled && _player is null) _coreEvents.Start();
+        UpdateServerLabel(); Navigate("home"); await LoadNavigationAvatar();
+        if (_closing || !ReferenceEquals(App.Core?.Server, server)) return;
+        if (refreshHome || mergedProfile || server.HomeUpdatedAt is null) LoadHome();
+        else _ambient.Update(true);
     }
     private static void MergeServerProfile(MediaServer server)
     {

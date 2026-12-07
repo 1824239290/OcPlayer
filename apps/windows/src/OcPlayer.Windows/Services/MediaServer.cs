@@ -72,32 +72,72 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         builder.Path = path;
         return builder.Uri.AbsoluteUri.TrimEnd('/');
     }
+    private async Task<EndpointStatus> ProbeEndpoint(string address, string kind, string? resolvedServerId, CancellationToken token)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token); timeout.CancelAfter(TimeSpan.FromSeconds(8));
+            var found = await Probe(core, address, kind, timeout.Token);
+            if (resolvedServerId is { Length: > 0 } id && found.ResolvedServerId != id)
+                return new EndpointStatus(address, null, "地址属于另一台服务器");
+            return new EndpointStatus(address, watch.ElapsedMilliseconds);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return new EndpointStatus(address, null, "超时"); }
+        catch (ServerConnectionException ex) { return new EndpointStatus(address, null, ex.Message); }
+    }
     public async Task<EndpointStatus[]> CheckEndpoints(CancellationToken token)
     {
-        return await Task.WhenAll(Profile.AllAddresses.Select(async address =>
-        {
-            var watch = System.Diagnostics.Stopwatch.StartNew();
-            try
-            {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token); timeout.CancelAfter(TimeSpan.FromSeconds(8));
-                var found = await Probe(core, address, Profile.Kind, timeout.Token);
-                if (Profile.ResolvedServerId is { Length: > 0 } id && found.ResolvedServerId != id)
-                    return new EndpointStatus(address, null, "地址属于另一台服务器");
-                return new EndpointStatus(address, watch.ElapsedMilliseconds);
-            }
-            catch (OperationCanceledException) when (!token.IsCancellationRequested) { return new EndpointStatus(address, null, "超时"); }
-            catch (ServerConnectionException ex) { return new EndpointStatus(address, null, ex.Message); }
-        }));
+        var snapshot = Profile;
+        return await Task.WhenAll(snapshot.AllAddresses.Select(address => ProbeEndpoint(address, snapshot.Kind, snapshot.ResolvedServerId, token)));
     }
     public async Task SelectEndpoint(CancellationToken token, string? exclude = null)
     {
         await _endpointLock.WaitAsync(token);
         try
         {
-            if (Profile.PinnedAddress is { } pinned) { UpdateProfile(Profile with { BaseUrl = pinned }); return; }
-            var best = (await CheckEndpoints(token)).Where(x => x.Address != exclude && x.LatencyMs is not null).OrderBy(x => x.LatencyMs).FirstOrDefault();
+            var snapshot = Profile;
+            if (snapshot.PinnedAddress is { } pinned) { UpdateProfile(snapshot with { BaseUrl = pinned }); return; }
+            var candidates = snapshot.AllAddresses.Where(x => x != exclude).ToArray();
+            EndpointStatus? best = null;
+            if (candidates.Length > 0)
+            {
+                using var race = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var probes = candidates.Select(address => ProbeEndpoint(address, snapshot.Kind, snapshot.ResolvedServerId, race.Token)).ToList();
+                var reachable = new List<EndpointStatus>();
+                DateTimeOffset? graceDeadline = null;
+                while (probes.Count > 0)
+                {
+                    Task<EndpointStatus> finished;
+                    if (graceDeadline is { } deadline)
+                    {
+                        var remaining = deadline - DateTimeOffset.UtcNow;
+                        if (remaining <= TimeSpan.Zero) break;
+                        var delay = Task.Delay(remaining, token);
+                        var winner = await Task.WhenAny(probes.Cast<Task>().Append(delay));
+                        if (ReferenceEquals(winner, delay)) break;
+                        finished = (Task<EndpointStatus>)winner;
+                    }
+                    else
+                    {
+                        finished = await Task.WhenAny(probes);
+                    }
+                    probes.Remove(finished);
+                    if (finished.IsCompletedSuccessfully && finished.Result.LatencyMs is not null)
+                    {
+                        reachable.Add(finished.Result);
+                        // Give other endpoints a brief grace window to beat this latency without waiting 8s on dead LAN IPs.
+                        graceDeadline ??= DateTimeOffset.UtcNow.AddMilliseconds(150);
+                    }
+                }
+                race.Cancel();
+                token.ThrowIfCancellationRequested();
+                best = reachable.OrderBy(x => x.LatencyMs).FirstOrDefault();
+            }
             _lastEndpointCheck = DateTimeOffset.UtcNow;
-            if (best is not null) UpdateProfile(Profile with { Addresses = Profile.AllAddresses, BaseUrl = best.Address });
+            var current = Profile;
+            if (best is not null && current.PinnedAddress is null && current.AllAddresses.Contains(best.Address))
+                UpdateProfile(current with { Addresses = current.AllAddresses, BaseUrl = best.Address });
         }
         finally { _endpointLock.Release(); }
     }
@@ -357,6 +397,7 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
     private static string ResizeImage(string source, int width)
     {
         if (!Uri.TryCreate(source, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return source;
+        if (uri.Host.Equals("image.tmdb.org", StringComparison.OrdinalIgnoreCase)) return source;
         var builder = new UriBuilder(uri);
         var widthKey = uri.AbsolutePath.Contains("/api/v1/sys/img/", StringComparison.OrdinalIgnoreCase) ? "w" : "maxWidth";
         var query = builder.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries)
@@ -607,15 +648,29 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         return normalized;
     }
 
+    private sealed record CachedFnOsImageBase(string Source, string Token, string BaseUrl, int AuthVersion);
+    private volatile CachedFnOsImageBase? _cachedFnOsImageBase;
     private string Image(string id, string type, string? tag, int maxWidth = 1280, bool allowUntagged = false)
     {
         if (string.IsNullOrWhiteSpace(id)) return "";
         if (Profile.Kind == "fnos")
         {
             if (string.IsNullOrWhiteSpace(tag)) return "";
-            var baseUrl = NormalizeFnOsAddress(ImageBaseUrl());
-            if (!string.IsNullOrWhiteSpace(Profile.Token) && Uri.TryCreate(baseUrl, UriKind.Absolute, out var origin))
-                ImageDiskCache.RegisterOriginAuthorization(origin, Profile.Token, origin.AbsolutePath.TrimEnd('/') + "/api/v1/sys/img/");
+            var rawBase = ImageBaseUrl();
+            var profileToken = Profile.Token ?? "";
+            var authVersion = ImageDiskCache.OriginAuthVersion;
+            string baseUrl;
+            if (_cachedFnOsImageBase is { } cachedFnOs && cachedFnOs.Source == rawBase && cachedFnOs.Token == profileToken && cachedFnOs.AuthVersion == authVersion)
+            {
+                baseUrl = cachedFnOs.BaseUrl;
+            }
+            else
+            {
+                baseUrl = NormalizeFnOsAddress(rawBase);
+                if (!string.IsNullOrWhiteSpace(profileToken) && Uri.TryCreate(baseUrl, UriKind.Absolute, out var origin))
+                    ImageDiskCache.RegisterOriginAuthorization(origin, profileToken, origin.AbsolutePath.TrimEnd('/') + "/api/v1/sys/img/");
+                _cachedFnOsImageBase = new CachedFnOsImageBase(rawBase, profileToken, baseUrl, authVersion);
+            }
             var trimmed = tag.Trim();
             if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                 return trimmed;

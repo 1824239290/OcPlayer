@@ -10,9 +10,9 @@ internal static class BroadcastTimeline
 {
     private static readonly HttpClient PublicData = new() { Timeout = TimeSpan.FromSeconds(20) };
     private static readonly object ScheduleGate = new();
-    private static (string Path, DateTime Mtime, long Length, JsonElement[] Records)? _schedule;
+    private static (string Path, DateTime Mtime, long Length, JsonElement[] Records, Dictionary<long, JsonElement> ByBangumiId)? _schedule;
     private static readonly object LibraryGate = new();
-    private static (MediaServer Server, DateTimeOffset At, JsonElement[] Items)? _library;
+    private static (MediaServer Server, DateTimeOffset At, JsonElement[] Items, Dictionary<string, JsonElement> BySeries, LibraryCandidate[] Candidates)? _library;
     public static async Task<JsonElement[]> Schedule(string directory, CancellationToken token)
     {
         var file = Path.Combine(directory, "bangumi-data.json");
@@ -43,8 +43,39 @@ internal static class BroadcastTimeline
         using var stream = File.OpenRead(file);
         using var document = JsonDocument.Parse(stream);
         var records = Json.Items(document.RootElement);
-        lock (ScheduleGate) _schedule = (file, mtime, length, records);
+        var byBangumiId = IndexSchedules(records);
+        lock (ScheduleGate) _schedule = (file, mtime, length, records, byBangumiId);
         return records;
+    }
+    private static Dictionary<long, JsonElement> IndexSchedules(JsonElement[] schedule)
+    {
+        var schedules = new Dictionary<long, JsonElement>();
+        foreach (var record in schedule)
+        {
+            var sites = Json.Get(record, "sites");
+            if (sites.ValueKind != JsonValueKind.Array) continue;
+            foreach (var site in sites.EnumerateArray())
+                if (Json.Text(site, "site") == "bangumi" && long.TryParse(Json.Text(site, "id"), out var id)) schedules[id] = record;
+        }
+        return schedules;
+    }
+    private static (Dictionary<string, JsonElement> BySeries, LibraryCandidate[] Candidates) BuildLibraryIndex(JsonElement[] library)
+    {
+        var bySeries = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in library)
+        {
+            var itemId = Json.Text(item, "id");
+            if (itemId.Length > 0) bySeries.TryAdd(itemId, item);
+        }
+        var candidates = library.Where(item => Json.Number(item, "childCount", 1) > 0).Select(item =>
+        {
+            var kind = Json.Text(item, "kind");
+            return new LibraryCandidate(item, Json.Text(item, "id"), Json.First(item, "seriesID", "seriesId"), kind,
+                kind == "season" ? (int?)Json.Number(item, "seasonNumber") : null,
+                Json.First(item, "tmdbID", "tmdbId"), Json.First(item, "malID", "malId"), Json.First(item, "anilistID", "anilistId", "aniListID"),
+                new[] { Json.Text(item, "name"), Json.Text(item, "originalTitle") }.Select(Normalize).Where(x => x.Length > 0).ToArray());
+        }).ToArray();
+        return (bySeries, candidates);
     }
     public static async Task<JsonElement[]> Library(MediaServer server, CancellationToken token)
     {
@@ -60,33 +91,22 @@ internal static class BroadcastTimeline
         }
         if (!complete) throw new InvalidOperationException("媒体库过大，放送匹配未完成，请重试。");
         var rows = result.ToArray();
-        lock (LibraryGate) _library = (server, DateTimeOffset.UtcNow, rows);
+        var (bySeries, candidates) = await Task.Run(() => BuildLibraryIndex(rows), token).ConfigureAwait(false);
+        lock (LibraryGate) _library = (server, DateTimeOffset.UtcNow, rows, bySeries, candidates);
         return rows;
     }
     internal static BroadcastEntry[] Match(JsonElement[] watching, JsonElement[] calendar, JsonElement[] library, JsonElement[] schedule, IEnumerable<BangumiMediaLink>? links = null, string? source = null)
     {
         var days = new Dictionary<long, int>();
         foreach (var day in calendar) foreach (var subject in Json.Items(Json.Get(day, "items"))) days[(long)Json.Number(subject, "id")] = (int)Json.Number(Json.Get(day, "weekday"), "id");
-        var schedules = new Dictionary<long, JsonElement>();
-        foreach (var record in schedule)
-            foreach (var site in Json.Items(Json.Get(record, "sites")))
-                if (Json.Text(site, "site") == "bangumi" && long.TryParse(Json.Text(site, "id"), out var id)) schedules[id] = record;
+        Dictionary<long, JsonElement>? cachedSchedules = null;
+        lock (ScheduleGate) if (_schedule is { } s && ReferenceEquals(s.Records, schedule)) cachedSchedules = s.ByBangumiId;
+        var schedules = cachedSchedules ?? IndexSchedules(schedule);
         var linksFiltered = (links ?? []).Where(x => source is null || x.Source == source).ToArray();
-        var bySeries = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in library)
-        {
-            var itemId = Json.Text(item, "id");
-            if (itemId.Length > 0) bySeries.TryAdd(itemId, item);
-        }
-        // 预计算库条目元数据：避免每条在看记录都重复解析 JSON、重复做标题归一化。
-        var candidates = library.Where(item => Json.Number(item, "childCount", 1) > 0).Select(item =>
-        {
-            var kind = Json.Text(item, "kind");
-            return new LibraryCandidate(item, Json.Text(item, "id"), Json.First(item, "seriesID", "seriesId"), kind,
-                kind == "season" ? (int?)Json.Number(item, "seasonNumber") : null,
-                Json.First(item, "tmdbID", "tmdbId"), Json.First(item, "malID", "malId"), Json.First(item, "anilistID", "anilistId", "aniListID"),
-                new[] { Json.Text(item, "name"), Json.Text(item, "originalTitle") }.Select(Normalize).Where(x => x.Length > 0).ToArray());
-        }).ToArray();
+        Dictionary<string, JsonElement>? bySeries = null;
+        LibraryCandidate[]? candidates = null;
+        lock (LibraryGate) if (_library is { } lib && ReferenceEquals(lib.Items, library)) { bySeries = lib.BySeries; candidates = lib.Candidates; }
+        if (bySeries is null || candidates is null) (bySeries, candidates) = BuildLibraryIndex(library);
         var entries = new List<BroadcastEntry>(); var seen = new HashSet<long>();
         foreach (var row in watching)
         {

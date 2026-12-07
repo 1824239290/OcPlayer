@@ -12,7 +12,50 @@ namespace OcPlayer.Windows.Controls;
 // is split into a progress tint and the ordinary button fill.
 internal sealed class PlaybackProgressButton : Button
 {
+    private readonly record struct Palette(Color Normal, Color Over, Color Pressed, Color Accent);
+    private static readonly object PaletteGate = new();
+    private static readonly Dictionary<ElementTheme, Palette> PaletteCache = [];
+    private static readonly List<WeakReference<PlaybackProgressButton>> LiveButtons = [];
+    private static readonly global::Windows.UI.ViewManagement.UISettings UiSettings = CreateUiSettings();
+    private static readonly global::Windows.UI.ViewManagement.AccessibilitySettings? Accessibility = CreateAccessibilitySettings();
+    private static bool _colorChangedSubscribed;
     private double _progress;
+
+    private static global::Windows.UI.ViewManagement.UISettings CreateUiSettings()
+    {
+        var settings = new global::Windows.UI.ViewManagement.UISettings();
+        try { settings.ColorValuesChanged += (_, _) => InvalidatePaletteCache(); _colorChangedSubscribed = true; }
+        catch (System.Runtime.InteropServices.COMException) { }
+        return settings;
+    }
+
+    private static global::Windows.UI.ViewManagement.AccessibilitySettings? CreateAccessibilitySettings()
+    {
+        try { return new global::Windows.UI.ViewManagement.AccessibilitySettings(); }
+        catch (System.Runtime.InteropServices.COMException) { return null; }
+    }
+
+    private static bool IsHighContrast()
+    {
+        try { return Accessibility?.HighContrast == true; }
+        catch (System.Runtime.InteropServices.COMException) { return false; }
+    }
+
+    private static void InvalidatePaletteCache()
+    {
+        List<PlaybackProgressButton> live = [];
+        lock (PaletteGate)
+        {
+            PaletteCache.Clear();
+            for (var i = LiveButtons.Count - 1; i >= 0; i--)
+            {
+                if (LiveButtons[i].TryGetTarget(out var button)) live.Add(button);
+                else LiveButtons.RemoveAt(i);
+            }
+        }
+        foreach (var button in live)
+            button.DispatcherQueue?.TryEnqueue(() => { if (button.IsLoaded) button.UpdateBackgrounds(); });
+    }
 
     public PlaybackProgressButton(Action play)
     {
@@ -20,8 +63,34 @@ internal sealed class PlaybackProgressButton : Button
         Height = 36;
         Content = "播放";
         Click += (_, _) => play();
-        Loaded += (_, _) => UpdateBackgrounds();
+        Loaded += (_, _) => { RegisterLive(this); UpdateBackgrounds(); };
+        Unloaded += (_, _) => UnregisterLive(this);
         ActualThemeChanged += (_, _) => UpdateBackgrounds();
+    }
+
+    private static void RegisterLive(PlaybackProgressButton button)
+    {
+        lock (PaletteGate)
+        {
+            for (var i = LiveButtons.Count - 1; i >= 0; i--)
+            {
+                if (!LiveButtons[i].TryGetTarget(out var existing)) LiveButtons.RemoveAt(i);
+                else if (ReferenceEquals(existing, button)) return;
+            }
+            LiveButtons.Add(new WeakReference<PlaybackProgressButton>(button));
+        }
+    }
+
+    private static void UnregisterLive(PlaybackProgressButton button)
+    {
+        lock (PaletteGate)
+        {
+            for (var i = LiveButtons.Count - 1; i >= 0; i--)
+            {
+                if (!LiveButtons[i].TryGetTarget(out var existing) || ReferenceEquals(existing, button))
+                    LiveButtons.RemoveAt(i);
+            }
+        }
     }
 
     public void SetProgress(DemoMedia media, int selectedNumber, bool demoMode = false)
@@ -34,10 +103,19 @@ internal sealed class PlaybackProgressButton : Button
         if (IsLoaded) UpdateBackgrounds();
     }
 
-    private void UpdateBackgrounds()
+    private static Palette ResolvePalette(ElementTheme theme)
     {
-        // Resolve ThemeResource through a theme-specific element so the native
-        // fills follow the page theme even when it differs from the app theme.
+        _ = UiSettings;
+        var canCache = _colorChangedSubscribed && !IsHighContrast();
+        if (canCache)
+        {
+            lock (PaletteGate)
+            {
+                if (PaletteCache.TryGetValue(theme, out var cached)) return cached;
+            }
+        }
+        // Resolve ThemeResource through a theme-specific element once per theme so the
+        // native fills follow the page theme without reparsing XAML on every episode click.
         var colors = (StackPanel)XamlReader.Load("""
             <StackPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
                 <Border Background="{ThemeResource ControlFillColorDefaultBrush}" />
@@ -46,9 +124,20 @@ internal sealed class PlaybackProgressButton : Button
                 <Border Background="{ThemeResource AccentFillColorDefaultBrush}" />
             </StackPanel>
             """);
-        colors.RequestedTheme = ActualTheme;
+        colors.RequestedTheme = theme;
         Color ColorAt(int index) => ((SolidColorBrush)((Border)colors.Children[index]).Background).Color;
-        var accent = ColorAt(3);
+        var resolved = new Palette(ColorAt(0), ColorAt(1), ColorAt(2), ColorAt(3));
+        if (canCache)
+        {
+            lock (PaletteGate) PaletteCache[theme] = resolved;
+        }
+        return resolved;
+    }
+
+    private void UpdateBackgrounds()
+    {
+        var palette = ResolvePalette(ActualTheme);
+        var accent = palette.Accent;
         Brush Fill(Color normal)
         {
             if (_progress == 0) return new SolidColorBrush(normal);
@@ -67,8 +156,8 @@ internal sealed class PlaybackProgressButton : Button
                 }
             };
         }
-        Background = Fill(ColorAt(0));
-        Resources["ButtonBackgroundPointerOver"] = Fill(ColorAt(1));
-        Resources["ButtonBackgroundPressed"] = Fill(ColorAt(2));
+        Background = Fill(palette.Normal);
+        Resources["ButtonBackgroundPointerOver"] = Fill(palette.Over);
+        Resources["ButtonBackgroundPressed"] = Fill(palette.Pressed);
     }
 }

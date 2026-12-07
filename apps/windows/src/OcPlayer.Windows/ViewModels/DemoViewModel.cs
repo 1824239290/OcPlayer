@@ -57,10 +57,11 @@ public sealed class DemoViewModel : INotifyPropertyChanged
     public IEnumerable<DemoMedia> ResumeItems => DemoMode ? DemoCatalog.ResumeItems : App.Core?.FileLibrary is { ActiveId: not null } files ? files.Resume : App.Core?.Server?.Resume ?? Catalog.Where(x => x.Progress > 0 && x.Progress < 100);
     public IEnumerable<DemoMedia> LatestItems => DemoMode ? DemoCatalog.LatestItems : App.Core?.FileLibrary is { ActiveId: not null } files ? files.Latest : App.Core?.Server?.Latest ?? Catalog.Take(24);
     public IEnumerable<DemoMedia> NextItems => DemoMode ? DemoCatalog.NextItems : App.Core?.FileLibrary is { ActiveId: not null } files ? files.NextUp : App.Core?.Server?.NextUp ?? (IEnumerable<DemoMedia>)Array.Empty<DemoMedia>();
+    private static readonly DemoMedia EmptyMedia = new("", "", "", "", "", "", "");
     public int SelectedEpisode { get; set; } = 1;
     public string Route { get; set; } = "home";
     public string LibraryName { get; set; } = "全部媒体库";
-    public DemoMedia SelectedMedia { get; set; } = DemoCatalog.All[4];
+    public DemoMedia SelectedMedia { get; set; } = App.DemoMode ? DemoCatalog.All[4] : EmptyMedia;
     private bool _bangumiEnabled = true, _moviePilotEnabled = true;
     public bool BangumiEnabled { get => DemoMode ? _bangumiEnabled : App.Core?.Integrations.Bangumi is { Enabled: true }; set => _bangumiEnabled = value; }
     public bool MoviePilotEnabled { get => DemoMode ? _moviePilotEnabled : App.Core?.Integrations.MoviePilot is { Enabled: true }; set => _moviePilotEnabled = value; }

@@ -57,45 +57,64 @@ internal sealed partial class DemoPages
     private UIElement CollectionMembers(DemoMedia media)
     {
         var root = Stack(12); root.Children.Add(Text("合集内容", 20, true));
-        var items = (media.Members ?? []).ToList(); var list = new GridView { SelectionMode = ListViewSelectionMode.None, IsItemClickEnabled = true, MaxHeight = 600 };
-        KeepCardBackgroundTransparent(list);
+        var items = (media.Members ?? []).ToList();
+        var grid = new Controls.MediaLibraryGrid(items, open) { MaxHeight = 600 };
         var count = Muted(""); var more = new Button { Content = "加载更多" }; var status = Muted(""); var start = items.Count;
+        CancellationTokenSource? cts = null;
+        root.Loaded += (_, _) => { cts?.Cancel(); cts?.Dispose(); cts = new CancellationTokenSource(); };
+        root.Unloaded += (_, _) => { cts?.Cancel(); cts?.Dispose(); cts = null; };
         void Render()
         {
-            list.Items.Clear(); foreach (var item in items) list.Items.Add(MediaCard(item, open, 160));
+            grid.SyncItems(items);
             count.Text = $"已加载 {items.Count}" + (media.MemberCount is { } total ? $" / {total}" : "");
             more.Visibility = media.MemberCount is { } n ? items.Count < n ? Visibility.Visible : Visibility.Collapsed : start % 60 == 0 && start > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
-        Render(); root.Children.Add(count); root.Children.Add(list); root.Children.Add(status); root.Children.Add(more);
+        Render(); root.Children.Add(count); root.Children.Add(grid); root.Children.Add(status); root.Children.Add(more);
         more.Click += async (_, _) =>
         {
-            if (App.Core?.Server is not { } server) return; more.IsEnabled = false; status.Text = "正在加载…";
-            try { var page = await server.BrowsePage(media.Id, "", new LibrarySortSettings(), start, CancellationToken.None, true); start = page.NextIndex; items.AddRange(page.Items.Where(x => items.All(y => x.Id != y.Id))); Render(); more.Visibility = page.HasMore ? Visibility.Visible : Visibility.Collapsed; status.Text = ""; }
-            catch (Exception ex) { status.Text = ex.Message; more.Content = "重试加载"; }
+            if (App.Core?.Server is not { } server) return;
+            var active = cts ??= new CancellationTokenSource();
+            var token = active.Token;
+            if (token.IsCancellationRequested) return;
+            more.IsEnabled = false; status.Text = "正在加载…";
+            try
+            {
+                var page = await server.BrowsePage(media.Id, "", new LibrarySortSettings(), start, token, true);
+                if (token.IsCancellationRequested) return;
+                start = page.NextIndex;
+                var existingIds = items.Select(y => y.Id).ToHashSet(StringComparer.Ordinal);
+                foreach (var item in page.Items) if (existingIds.Add(item.Id)) items.Add(item);
+                Render(); more.Visibility = page.HasMore ? Visibility.Visible : Visibility.Collapsed; status.Text = "";
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { if (!token.IsCancellationRequested) { status.Text = ex.Message; more.Content = "重试加载"; } }
             finally { more.IsEnabled = true; }
         }; return root;
     }
     private readonly Dictionary<string, JsonElement> _fileInfoCache = [];
+    private readonly Queue<string> _fileInfoCacheOrder = [];
     private UIElement MediaInformation(DemoMedia media)
     {
         var root = Stack(10); var itemId = media.Kind == "series" ? media.Episodes?.FirstOrDefault(x => x.Number == model.SelectedEpisode)?.MediaId : media.Id;
         if (media.FileSourceId is { } sourceId && App.Core is { } core && itemId is not null)
         {
-            var lifetime = new CancellationTokenSource();
-            root.Unloaded += (_, _) => lifetime.Cancel();
+            CancellationTokenSource? lifetime = null;
+            root.Unloaded += (_, _) => { lifetime?.Cancel(); lifetime?.Dispose(); lifetime = null; };
             root.Loaded += async (_, _) =>
             {
-                lifetime.Dispose(); lifetime = new CancellationTokenSource();
+                lifetime?.Cancel(); lifetime?.Dispose(); lifetime = new CancellationTokenSource();
+                var token = lifetime.Token;
                 try
                 {
-                    var detail = await core.FileLibrary.Sdk.DetailAsync(sourceId, itemId, lifetime.Token);
+                    var detail = await core.FileLibrary.Sdk.DetailAsync(sourceId, itemId, token);
+                    if (token.IsCancellationRequested) return;
                     root.Children.Clear();
                     foreach (var asset in detail.Assets)
                         root.Children.Add(Muted($"{asset.RelativePath}\n{asset.Size / 1048576d:N1} MiB · {(asset.Available ? "可播放" : "文件不可访问")}"));
                     if (detail.Assets.Length == 0) root.Children.Add(Muted("此条目没有可用的媒体文件。"));
                 }
                 catch (OperationCanceledException) { }
-                catch (Exception ex) { root.Children.Add(Muted(ex.Message)); }
+                catch (Exception ex) { if (!token.IsCancellationRequested) root.Children.Add(Muted(ex.Message)); }
             };
             return root;
         }
@@ -104,15 +123,26 @@ internal sealed partial class DemoPages
         var key = server.Profile.Id + ":" + server.Profile.UserId + ":" + itemId;
         usingPlaceholder();
         void usingPlaceholder() { root.Children.Add(new ProgressRing { IsActive = true, Width = 24, Height = 24 }); }
-        var disposed = false; var cancellation = new CancellationTokenSource();
-        root.Unloaded += (_, _) => { disposed = true; cancellation.Cancel(); };
+        var disposed = false; CancellationTokenSource? cancellation = null;
+        root.Unloaded += (_, _) => { disposed = true; cancellation?.Cancel(); cancellation?.Dispose(); cancellation = null; };
         async void Load(bool force = false)
         {
+            var token = cancellation?.Token ?? CancellationToken.None;
             try
             {
                 JsonElement file;
                 if (!force && _fileInfoCache.TryGetValue(key, out var cached)) file = cached;
-                else { var info = await server.Request("media.fileInfo", new { itemId }, cancellation.Token); file = info.GetProperty("fileInfo").Clone(); _fileInfoCache[key] = file; }
+                else
+                {
+                    var info = await server.Request("media.fileInfo", new { itemId }, token);
+                    file = info.GetProperty("fileInfo").Clone();
+                    if (!_fileInfoCache.ContainsKey(key))
+                    {
+                        if (_fileInfoCache.Count >= 64 && _fileInfoCacheOrder.TryDequeue(out var oldest)) _fileInfoCache.Remove(oldest);
+                        _fileInfoCacheOrder.Enqueue(key);
+                    }
+                    _fileInfoCache[key] = file;
+                }
                 if (disposed) return; root.Children.Clear();
                 if (file.ValueKind != JsonValueKind.Object) { root.Children.Add(Muted("服务器未提供此文件的媒体信息。")); return; }
                 root.Children.Add(Muted("共 " + J(file, "sourceCount", "1") + " 个版本"));
@@ -136,7 +166,7 @@ internal sealed partial class DemoPages
             catch (Exception ex) { if (!disposed) { root.Children.Clear(); root.Children.Add(Muted("媒体信息加载失败：" + ex.Message)); root.Children.Add(Button("重试", () => Load(true))); } }
         }
         void Add(string heading, string[] fields) { var block = Stack(8); block.Children.Add(Text(heading, 13, true)); foreach (var field in fields) block.Children.Add(Muted(field, 12)); root.Children.Add(Panel(block, new Thickness(18))); }
-        root.Loaded += (_, _) => { cancellation.Dispose(); cancellation = new CancellationTokenSource(); disposed = false; Load(); }; return root;
+        root.Loaded += (_, _) => { cancellation?.Cancel(); cancellation?.Dispose(); cancellation = new CancellationTokenSource(); disposed = false; Load(); }; return root;
     }
     private static string Flags(JsonElement value) => string.Join("", new[] { ("isDefault", " · 默认"), ("isForced", " · 强制"), ("isExternal", " · 外挂") }.Where(x => value.TryGetProperty(x.Item1, out var flag) && flag.ValueKind == JsonValueKind.True).Select(x => x.Item2));
     private static string J(JsonElement value, string name, string fallback = "") => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var field) && field.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) ? field.ToString() : fallback;

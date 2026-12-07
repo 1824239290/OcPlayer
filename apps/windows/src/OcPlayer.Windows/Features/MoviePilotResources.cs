@@ -133,7 +133,7 @@ internal sealed partial class IntegrationPages
                     results = Json.Items(update); var state = Json.Get(update, "progress"); var text = Json.Text(state, "text");
                     progressText.Text = text.Length > 0 ? text : $"正在搜索 {search.Text.Trim()}，已完成 {Json.Number(state, "finished"):0} / {Json.Number(state, "total"):0} 个请求…";
                     var now = System.Diagnostics.Stopwatch.GetTimestamp();
-                    if (lastProgressRenderAt == 0 || (now - lastProgressRenderAt) * 1000 / System.Diagnostics.Stopwatch.Frequency >= 200)
+                    if (lastProgressRenderAt == 0 || (now - lastProgressRenderAt) * 1000 / System.Diagnostics.Stopwatch.Frequency >= 400)
                     {
                         lastProgressRenderAt = now;
                         Render();
@@ -148,9 +148,12 @@ internal sealed partial class IntegrationPages
             catch (Exception ex) { searchError = ex.Message; }
             finally { searching = false; Render(); }
         }
-        filter.TextChanged += (_, _) => { window = 60; Render(); }; sort.SelectionChanged += (_, _) => { Service.SetPreference("moviepilot.resource.sort", sort.SelectedIndex.ToString()); Render(); };
-        direction.Click += (_, _) => { ascending = !ascending; direction.Content = MpButtonContent(ascending ? "\uE74A" : "\uE74B", ""); Service.SetPreference("moviepilot.resource.ascending", ascending ? "true" : "false"); Render(); };
-        more.Click += (_, _) => { window += 60; Render(); };
+        var filterDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
+        filterDebounce.Tick += (_, _) => { filterDebounce.Stop(); window = 60; Render(); };
+        page.Body.Unloaded += (_, _) => filterDebounce.Stop();
+        filter.TextChanged += (_, _) => { filterDebounce.Stop(); filterDebounce.Start(); }; sort.SelectionChanged += (_, _) => { filterDebounce.Stop(); Service.SetPreference("moviepilot.resource.sort", sort.SelectedIndex.ToString()); Render(); };
+        direction.Click += (_, _) => { filterDebounce.Stop(); ascending = !ascending; direction.Content = MpButtonContent(ascending ? "\uE74A" : "\uE74B", ""); Service.SetPreference("moviepilot.resource.ascending", ascending ? "true" : "false"); Render(); };
+        more.Click += (_, _) => { filterDebounce.Stop(); window += 60; Render(); };
         var searchButton = MpCompact(Button("", () => { }), "\uE72A", "搜索", "搜索 MoviePilot 站点资源"); searchButton.Height = 32;
         async Task RunSearch()
         {

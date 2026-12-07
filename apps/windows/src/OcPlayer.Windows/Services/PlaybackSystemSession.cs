@@ -13,6 +13,11 @@ internal sealed class PlaybackSystemSession : IDisposable
     private readonly DispatcherQueue _dispatcher;
     private bool _awake, _disposed;
     private string _title = "", _subtitle = "";
+    private bool? _lastPlaying;
+    private double _lastRate = double.NaN;
+    private double _lastTimelineDuration = double.NaN;
+    private double _lastTimelinePosition = double.NaN;
+    private long _lastTimelineUpdateMs;
     public event Action<SystemMediaTransportControlsButton>? Command;
     public event Action<double>? Seek;
     public event Action<double>? Rate;
@@ -39,7 +44,8 @@ internal sealed class PlaybackSystemSession : IDisposable
     {
         if (_disposed) return;
         SetAwake(playing && !buffering);
-        if (_title != title || _subtitle != subtitle)
+        var metadataChanged = _title != title || _subtitle != subtitle;
+        if (metadataChanged)
         {
             _title = title; _subtitle = subtitle;
             var updater = _controls.DisplayUpdater;
@@ -48,14 +54,40 @@ internal sealed class PlaybackSystemSession : IDisposable
             updater.VideoProperties.Subtitle = subtitle;
             updater.Update();
         }
-        _controls.PlaybackStatus = playing ? MediaPlaybackStatus.Playing : MediaPlaybackStatus.Paused;
-        _controls.PlaybackRate = rate;
-        _controls.UpdateTimelineProperties(new SystemMediaTransportControlsTimelineProperties
+        var statusChanged = _lastPlaying != playing;
+        if (statusChanged)
         {
-            StartTime = TimeSpan.Zero, MinSeekTime = TimeSpan.Zero,
-            EndTime = TimeSpan.FromSeconds(Math.Max(0, duration)), MaxSeekTime = TimeSpan.FromSeconds(Math.Max(0, duration - .5)),
-            Position = TimeSpan.FromSeconds(Math.Clamp(position, 0, Math.Max(0, duration)))
-        });
+            _lastPlaying = playing;
+            _controls.PlaybackStatus = playing ? MediaPlaybackStatus.Playing : MediaPlaybackStatus.Paused;
+        }
+        var rateChanged = _lastRate != rate;
+        if (rateChanged)
+        {
+            _lastRate = rate;
+            _controls.PlaybackRate = rate;
+        }
+        var nowMs = Environment.TickCount64;
+        var safeDuration = Math.Max(0, duration);
+        var safePosition = Math.Clamp(position, 0, safeDuration);
+        var durationChanged = double.IsNaN(_lastTimelineDuration) || Math.Abs(_lastTimelineDuration - safeDuration) > 0.5;
+        var elapsedSec = (nowMs - _lastTimelineUpdateMs) / 1000d;
+        var expectedPosition = _lastPlaying == true && !double.IsNaN(_lastTimelinePosition)
+            ? _lastTimelinePosition + elapsedSec * rate : _lastTimelinePosition;
+        var jumpThreshold = playing ? 2.0 : 0.5;
+        var positionJumped = double.IsNaN(_lastTimelinePosition) || Math.Abs(safePosition - expectedPosition) > jumpThreshold;
+        var periodicRefresh = playing && nowMs - _lastTimelineUpdateMs >= 5000;
+        if (metadataChanged || statusChanged || rateChanged || durationChanged || positionJumped || periodicRefresh)
+        {
+            _lastTimelineDuration = safeDuration;
+            _lastTimelinePosition = safePosition;
+            _lastTimelineUpdateMs = nowMs;
+            _controls.UpdateTimelineProperties(new SystemMediaTransportControlsTimelineProperties
+            {
+                StartTime = TimeSpan.Zero, MinSeekTime = TimeSpan.Zero,
+                EndTime = TimeSpan.FromSeconds(safeDuration), MaxSeekTime = TimeSpan.FromSeconds(Math.Max(0, safeDuration - .5)),
+                Position = TimeSpan.FromSeconds(safePosition)
+            });
+        }
     }
     public void SetAwake(bool awake)
     {

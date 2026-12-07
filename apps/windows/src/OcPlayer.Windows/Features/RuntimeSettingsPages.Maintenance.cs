@@ -26,31 +26,47 @@ internal sealed partial class RuntimeSettingsPages
     {
         if (App.Core is not { } core) { page.Children.Add(Note("共享核心尚未就绪。")); return; }
         var caches = Section(page, "缓存");
-        var images = SettingsUi.Value(""); var metadata = SettingsUi.Value("");
-        var browser = SettingsUi.Value(""); var subtitles = SettingsUi.Value(""); var danmaku = SettingsUi.Value(""); var tmdb = SettingsUi.Value("");
+        var images = SettingsUi.Value("计算中…"); var metadata = SettingsUi.Value("计算中…");
+        var browser = SettingsUi.Value("计算中…"); var subtitles = SettingsUi.Value("计算中…"); var danmaku = SettingsUi.Value("计算中…"); var tmdb = SettingsUi.Value("计算中…");
         Add(caches, SettingsUi.Row("图片缓存", images)); Add(caches, SettingsUi.Row("媒体元数据缓存", metadata));
         Add(caches, SettingsUi.Row("浏览缓存", browser)); Add(caches, SettingsUi.Row("字幕缓存", subtitles));
         Add(caches, SettingsUi.Row("弹幕缓存", danmaku)); Add(caches, SettingsUi.Row("TMDB 缓存", tmdb));
-        void RefreshCache()
+        var cacheGeneration = 0;
+        var cacheUnloaded = false;
+        page.Unloaded += (_, _) => { cacheUnloaded = true; cacheGeneration++; };
+        async Task RefreshCacheAsync()
         {
-            images.Text = $"{Bytes(ImageDiskCache.UsedBytes)} / {Bytes(ImageDiskCache.CapacityBytes)}";
-            browser.Text = $"{Bytes(BrowserCache.UsedBytes)} / {Bytes(BrowserCache.CapacityBytes)}";
-            subtitles.Text = $"{Bytes(ServerSubtitleService.UsedBytes)} / {Bytes(ServerSubtitleService.CapacityBytes)}";
-            danmaku.Text = $"{Bytes(core.Danmaku.UsedBytes)} / {Bytes(DanmakuService.CapacityBytes)}";
-            tmdb.Text = $"{Bytes(core.Tmdb.UsedBytes)} / {Bytes(TmdbService.CapacityBytes)}";
-            try { var result = PlaybackSession.Require(core.Client.Call("metadataDatabase.size", new { directory = core.DataDirectory })); metadata.Text = Bytes(result.GetInt64()); }
-            catch (Exception ex) { metadata.Text = "不可用：" + ex.Message; }
+            var generation = ++cacheGeneration;
+            var snapshot = await Task.Run(() =>
+            {
+                var imageBytes = ImageDiskCache.UsedBytes;
+                var browserBytes = BrowserCache.UsedBytes;
+                var subtitleBytes = ServerSubtitleService.UsedBytes;
+                var danmakuBytes = core.Danmaku.UsedBytes;
+                var tmdbBytes = core.Tmdb.UsedBytes;
+                string metadataText;
+                try { var result = PlaybackSession.Require(core.Client.Call("metadataDatabase.size", new { directory = core.DataDirectory })); metadataText = Bytes(result.GetInt64()); }
+                catch (Exception ex) { metadataText = "不可用：" + ex.Message; }
+                return (imageBytes, browserBytes, subtitleBytes, danmakuBytes, tmdbBytes, metadataText);
+            });
+            if (cacheUnloaded || generation != cacheGeneration) return;
+            images.Text = $"{Bytes(snapshot.imageBytes)} / {Bytes(ImageDiskCache.CapacityBytes)}";
+            browser.Text = $"{Bytes(snapshot.browserBytes)} / {Bytes(BrowserCache.CapacityBytes)}";
+            subtitles.Text = $"{Bytes(snapshot.subtitleBytes)} / {Bytes(ServerSubtitleService.CapacityBytes)}";
+            danmaku.Text = $"{Bytes(snapshot.danmakuBytes)} / {Bytes(DanmakuService.CapacityBytes)}";
+            tmdb.Text = $"{Bytes(snapshot.tmdbBytes)} / {Bytes(TmdbService.CapacityBytes)}";
+            metadata.Text = snapshot.metadataText;
         }
-        RefreshCache();
+        page.Loaded += async (_, _) => { cacheUnloaded = false; try { await RefreshCacheAsync(); } catch { } };
         var cleanup = Section(page, "清理缓存", collapsed: true);
         Add(cleanup, AsyncAction("清空图片缓存", async () => { if (!await Confirm(page, "清空图片缓存？", "已下载的海报和背景缓存将删除，需要时会重新下载。")) return;
-            await ImageDiskCache.Clear(); RefreshCache(); _status.Text = "图片缓存已清空。"; }, destructive: true));
+            await ImageDiskCache.Clear(); await RefreshCacheAsync(); _status.Text = "图片缓存已清空。"; }, destructive: true));
         Add(cleanup, AsyncAction("清空媒体元数据缓存", async () => { if (!await Confirm(page, "清空当前服务器的元数据缓存？", "将清除当前服务器的浏览缓存和本地进度副本，后续从服务器重新获取。其它服务器不受影响。")) return;
-            core.ClearServerMetadata(); RefreshCache(); _status.Text = "当前服务器的媒体元数据缓存已清空。"; }, destructive: true));
+            await Task.Run(() => core.ClearServerMetadata()); await RefreshCacheAsync(); _status.Text = "当前服务器的媒体元数据缓存已清空。"; }, destructive: true));
         Add(cleanup, AsyncAction("清空字幕缓存", async () => { if (!await Confirm(page, "清空字幕缓存？", "已下载的服务器字幕将删除，需要时会重新下载。")) return;
-            ServerSubtitleService.Clear(); RefreshCache(); _status.Text = "字幕缓存已清空。"; }, destructive: true));
+            await Task.Run(ServerSubtitleService.Clear); await RefreshCacheAsync(); _status.Text = "字幕缓存已清空。"; }, destructive: true));
         Add(cleanup, AsyncAction("清空弹幕缓存", async () => { if (!await Confirm(page, "清空弹幕缓存？", "已下载的弹幕将删除；手动匹配、片头标记和偏好会保留。")) return;
-            await core.Danmaku.ClearComments(); RefreshCache(); _status.Text = "弹幕缓存已清空。"; }, destructive: true));
+            await core.Danmaku.ClearComments(); await RefreshCacheAsync(); _status.Text = "弹幕缓存已清空。"; }, destructive: true));
         var backupRows = Section(page, "配置备份与多端同步");
         Add(backupRows, AsyncAction("导出配置文件…", async () =>
         {
@@ -89,7 +105,9 @@ internal sealed partial class RuntimeSettingsPages
         var records = new StackPanel { Spacing = 12 };
         async Task RefreshLogs()
         {
-            var log = await AppDiagnostics.Read(); summary.Text = $"{log.Count} 条 · {Bytes(log.Bytes)} · 内核 trace {Bytes(AppDiagnostics.NativeTraceBytes)}"; records.Children.Clear();
+            var log = await AppDiagnostics.Read();
+            var nativeBytes = await Task.Run(() => AppDiagnostics.NativeTraceBytes);
+            summary.Text = $"{log.Count} 条 · {Bytes(log.Bytes)} · 内核 trace {Bytes(nativeBytes)}"; records.Children.Clear();
             if (log.Recent.Length == 0) records.Children.Add(Note("尚无日志记录。"));
             foreach (var record in log.Recent.Reverse())
             {
@@ -103,15 +121,19 @@ internal sealed partial class RuntimeSettingsPages
         Add(logs, AsyncAction("导出诊断包…", async () =>
         {
             var file = await SaveFile(page, $"OcPlayer-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}", ".txt"); if (file is null) return;
-            Directory.CreateDirectory(AppDiagnostics.DirectoryPath);
-            var snapshot = PlaybackSession.Require(core.Client.Call("diag.snapshot"));
-            PlaybackSession.Require(core.Client.Call("diag.exportFile", new { logDirectory = AppDiagnostics.DirectoryPath, outputPath = file.Path,
-                headerLines = new[] { "OcPlayer Windows " + AppReleaseService.DisplayVersion, "Erika " + KernelVersion.Read(), "Core " + core.Version, snapshot.GetRawText() },
-                bodyByteBudget = 8 * 1024 * 1024, traces = AppDiagnostics.NativeTracePaths.Where(File.Exists).Select(path => new { path, name = Path.GetFileName(path), maxBytes = 4 * 1024 * 1024 }).ToArray(), username = Environment.UserName }));
+            await Task.Run(() =>
+            {
+                AppDiagnostics.Flush();
+                Directory.CreateDirectory(AppDiagnostics.DirectoryPath);
+                var snapshot = PlaybackSession.Require(core.Client.Call("diag.snapshot"));
+                PlaybackSession.Require(core.Client.Call("diag.exportFile", new { logDirectory = AppDiagnostics.DirectoryPath, outputPath = file.Path,
+                    headerLines = new[] { "OcPlayer Windows " + AppReleaseService.DisplayVersion, "Erika " + KernelVersion.Read(), "Core " + core.Version, snapshot.GetRawText() },
+                    bodyByteBudget = 8 * 1024 * 1024, traces = AppDiagnostics.NativeTracePaths.Where(File.Exists).Select(path => new { path, name = Path.GetFileName(path), maxBytes = 4 * 1024 * 1024 }).ToArray(), username = Environment.UserName }));
+            });
             _status.Text = "诊断包已导出：" + file.Path;
         }));
         Add(logs, AsyncAction("清空日志", async () => { if (!await Confirm(page, "清空日志？", "将删除应用保存的日志记录；此操作不会清除媒体或偏好。")) return;
-            AppDiagnostics.Clear(); await RefreshLogs(); _status.Text = "日志已清空。"; }, destructive: true));
+            await Task.Run(AppDiagnostics.Clear); await RefreshLogs(); _status.Text = "日志已清空。"; }, destructive: true));
         Add(logs, summary);
         var recent = Section(page, "最近的日志记录", collapsed: true);
         recent.Children.Add(new ScrollViewer { Content = records, MaxHeight = 350 });

@@ -15,17 +15,20 @@ internal sealed class HoverScaleEffect
     private static readonly object ActiveGate = new();
     private static readonly HashSet<HoverScaleEffect> ActiveEffects = [];
     private static readonly UISettings SharedUiSettings = CreateUiSettings();
+    private static readonly bool HasAnimationsChangedEvent = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041);
+    private static volatile bool _animationsEnabled = SharedUiSettings.AnimationsEnabled;
 
     private readonly FrameworkElement _element;
     private readonly Func<bool>? _stayRaised;
-    private readonly Vector3Transition _transition = new() { Duration = TimeSpan.FromMilliseconds(180) };
-    private readonly Vector3Transition _translationTransition = new() { Duration = TimeSpan.FromMilliseconds(180) };
+    private Vector3Transition? _transition;
+    private Vector3Transition? _translationTransition;
     private DispatcherQueue? _dispatcher;
     private Vector3 _originalTranslation;
     private int _originalZIndex;
     private bool _hovered;
     private bool _loaded;
     private bool _hasElevatedCanvasZIndex;
+    private bool _applied;
 
     private HoverScaleEffect(FrameworkElement element, Func<bool>? stayRaised)
     {
@@ -35,9 +38,9 @@ internal sealed class HoverScaleEffect
         element.PointerExited += PointerExited;
         element.PointerCanceled += PointerExited;
         element.PointerCaptureLost += PointerExited;
-        element.SizeChanged += SizeChanged;
         element.Loaded += Loaded;
         element.Unloaded += Unloaded;
+        element.SizeChanged += SizeChanged;
         if (element.IsLoaded) Loaded(element, null!);
     }
 
@@ -51,6 +54,7 @@ internal sealed class HoverScaleEffect
 
     private static void OnAnimationsEnabledChanged(UISettings sender, object args)
     {
+        _animationsEnabled = sender.AnimationsEnabled;
         (HoverScaleEffect Effect, DispatcherQueue Dispatcher)[] snapshot;
         lock (ActiveGate)
         {
@@ -85,8 +89,7 @@ internal sealed class HoverScaleEffect
         _dispatcher = _element.DispatcherQueue;
         lock (ActiveGate) ActiveEffects.Add(this);
         _originalTranslation = _element.Translation;
-        UpdateCenterPoint();
-        Apply();
+        if (_hovered || _stayRaised?.Invoke() == true) Apply();
     }
 
     private void Unloaded(object sender, RoutedEventArgs args)
@@ -95,19 +98,20 @@ internal sealed class HoverScaleEffect
         _dispatcher = null;
         if (!_loaded) return;
         _loaded = false;
-        ResetVisualState();
+        if (_applied) ResetVisualState();
     }
 
     private void ResetImmediate()
     {
         _hovered = false;
-        if (!_loaded) return;
+        if (!_loaded || !_applied) return;
         ResetVisualState();
     }
 
     private void ResetVisualState()
     {
         _hovered = false;
+        _applied = false;
         RestoreCanvasZIndex();
         _element.TranslationTransition = null;
         _element.Translation = _originalTranslation;
@@ -124,10 +128,14 @@ internal sealed class HoverScaleEffect
     private void PointerExited(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs args)
     {
         _hovered = false;
-        ApplyIfLoaded();
+        if (_applied || _stayRaised is not null) ApplyIfLoaded();
     }
 
-    private void SizeChanged(object sender, SizeChangedEventArgs args) => UpdateCenterPoint();
+    private void SizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (_loaded && (_applied || _hovered || _stayRaised?.Invoke() == true))
+            UpdateCenterPoint();
+    }
 
     private void UpdateCenterPoint()
     {
@@ -141,8 +149,16 @@ internal sealed class HoverScaleEffect
 
     private void Apply()
     {
-        var animationsEnabled = SharedUiSettings.AnimationsEnabled;
+        var animationsEnabled = HasAnimationsChangedEvent ? _animationsEnabled : SharedUiSettings.AnimationsEnabled;
         var raised = animationsEnabled && (_hovered || _stayRaised?.Invoke() == true);
+        if (!raised && !_applied) return;
+        if (raised)
+        {
+            UpdateCenterPoint();
+            _transition ??= new Vector3Transition { Duration = TimeSpan.FromMilliseconds(180) };
+            _translationTransition ??= new Vector3Transition { Duration = TimeSpan.FromMilliseconds(180) };
+        }
+        _applied = true;
         _element.ScaleTransition = animationsEnabled ? _transition : null;
         _element.Scale = raised ? new Vector3(HoverScale, HoverScale, 1) : Vector3.One;
         _element.TranslationTransition = animationsEnabled ? _translationTransition : null;

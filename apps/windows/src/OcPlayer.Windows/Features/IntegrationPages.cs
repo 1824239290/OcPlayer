@@ -52,14 +52,15 @@ internal sealed partial class IntegrationPages(PageLayout layout, Action<string>
         }
         public void Poll(TimeSpan interval, Func<Task> action)
         {
-            var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; var running = false; var active = false; var last = DateTimeOffset.UtcNow;
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; var running = false; var active = true; var last = DateTimeOffset.UtcNow;
             timer.Tick += async (_, _) =>
             {
                 var visible = IsVisible(Body) && IsForeground(); var resumed = visible && !active; active = visible;
                 if (running || Token.IsCancellationRequested || !visible || !resumed && DateTimeOffset.UtcNow - last < interval) return;
                 running = true; last = DateTimeOffset.UtcNow; try { await Run(action); } finally { running = false; }
             };
-            Body.Loaded += (_, _) => timer.Start(); Body.Unloaded += (_, _) => timer.Stop();
+            Body.Loaded += (_, _) => { active = IsVisible(Body) && IsForeground(); last = DateTimeOffset.UtcNow; timer.Start(); };
+            Body.Unloaded += (_, _) => timer.Stop();
         }
     }
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern nint GetForegroundWindow();

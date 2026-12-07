@@ -20,12 +20,17 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
     private static double ClockSeconds => (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency;
     private PlaybackSource? _source;
     private bool _ready, _attached, _ended, _failed, _disposed;
-    private double _resume, _lastSave;
+    private double _resume, _lastSave, _lastFirstFrameCheck = -1;
     private DateTime _openStarted;
     private double _openedRenderedFrames;
     private JsonElement _stats;
     private bool _statsDirty;
+    private bool _hasVideoTrackKnown, _hasVideoTrack = true;
+    private readonly object _progressGate = new();
+    private (string Method, object Arguments)? _pendingProgressSave;
+    private bool _progressSaveRunning;
     private Task _progressSaveCompleted = Task.CompletedTask;
+    public int SurfaceRevision { get; private set; }
     public double PositionSeconds { get; private set; }
     /// Continuous position for app-layer animation, bounded by native feedback.
     public double RenderPositionSeconds => RenderPositionAt(ClockSeconds);
@@ -76,12 +81,14 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         try { core.AttachSurface(hwnd, width, height, scale); }
         catch { _presenter.Detach(); throw; }
         _attached = HasSurface = true;
+        SurfaceRevision++;
     }
 
     public void Resize(uint width, uint height, double scale)
     {
         _presenter.Resize(width, height, scale);
         core.ResizeSurface(width, height, scale);
+        SurfaceRevision++;
     }
 
     public IntPtr GetSwapChain() => _presenter.GetSwapChain();
@@ -92,6 +99,9 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         _source = source;
         _openStarted = DateTime.UtcNow;
         HasFirstFrame = false;
+        _lastFirstFrameCheck = -1;
+        _hasVideoTrackKnown = false;
+        _hasVideoTrack = true;
         var counters = _presenter.Invoke("getPresenterStats");
         _openedRenderedFrames = counters.TryGetProperty("renderedVideoFrames", out var rendered) ? rendered.GetDouble() : 0;
         _ready = _ended = _failed = false;
@@ -141,7 +151,13 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         {
             if (_presenter.TryRenderTickFast(seconds, presentationTimestamp)) _statsDirty = true;
             else { _stats = _presenter.RenderTick(seconds, presentationTimestamp); _statsDirty = false; }
-            if (!HasFirstFrame && Stats.TryGetProperty("renderedVideoFrames", out var frames) && frames.TryGetDouble(out var count) && count > 0 && count != _openedRenderedFrames) HasFirstFrame = true;
+            if (!HasFirstFrame && _ready && (!_hasVideoTrackKnown || _hasVideoTrack)
+                && (_lastFirstFrameCheck < 0 || seconds - _lastFirstFrameCheck >= 0.1))
+            {
+                _lastFirstFrameCheck = seconds;
+                if (Stats.TryGetProperty("renderedVideoFrames", out var frames) && frames.TryGetDouble(out var count) && count > 0 && count != _openedRenderedFrames)
+                    HasFirstFrame = true;
+            }
             var clockTimestamp = presentationTimestamp ?? ClockSeconds;
             while (_presenter.PollEvent() is { } value) HandleEvent(value, clockTimestamp);
             if (_ready && !_ended && seconds - _lastSave >= 5)
@@ -165,6 +181,7 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
                     _ready = true;
                     Require(core.Call("playback.ready", new { durationSeconds = DurationSeconds > 0 ? (double?)DurationSeconds : null }));
                     Tracks = _presenter.Invoke("tracks");
+                    UpdateVideoTrackPresence();
                     TracksRevision++;
                     if (_resume > 0) Seek(_resume);
                     SetPlaying(true);
@@ -196,6 +213,7 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
             case 4:
             case 10:
                 Tracks = _presenter.Invoke("tracks");
+                UpdateVideoTrackPresence();
                 TracksRevision++;
                 break;
             case 5:
@@ -207,11 +225,12 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
                 VideoHeight = video.GetProperty("height").GetUInt32();
                 VideoPrimaries = video.GetProperty("primaries").GetInt32();
                 VideoTransfer = video.GetProperty("transfer").GetInt32();
+                if (VideoWidth > 0) { _hasVideoTrackKnown = true; _hasVideoTrack = true; }
                 if (video.TryGetProperty("dolbyVisionProfile", out var profile) && profile.ValueKind == JsonValueKind.Number && profile.TryGetInt32(out var dv) && dv > 0) DolbyVisionProfile = dv;
                 VideoDimensionsChanged?.Invoke(VideoWidth, VideoHeight);
                 break;
-            case 7: HasSurface = true; break;
-            case 8: HasSurface = false; break;
+            case 7: HasSurface = true; SurfaceRevision++; break;
+            case 8: HasSurface = false; SurfaceRevision++; break;
             case 11:
                 DecoderInfo = value.TryGetProperty("decoder", out var decoder) ? decoder.Clone() : default;
                 if (DecoderInfo.ValueKind == JsonValueKind.Object && DecoderInfo.TryGetProperty("dolbyVisionProfile", out var dovi) && dovi.ValueKind == JsonValueKind.Number && dovi.TryGetInt32(out var decodedProfile) && decodedProfile > 0)
@@ -227,6 +246,21 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         UpdateRenderClock(clockTimestamp);
     }
 
+    private void UpdateVideoTrackPresence()
+    {
+        if (Tracks.ValueKind != JsonValueKind.Array) return;
+        _hasVideoTrackKnown = true;
+        _hasVideoTrack = false;
+        foreach (var track in Tracks.EnumerateArray())
+        {
+            if (track.TryGetProperty("kind", out var k) && k.TryGetInt32(out var kind) && kind == 0)
+            {
+                _hasVideoTrack = true;
+                break;
+            }
+        }
+    }
+
     private void UpdateRenderClock(double? clockTimestamp = null) => _renderClock.SetRunning(_ready && Playing && !Buffering && !_ended && !_failed, clockTimestamp ?? ClockSeconds);
 
     public void SetPlaying(bool playing)
@@ -236,7 +270,7 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         Require(core.Call(playing ? "playback.play" : "playback.pause"));
         Playing = playing;
         UpdateRenderClock();
-        if (!playing) SaveProgress();
+        if (!playing) QueueProgressSave();
     }
 
     public void Seek(double seconds)
@@ -318,20 +352,50 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         if (_source is not { } source || !_ready || _failed) return;
         var arguments = ProgressArguments(source);
         var method = source.FileLibrarySourceId is null ? "progress.save" : "library.progress.record";
-        _progressSaveCompleted = _progressSaveCompleted.ContinueWith(async _ =>
+        lock (_progressGate)
         {
-            try { Require(await core.CallAsync(method, arguments).ConfigureAwait(false)); }
-            catch { /* Periodic persistence is best-effort; explicit pause/stop saves synchronously. */ }
-        }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
+            _pendingProgressSave = (method, arguments);
+            if (!_progressSaveRunning)
+            {
+                _progressSaveRunning = true;
+                _progressSaveCompleted = Task.Run(DrainProgressSavesAsync);
+            }
+        }
         if (!_ended) QueueReport("report.progress");
+    }
+
+    private async Task DrainProgressSavesAsync()
+    {
+        while (true)
+        {
+            (string Method, object Arguments) next;
+            lock (_progressGate)
+            {
+                if (_pendingProgressSave is not { } pending)
+                {
+                    _progressSaveRunning = false;
+                    return;
+                }
+                next = pending;
+                _pendingProgressSave = null;
+            }
+            try { Require(await core.CallAsync(next.Method, next.Arguments).ConfigureAwait(false)); }
+            catch { /* Periodic persistence is best-effort; explicit stop saves synchronously. */ }
+        }
     }
 
     public void SaveProgress()
     {
         if (_source is null || !_ready || _failed) return;
-        if (!_progressSaveCompleted.IsCompleted)
+        Task pending;
+        lock (_progressGate)
         {
-            try { _progressSaveCompleted.Wait(1000); }
+            _pendingProgressSave = null;
+            pending = _progressSaveCompleted;
+        }
+        if (!pending.IsCompleted)
+        {
+            try { pending.Wait(1000); }
             catch { }
         }
         Require(core.Call(_source.FileLibrarySourceId is null ? "progress.save" : "library.progress.record", ProgressArguments(_source)));

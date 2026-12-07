@@ -32,7 +32,7 @@ internal sealed partial class RuntimeSettingsPages
         view = AsyncAction("查看新版说明", async () => { if (AppReleaseService.Latest is { } release) await ShowRelease(page.XamlRoot, release); });
         view.Visibility = AppReleaseService.Latest?.IsNewer == true ? Visibility.Visible : Visibility.Collapsed; Add(updates, view); Add(updates, state);
         var links = Section(page, "");
-        Add(links, Action($"开源许可证 · {OpenSourceCatalog.Entries.Length} 项", () => navigate("settings:开源许可证")));
+        Add(links, Action($"开源许可证 · {OpenSourceCatalog.Count} 项", () => navigate("settings:开源许可证")));
         Add(links, AsyncAction("项目主页", async () => { await global::Windows.System.Launcher.LaunchUriAsync(new Uri("https://github.com/1824239290/OcPlayer")); }));
         page.Children.Add(Note("This product uses the TMDB API but is not endorsed or certified by TMDB."));
     }

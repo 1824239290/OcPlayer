@@ -23,6 +23,7 @@
   <ItemGroup>
     <Content Include="Assets\Demo\*.*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Assets\Branding\*.ico;Assets\Branding\*.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Assets\open-source-catalog.json.gz" LogicalName="OcPlayer.Windows.OpenSourceCatalog.json.gz" />
   </ItemGroup>
   <ItemGroup Condition="'$(Configuration)' == 'Debug'">
     <Compile Include="..\..\tests\OcPlayer.Ui\FileLibraryVerification.cs" Link="Preview\FileLibraryVerification.cs" />

@@ -117,7 +117,6 @@ public sealed partial class PlayerView
                         }
                     }
                     _serverSubtitleStatus = $"正在加载服务器字幕 · 已加载 {_loadedServerSubtitles.Count} 条";
-                    RefreshSubtitleTracksMenu();
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (SubtitleSelectionRestoreException) { throw; }

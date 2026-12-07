@@ -42,7 +42,7 @@ internal sealed partial class IntegrationPages
         {
             var url = server?.UserAvatarUrl ?? (hasBangumi ? Service.Bangumi?.Avatar : null);
             if (url is { Length: > 0 } && Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
-                avatar.Child = Image(Service.RewriteBangumiUrl(url));
+                avatar.Child = Image(Service.RewriteBangumiUrl(url), decodePixelWidth: 76);
         }
         Avatar(); var name = Stack(3); name.VerticalAlignment = VerticalAlignment.Center;
         name.Children.Add(Text(hasBangumi ? Service.Bangumi!.DisplayName : server?.Profile.UserName ?? "观影空间", 17, true));
@@ -50,6 +50,7 @@ internal sealed partial class IntegrationPages
         identity.Children.Add(name); page.Body.Children.Add(identity);
 
         var calendar = Stack(10); var statistics = Stack(14); var recent = Stack(10); var counters = Stack(10); var resume = Stack(10);
+        var bangumiCollectionsHost = Stack(0);
         var subscriptions = Stack(10); var downloads = Stack(10);
         if (hasBangumi) page.Body.Children.Add(DashboardSection("番剧放送", DashboardLink("完整日历", () => navigate("viewing:calendar")), calendar));
         page.Body.Children.Add(DashboardSection("观看记录", DashboardMuted(core.FileLibrary.ActiveSource?.DisplayName ?? server?.Profile.DisplayKind ?? "本地播放", 11), statistics));
@@ -70,10 +71,17 @@ internal sealed partial class IntegrationPages
             var mp = DashboardCounter("追更订阅", "MoviePilot", subscriptionCount, "\uE95A", "viewing:moviepilot");
             counters.Children.Add(hasBangumi && hasMoviePilot ? DashboardPair(bgm, mp) : hasBangumi ? bgm : mp);
         }
+        void RenderBangumiCollections()
+        {
+            if (!hasBangumi) return;
+            bangumiCollectionsHost.Children.Clear();
+            bangumiCollectionsHost.Children.Add(DashboardPair(DashboardCollection("待看", 1, wishes, wishesCount), DashboardCollection("在看", 3, watching), 0));
+        }
         void RenderHistory()
         {
             var records = core.ViewingHistory.Entries(source); var archive = core.ViewingHistory.Read(source);
-            statistics.Children.Clear(); BuildDashboardStatistics(statistics, records, archive, hasBangumi, wishes, wishesCount, watching, selection);
+            statistics.Children.Clear(); BuildDashboardStatistics(statistics, records, archive, hasBangumi, bangumiCollectionsHost, selection);
+            RenderBangumiCollections();
             recent.Children.Clear();
             var list = Stack(2); list.Children.Add(DashboardHeading("最近观看", DashboardLink($"全部 {records.Length} 条", () => navigate("viewing:history"))));
             foreach (var record in records.Take(3)) list.Children.Add(DashboardHistoryRow(page, record));
@@ -103,7 +111,6 @@ internal sealed partial class IntegrationPages
         }
         async Task History()
         {
-            RenderHistory();
             if (server is not null || core.FileLibrary.ActiveId is not null)
             {
                 try
@@ -134,7 +141,7 @@ internal sealed partial class IntegrationPages
                 await Task.WhenAll(wishTask, watchingTask, watchedTask); page.Token.ThrowIfCancellationRequested();
                 var wishPage = await wishTask; wishes = Json.Items(wishPage); wishesCount = Json.Number(wishPage, "total", wishes.Length);
                 watching = await watchingTask; watchedCount = (int)Math.Round(await watchedTask);
-                RenderHistory(); RenderCounters();
+                RenderBangumiCollections(); RenderCounters();
             }
             catch (OperationCanceledException) { }
             catch (Exception ex) { if (!page.Token.IsCancellationRequested) statistics.Children.Add(DashboardMuted("片单加载失败：" + ex.Message, 11)); }
@@ -148,7 +155,12 @@ internal sealed partial class IntegrationPages
                 var calendarTask = Service.Calendar(page.Token, force ? TimeSpan.Zero : null);
                 var libraryTask = BroadcastTimeline.Library(server, page.Token); var scheduleTask = BroadcastTimeline.Schedule(core.DataDirectory, page.Token);
                 await Task.WhenAll(watchingTask, calendarTask, libraryTask, scheduleTask); page.Token.ThrowIfCancellationRequested();
-                entries = BroadcastTimeline.Match(await watchingTask, Json.Items(await calendarTask), await libraryTask, await scheduleTask, Service.Links(), source);
+                var watchingRows = await watchingTask;
+                var calendarRaw = await calendarTask;
+                var libraryRows = await libraryTask;
+                var scheduleRows = await scheduleTask;
+                var links = Service.Links();
+                entries = await Task.Run(() => BroadcastTimeline.Match(watchingRows, Json.Items(calendarRaw), libraryRows, scheduleRows, links, source), page.Token);
             }
             content.Children.Add(DashboardMuted("在看 · 媒体库已有 · 按更新时间排序", 11));
             var week = new Grid { ColumnSpacing = 8 }; var posters = Stack(8); var buttons = new List<Button>();
@@ -192,8 +204,16 @@ internal sealed partial class IntegrationPages
         async Task Refresh(bool force = false)
         {
             var watch = System.Diagnostics.Stopwatch.StartNew(); lastRefresh = DateTimeOffset.UtcNow;
-            if (server is not null) { try { await server.RefreshAvatar(page.Token); Avatar(); } catch (Exception ex) when (ex is not OperationCanceledException) { } }
             var tasks = new List<Task> { History(), Resume() };
+            if (server is not null)
+            {
+                async Task RefreshAvatar()
+                {
+                    try { await server.RefreshAvatar(page.Token); if (!page.Token.IsCancellationRequested) Avatar(); }
+                    catch (Exception ex) when (ex is not OperationCanceledException) { }
+                }
+                tasks.Add(RefreshAvatar());
+            }
             var watchingTask = hasBangumi ? Service.Watching(page.Token, force ? TimeSpan.Zero : null) : null;
             if (hasBangumi && watchingTask is not null) { tasks.Add(Bangumi(watchingTask)); tasks.Add(CalendarLoad(watchingTask, force)); }
             if (hasMoviePilot) { tasks.Add(Subscriptions()); tasks.Add(DownloadsLoad()); }

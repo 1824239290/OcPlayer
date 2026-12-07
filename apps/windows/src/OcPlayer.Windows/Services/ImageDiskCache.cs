@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
@@ -8,14 +9,23 @@ namespace OcPlayer.Windows.Services;
 internal static class ImageDiskCache
 {
     public const long CapacityBytes = 512L * 1024 * 1024;
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    private static readonly HttpClient Http = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        MaxConnectionsPerServer = 8,
+        AutomaticDecompression = DecompressionMethods.All
+    })
+    { Timeout = TimeSpan.FromSeconds(20) };
     private static readonly SemaphoreSlim Gate = new(6);
     private static readonly Dictionary<string, Lazy<Task<string>>> Inflight = [];
     private static readonly Dictionary<string, (string Auth, string PathPrefix)> OriginAuth = new(StringComparer.OrdinalIgnoreCase);
     private static readonly object Sync = new();
     private static bool _clearing;
     private static long _generation;
-    private static string? _verifiedDirectory;
+    private static volatile string? _verifiedDirectory;
+    private static int _pruneQueued;
+    private static int _originAuthVersion;
+    internal static int OriginAuthVersion => Volatile.Read(ref _originAuthVersion);
     public static void RegisterOriginAuthorization(Uri origin, string? authorizationHeader, string? pathPrefix = null)
     {
         var key = $"{origin.Scheme}://{origin.Authority}";
@@ -31,6 +41,7 @@ internal static class ImageDiskCache
     public static void ClearOriginAuthorizations()
     {
         lock (Sync) OriginAuth.Clear();
+        Interlocked.Increment(ref _originAuthVersion);
     }
     private static string? AuthorizationFor(Uri uri)
     {
@@ -44,11 +55,27 @@ internal static class ImageDiskCache
     public static string DirectoryPath => Path.Combine(AppPaths.DataDirectory, "Images");
     public static long UsedBytes => CacheFiles.UsedBytes(DirectoryPath, x => x.Extension == ".image");
     public static void Maintain() => CacheFiles.Prune(DirectoryPath, CapacityBytes, x => x.Extension == ".image", force: true);
+    private static string CacheKeySource(Uri uri)
+    {
+        if (string.IsNullOrEmpty(uri.Query)) return uri.AbsoluteUri;
+        var raw = uri.Query;
+        if (!raw.Contains("api_key=", StringComparison.OrdinalIgnoreCase)) return uri.AbsoluteUri;
+        var kept = new List<string>();
+        foreach (var part in raw[1..].Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part.StartsWith("api_key=", StringComparison.OrdinalIgnoreCase)) continue;
+            kept.Add(part);
+        }
+        var builder = new UriBuilder(uri) { Query = kept.Count > 0 ? string.Join('&', kept) : "" };
+        return builder.Uri.AbsoluteUri;
+    }
+
     public static async Task<string> Resolve(string url, CancellationToken token = default)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return url;
-        var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(url)));
+        token.ThrowIfCancellationRequested();
         var directory = DirectoryPath;
+        var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(CacheKeySource(uri))));
         var path = Path.Combine(directory, key + ".image");
         Task<string> task;
         lock (Sync)
@@ -73,14 +100,13 @@ internal static class ImageDiskCache
         {
             try
             {
-                var existing = await Task.Run(() =>
+                if (!string.Equals(_verifiedDirectory, directory, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (!string.Equals(_verifiedDirectory, directory, StringComparison.OrdinalIgnoreCase))
-                    {
-                        AppPaths.RejectReparsePoints(directory, AppPaths.DataDirectory);
-                        _verifiedDirectory = directory;
-                    }
-                    if (!File.Exists(path)) return false;
+                    AppPaths.RejectReparsePoints(directory, AppPaths.DataDirectory);
+                    _verifiedDirectory = directory;
+                }
+                if (File.Exists(path))
+                {
                     if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
                         throw new IOException("数据操作不支持符号链接或目录联接。");
                     var now = DateTime.UtcNow;
@@ -89,10 +115,6 @@ internal static class ImageDiskCache
                         try { File.SetLastWriteTimeUtc(path, now); }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                     }
-                    return true;
-                });
-                if (existing)
-                {
                     lock (Sync)
                     {
                         if (generation != _generation) return uri.AbsoluteUri;
@@ -102,7 +124,8 @@ internal static class ImageDiskCache
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return uri.AbsoluteUri; }
 
-            await Gate.WaitAsync(); var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            await Gate.WaitAsync().ConfigureAwait(false);
+            var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             var downloaded = false;
             try
             {
@@ -119,34 +142,53 @@ internal static class ImageDiskCache
                 request.Headers.TryAddWithoutValidation("User-Agent", RuntimeSettings.Current.EffectiveUserAgent);
                 if (AuthorizationFor(uri) is { Length: > 0 } auth)
                     request.Headers.TryAddWithoutValidation("Authorization", auth);
-                using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+                using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
                 response.EnsureSuccessStatusCode();
                 if (response.Content.Headers.ContentLength > 32 * 1024 * 1024) throw new IOException("图片超出缓存单项限制。");
                 var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
                 try
                 {
-                    await using var source = await response.Content.ReadAsStreamAsync();
+                    await using var source = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
                     await using var destination = File.Create(temporary);
                     long bytes = 0; int read;
-                    while ((read = await source.ReadAsync(buffer)) > 0)
+                    while ((read = await source.ReadAsync(buffer).ConfigureAwait(false)) > 0)
                     {
                         bytes += read;
                         if (bytes > 32 * 1024 * 1024) throw new IOException("图片超出缓存单项限制。");
-                        await destination.WriteAsync(buffer.AsMemory(0, read));
+                        await destination.WriteAsync(buffer.AsMemory(0, read)).ConfigureAwait(false);
                     }
                 }
                 finally { ArrayPool<byte>.Shared.Return(buffer); }
-                lock (Sync)
+                bool stale;
+                lock (Sync) stale = generation != _generation;
+                if (stale) return uri.AbsoluteUri;
+                File.Move(temporary, path, true);
+                lock (Sync) stale = generation != _generation;
+                if (stale)
                 {
-                    if (generation != _generation) return uri.AbsoluteUri;
-                    File.Move(temporary, path, true);
-                    downloaded = true;
+                    try { File.Delete(path); } catch { }
+                    return uri.AbsoluteUri;
                 }
-                if (downloaded) CacheFiles.Prune(directory, CapacityBytes, x => x.Extension == ".image", protect: path);
+                downloaded = true;
                 return path;
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or TaskCanceledException) { return uri.AbsoluteUri; }
-            finally { try { if (File.Exists(temporary)) File.Delete(temporary); } finally { Gate.Release(); } }
+            finally
+            {
+                try { if (File.Exists(temporary)) File.Delete(temporary); }
+                finally
+                {
+                    Gate.Release();
+                    if (downloaded && Interlocked.CompareExchange(ref _pruneQueued, 1, 0) == 0)
+                    {
+                        _ = Task.Run(() =>
+                        {
+                            try { CacheFiles.Prune(directory, CapacityBytes, x => x.Extension == ".image", protect: path); }
+                            finally { Volatile.Write(ref _pruneQueued, 0); }
+                        });
+                    }
+                }
+            }
         }
         finally { lock (Sync) Inflight.Remove(path); }
     }

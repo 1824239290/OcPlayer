@@ -24,6 +24,7 @@ public partial class App : Application
         UnhandledException += (_, args) =>
         {
             AppDiagnostics.Write("error", args.Exception.ToString());
+            AppDiagnostics.Flush();
             Console.Error.WriteLine(args.Exception.ToString());
         };
         InitializeComponent();

@@ -57,12 +57,25 @@ internal sealed class MediaLibraryGrid : GridView
         </DataTemplate>
         """);
 
-    private sealed class ImageLoadState(CancellationTokenSource cancellation)
+    private sealed class ImageLoadState(CancellationTokenSource cancellation, string sourceKey)
     {
-        public CancellationTokenSource Cancellation { get; } = cancellation;
+        private CancellationTokenSource? _cancellation = cancellation;
+        public string SourceKey { get; } = sourceKey;
+        public bool Completed { get; set; }
+        public void DisposeCancellation()
+        {
+            var cts = _cancellation;
+            _cancellation = null;
+            if (cts is null) return;
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
+            cts.Dispose();
+        }
     }
 
     private readonly ObservableCollection<DemoMedia> _items;
+    private readonly HashSet<Image> _trackedImages = [];
+    private double _lastItemWidth = double.NaN;
+    private double _lastItemHeight = double.NaN;
 
     public MediaLibraryGrid(IReadOnlyList<DemoMedia> media, Action<DemoMedia> open)
     {
@@ -78,9 +91,37 @@ internal sealed class MediaLibraryGrid : GridView
         ScrollViewer.SetVerticalScrollBarVisibility(this, ScrollBarVisibility.Auto);
         ItemClick += (_, args) => open((DemoMedia)args.ClickedItem);
         ContainerContentChanging += PopulateImage;
-        Loaded += (_, _) => UpdateItemSize();
+        Loaded += (_, _) => { UpdateItemSize(); ResumeMissingImages(); };
         SizeChanged += (_, _) => UpdateItemSize();
+        Unloaded += (_, _) => CancelPendingLoads();
         RegisterPropertyChangedCallback(PaddingProperty, (_, _) => UpdateItemSize());
+    }
+
+    private void CancelPendingLoads()
+    {
+        if (_trackedImages.Count == 0) return;
+        foreach (var image in _trackedImages)
+        {
+            if (image.Tag is ImageLoadState state && !state.Completed)
+            {
+                state.DisposeCancellation();
+                image.Tag = null;
+            }
+        }
+        _trackedImages.Clear();
+    }
+
+    private void ResumeMissingImages()
+    {
+        if (ItemsPanelRoot is not Panel panel) return;
+        foreach (var child in panel.Children)
+        {
+            if (child is GridViewItem { Content: DemoMedia item } container
+                && FindImage(container) is { Source: null } image)
+            {
+                StartImageLoad(image, item);
+            }
+        }
     }
 
     public void SyncItems(IReadOnlyList<DemoMedia> media)
@@ -105,7 +146,8 @@ internal sealed class MediaLibraryGrid : GridView
         }
         // Preserve containers and the scroll anchor when a background refresh
         // returns new instances of the same catalog entries.
-        var remaining = media.Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
+        var remaining = new HashSet<string>(media.Count, StringComparer.Ordinal);
+        for (var i = 0; i < media.Count; i++) remaining.Add(media[i].Id);
         for (var i = _items.Count - 1; i >= 0; i--)
             if (!remaining.Contains(_items[i].Id)) _items.RemoveAt(i);
         for (var i = 0; i < media.Count; i++)
@@ -118,7 +160,9 @@ internal sealed class MediaLibraryGrid : GridView
             }
             var existing = -1;
             for (var j = i + 1; j < _items.Count; j++)
+            {
                 if (_items[j].Id == item.Id) { existing = j; break; }
+            }
             if (existing >= 0)
             {
                 _items.Move(existing, i);
@@ -129,18 +173,23 @@ internal sealed class MediaLibraryGrid : GridView
         while (_items.Count > media.Count) _items.RemoveAt(_items.Count - 1);
     }
 
-    private static BitmapImage CreatePosterBitmap(Uri uri) => new(uri)
+    private static BitmapImage CreatePosterBitmap(Uri uri)
     {
-        DecodePixelWidth = 220,
-        DecodePixelType = DecodePixelType.Logical
-    };
+        var bitmap = new BitmapImage
+        {
+            DecodePixelWidth = 220,
+            DecodePixelType = DecodePixelType.Logical,
+            UriSource = uri
+        };
+        return bitmap;
+    }
 
-    private static void CancelImageLoad(Image image)
+    private void CancelImageLoad(Image image)
     {
+        _trackedImages.Remove(image);
         if (image.Tag is ImageLoadState previous)
         {
-            previous.Cancellation.Cancel();
-            previous.Cancellation.Dispose();
+            previous.DisposeCancellation();
             image.Tag = null;
         }
     }
@@ -162,11 +211,27 @@ internal sealed class MediaLibraryGrid : GridView
         HoverScaleEffect.Attach((GridViewItem)args.ItemContainer);
         if (args.Phase == 0) { args.RegisterUpdateCallback(1, PopulateImage); return; }
         var image = FindImage(args.ItemContainer); if (image is null) return;
+        StartImageLoad(image, item);
+    }
+
+    private void StartImageLoad(Image image, DemoMedia item)
+    {
+        var sourceKey = item.Kind == "boxSet" ? $"boxSet:{item.Id}:{item.PosterPath}" : item.PosterPath;
+        if (item.Kind != "boxSet" && item.PosterPath.Length == 0)
+        {
+            CancelImageLoad(image);
+            image.Source = null;
+            return;
+        }
+        if (image.Tag is ImageLoadState existingState && existingState.SourceKey == sourceKey
+            && (!existingState.Completed || image.Source is not null))
+            return;
         CancelImageLoad(image);
         image.Source = null;
         var cts = new CancellationTokenSource();
-        var state = new ImageLoadState(cts);
+        var state = new ImageLoadState(cts, sourceKey);
         image.Tag = state;
+        _trackedImages.Add(image);
         _ = Load();
         async Task Load()
         {
@@ -177,19 +242,38 @@ internal sealed class MediaLibraryGrid : GridView
                 if (item.Kind == "boxSet" && !App.DemoMode && App.Core is { Server: { } server } core)
                     source = await core.Tmdb.Enrich(item, server.Profile.Id, token);
                 var path = await Services.ImageDiskCache.Resolve(source.PosterPath, token);
-                if (!token.IsCancellationRequested && ReferenceEquals(image.Tag, state) && path.Length > 0)
-                    image.Source = CreatePosterBitmap(new Uri(path));
+                if (!token.IsCancellationRequested && ReferenceEquals(image.Tag, state) && Uri.TryCreate(path, UriKind.Absolute, out var resolvedUri))
+                {
+                    var bitmap = CreatePosterBitmap(resolvedUri);
+                    bitmap.ImageFailed += (_, _) => { if (ReferenceEquals(image.Tag, state)) { state.Completed = false; image.Tag = null; } };
+                    state.Completed = true;
+                    image.Source = bitmap;
+                }
             }
             catch (OperationCanceledException) { }
             catch (Exception)
             {
-                if (!token.IsCancellationRequested && ReferenceEquals(image.Tag, state) && item.PosterPath.Length > 0)
-                    image.Source = CreatePosterBitmap(new Uri(item.PosterPath));
+                if (!token.IsCancellationRequested && ReferenceEquals(image.Tag, state) && Uri.TryCreate(item.PosterPath, UriKind.Absolute, out var fallbackUri))
+                {
+                    var bitmap = CreatePosterBitmap(fallbackUri);
+                    bitmap.ImageFailed += (_, _) => { if (ReferenceEquals(image.Tag, state)) { state.Completed = false; image.Tag = null; } };
+                    state.Completed = true;
+                    image.Source = bitmap;
+                }
+            }
+            finally
+            {
+                _trackedImages.Remove(image);
+                state.DisposeCancellation();
+                if (!state.Completed && ReferenceEquals(image.Tag, state)) image.Tag = null;
             }
         }
     }
     private static Image? FindImage(DependencyObject parent)
     {
+        if (parent is GridViewItem { ContentTemplateRoot: Grid root }
+            && root.Children.Count > 0 && root.Children[0] is Border { Child: Image direct })
+            return direct;
         if (parent is Image image) return image;
         for (var i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(parent); i++)
             if (FindImage(Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(parent, i)) is { } child) return child;
@@ -204,7 +288,11 @@ internal sealed class MediaLibraryGrid : GridView
         if (availableWidth <= HorizontalGap) return;
         var columns = Math.Max(1, (int)(availableWidth / PreferredItemWidth));
         var itemWidth = availableWidth / columns;
+        var itemHeight = (itemWidth - HorizontalGap) * 1.5 + LabelHeight + VerticalGap;
+        if (Math.Abs(_lastItemWidth - itemWidth) < 0.01 && Math.Abs(_lastItemHeight - itemHeight) < 0.01) return;
+        _lastItemWidth = itemWidth;
+        _lastItemHeight = itemHeight;
         panel.ItemWidth = itemWidth;
-        panel.ItemHeight = (itemWidth - HorizontalGap) * 1.5 + LabelHeight + VerticalGap;
+        panel.ItemHeight = itemHeight;
     }
 }

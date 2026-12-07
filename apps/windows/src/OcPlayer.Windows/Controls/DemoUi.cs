@@ -61,24 +61,42 @@ internal static class DemoUi
         if (!Uri.TryCreate(path, UriKind.Absolute, out var uri)) return image;
         BitmapImage CreateBitmap(Uri source)
         {
-            var bitmap = new BitmapImage(source);
+            var bitmap = new BitmapImage();
             if (decodePixelWidth > 0)
             {
                 bitmap.DecodePixelWidth = decodePixelWidth;
                 bitmap.DecodePixelType = DecodePixelType.Logical;
             }
+            bitmap.UriSource = source;
             return bitmap;
         }
         if (uri.Scheme is not ("http" or "https")) { image.Source = CreateBitmap(uri); return image; }
         CancellationTokenSource? load = null;
+        var loaded = false;
+        void AttachBitmap(Uri source)
+        {
+            var bitmap = CreateBitmap(source);
+            bitmap.ImageFailed += (_, _) => loaded = false;
+            loaded = true;
+            image.Source = bitmap;
+        }
         image.Loaded += async (_, _) =>
         {
+            if (loaded && image.Source is not null) return;
             load?.Cancel(); load?.Dispose(); load = new CancellationTokenSource(); var token = load.Token;
-            try { var cached = await Services.ImageDiskCache.Resolve(path, token); if (!token.IsCancellationRequested) image.Source = CreateBitmap(new Uri(cached)); }
+            try
+            {
+                var cached = await Services.ImageDiskCache.Resolve(path, token);
+                if (!token.IsCancellationRequested) AttachBitmap(new Uri(cached));
+            }
             catch (OperationCanceledException) { }
-            catch (Exception) { if (!token.IsCancellationRequested) image.Source = CreateBitmap(uri); }
+            catch (Exception)
+            {
+                if (!token.IsCancellationRequested) AttachBitmap(uri);
+            }
         };
-        image.Unloaded += (_, _) => load?.Cancel(); return image;
+        image.Unloaded += (_, _) => { load?.Cancel(); load?.Dispose(); load = null; };
+        return image;
     }
     public static StackPanel Stack(double spacing = 12) => new() { Spacing = spacing };
     public static StackPanel Row(double spacing = 12) => new() { Orientation = Orientation.Horizontal, Spacing = spacing };
@@ -90,7 +108,7 @@ internal static class DemoUi
     }
     public static Border Poster(DemoMedia media, double height = 238)
     {
-        var grid = new Grid { Height = height, Background = new SolidColorBrush(Color.FromArgb(25,128,128,128)) };
+        var grid = new Grid { Height = height, Background = new SolidColorBrush(Color.FromArgb(25, 128, 128, 128)) };
         grid.Children.Add(Image(media.PosterPath, decodePixelWidth: (int)Math.Ceiling(height / 1.5)));
         return new Border { CornerRadius = new CornerRadius(10), Child = grid };
     }

@@ -12,7 +12,7 @@ namespace OcPlayer.Windows.Features;
 internal sealed partial class IntegrationPages
 {
     private void BuildDashboardStatistics(StackPanel host, ViewingRecord[] records, ViewingArchive archive, bool bangumi,
-        JsonElement[]? wishes, double? wishesCount, JsonElement[]? watching, DashboardSelection selection)
+        StackPanel bangumiCollectionsHost, DashboardSelection selection)
     {
         var left = Stack(14); var right = Stack(14);
         var day = Stack(12);
@@ -25,7 +25,11 @@ internal sealed partial class IntegrationPages
             day.Children.Add(DashboardMuted(rows.Length == 0 ? "当天还没有留下观看记录" : $"实播 {rows.Sum(x => x.ActualSeconds ?? 0) / 60:0.#} 分钟 · 估算 {rows.Where(x => x.ActualSeconds is null).Sum(x => x.Seconds) / 60:0.#} 分钟", 10));
         }
         SelectDay(selection.Day); left.Children.Add(DashboardCard(day));
-        if (bangumi) left.Children.Add(DashboardPair(DashboardCollection("待看", 1, wishes, wishesCount), DashboardCollection("在看", 3, watching), 0));
+        if (bangumi)
+        {
+            if (bangumiCollectionsHost.Parent is Panel oldParent) oldParent.Children.Remove(bangumiCollectionsHost);
+            left.Children.Add(bangumiCollectionsHost);
+        }
         left.Children.Add(DashboardGenres(records)); left.Children.Add(DashboardTrends(records, archive));
         right.Children.Add(DashboardActivity(records, archive, selection.Day, SelectDay));
         right.Children.Add(DashboardMonth(records, archive, selection));
@@ -68,7 +72,14 @@ internal sealed partial class IntegrationPages
             AutomationProperties.SetName(button, description); ToolTipService.SetToolTip(button, description); cells.Add((button, date));
             Grid.SetColumn(button, week); Grid.SetRow(button, weekday); grid.Children.Add(button);
         }
-        grid.SizeChanged += (_, _) => { foreach (var cell in cells) cell.Button.Height = Math.Max(0, (grid.ActualWidth - 42) / 15); };
+        var lastCellHeight = -1d;
+        grid.SizeChanged += (_, _) =>
+        {
+            var nextHeight = Math.Max(0, (grid.ActualWidth - 42) / 15);
+            if (Math.Abs(nextHeight - lastCellHeight) < 0.25) return;
+            lastCellHeight = nextHeight;
+            foreach (var cell in cells) cell.Button.Height = nextHeight;
+        };
         activity.Children.Add(grid);
         var footer = new Grid(); footer.ColumnDefinitions.Add(new ColumnDefinition()); footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         footer.Children.Add(DashboardMuted("点击日期查看当天统计", 10)); var legend = Row(3); legend.Children.Add(DashboardMuted("少", 9));
@@ -117,8 +128,23 @@ internal sealed partial class IntegrationPages
         var stack = Stack(4); var chart = new Grid { Height = 102, ColumnSpacing = 5 };
         chart.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) }); chart.ColumnDefinitions.Add(new ColumnDefinition());
         var days = DateTime.DaysInMonth(month.Year, month.Month);
-        var daily = Enumerable.Range(0, days).Select(i => rows.Where(x => x.WatchedAt.LocalDateTime.Date == month.AddDays(i)).Sum(x => x.Seconds)).ToArray();
-        var maxHours = Math.Max(1, Math.Ceiling(daily.Max() / 3600)); var axis = new Grid();
+        var daily = new double[days];
+        var byCategory = new double[days, colors.Length];
+        foreach (var row in rows)
+        {
+            var dayIndex = (row.WatchedAt.LocalDateTime.Date - month).Days;
+            if ((uint)dayIndex >= (uint)days) continue;
+            var seconds = row.Seconds;
+            daily[dayIndex] += seconds;
+            var category = ViewingAnalytics.Category(row);
+            for (var c = 0; c < colors.Length; c++)
+            {
+                if (colors[c].Name == category) { byCategory[dayIndex, c] += seconds; break; }
+            }
+        }
+        var maxDaily = 0d;
+        for (var i = 0; i < days; i++) if (daily[i] > maxDaily) maxDaily = daily[i];
+        var maxHours = Math.Max(1, Math.Ceiling(maxDaily / 3600)); var axis = new Grid();
         axis.Children.Add(new TextBlock { Text = maxHours.ToString("0.#"), FontSize = 9, Opacity = .55, VerticalAlignment = VerticalAlignment.Top });
         axis.Children.Add(new TextBlock { Text = "0", FontSize = 9, Opacity = .55, VerticalAlignment = VerticalAlignment.Bottom }); chart.Children.Add(axis);
         var plot = new Grid(); Grid.SetColumn(plot, 1); chart.Children.Add(plot);
@@ -128,10 +154,10 @@ internal sealed partial class IntegrationPages
         for (var i = 0; i < days; i++)
         {
             bars.ColumnDefinitions.Add(new ColumnDefinition()); var date = month.AddDays(i); var bar = Stack(0); bar.VerticalAlignment = VerticalAlignment.Bottom;
-            foreach (var item in colors)
+            for (var c = 0; c < colors.Length; c++)
             {
-                var seconds = rows.Where(x => x.WatchedAt.LocalDateTime.Date == date && ViewingAnalytics.Category(x) == item.Name).Sum(x => x.Seconds);
-                if (seconds <= 0) continue; bar.Children.Add(new Border { Height = Math.Max(1, seconds / (maxHours * 3600) * 98), Background = item.Color, CornerRadius = new CornerRadius(1.5) });
+                var seconds = byCategory[i, c];
+                if (seconds <= 0) continue; bar.Children.Add(new Border { Height = Math.Max(1, seconds / (maxHours * 3600) * 98), Background = colors[c].Color, CornerRadius = new CornerRadius(1.5) });
             }
             ToolTipService.SetToolTip(bar, date.ToString("M月d日") + $" · {daily[i] / 60:0.#} 分钟"); Grid.SetColumn(bar, i); bars.Children.Add(bar);
         }
@@ -170,7 +196,16 @@ internal sealed partial class IntegrationPages
         var delta = top[0].Seconds - before; var coveredFrom = records.Select(x => x.WatchedAt.LocalDateTime.Date).Append(archive.RecordedFrom.LocalDateTime.Date).Min();
         stack.Children.Add(DashboardHeading(top[0].Name, DashboardMuted(coveredFrom > start.AddDays(-7) ? "对比记录不足" : $"{(delta >= 0 ? "+" : "−")}{Math.Abs(delta) / 3600:0.#}h", 10)));
         stack.Children.Add(DashboardMuted($"{top[0].Seconds / 3600:0.#} 小时" + (top.Length > 1 ? $" · {top[1].Name} {top[1].Seconds / 3600:0.#} 小时" : ""), 10));
-        var values = top.Select(genre => Enumerable.Range(0, 7).Select(i => ViewingAnalytics.Genres(recent.Where(x => x.WatchedAt.LocalDateTime.Date == start.AddDays(i))).FirstOrDefault(x => x.Name == genre.Name).Seconds).ToArray()).ToArray();
+        var byDay = new List<ViewingRecord>[7];
+        for (var i = 0; i < 7; i++) byDay[i] = [];
+        foreach (var record in recent)
+        {
+            var dayIndex = (record.WatchedAt.LocalDateTime.Date - start).Days;
+            if ((uint)dayIndex < 7) byDay[dayIndex].Add(record);
+        }
+        var dailyGenres = new (string Name, double Seconds)[7][];
+        for (var i = 0; i < 7; i++) dailyGenres[i] = byDay[i].Count > 0 ? ViewingAnalytics.Genres(byDay[i]) : [];
+        var values = top.Select(genre => Enumerable.Range(0, 7).Select(i => dailyGenres[i].FirstOrDefault(x => x.Name == genre.Name).Seconds).ToArray()).ToArray();
         var max = Math.Max(1, values.SelectMany(x => x).Max()); var graph = new Canvas { Height = 65 };
         var lines = values.Select((_, i) => { var line = new Polyline { Style = DashboardStyle("DashboardTrendLineStyle"), StrokeThickness = 1.5 }; if (i > 0) line.Stroke = DashboardOrange; return line; }).ToArray();
         foreach (var line in lines) graph.Children.Add(line);

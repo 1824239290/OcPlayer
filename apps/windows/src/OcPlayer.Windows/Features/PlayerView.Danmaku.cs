@@ -64,7 +64,22 @@ public sealed partial class PlayerView
         if (_closed) return;
         var previous = _danmakuPreferences;
         _danmakuPreferences = preferences;
-        try { _session?.ConfigureDanmaku((preferences with { Enabled = preferences.Enabled && _useKernelDanmaku }).Renderer); _danmakuEnabled = preferences.Enabled; RebuildDanmakuOverlay(); }
+        var needsRebuild = previous is null
+            || previous.FontSize != preferences.FontSize
+            || previous.DisplayArea != preferences.DisplayArea
+            || previous.BlockScroll != preferences.BlockScroll
+            || previous.BlockTop != preferences.BlockTop
+            || previous.BlockBottom != preferences.BlockBottom
+            || previous.MergeDuplicates != preferences.MergeDuplicates
+            || previous.AllowStacking != preferences.AllowStacking
+            || previous.UseKernelRenderer != preferences.UseKernelRenderer;
+        try
+        {
+            _session?.ConfigureDanmaku((preferences with { Enabled = preferences.Enabled && _useKernelDanmaku }).Renderer);
+            _danmakuEnabled = preferences.Enabled;
+            if (needsRebuild) RebuildDanmakuOverlay();
+            else DrawDanmakuOverlay();
+        }
         catch (Exception ex) { ShowDanmakuError(ex.Message); }
         if (previous is not null && (previous.AutoLoad != preferences.AutoLoad || previous.EffectiveUrl != preferences.EffectiveUrl || previous.EffectiveKey != preferences.EffectiveKey))
         {
@@ -130,6 +145,8 @@ public sealed partial class PlayerView
     {
         var offset = Math.Clamp(_danmakuOffset + delta, -30, 30);
         _session?.SetDanmakuOffset(_danmakuShift + offset); _danmakuOffset = offset;
+        _lastOverlayPosition = double.NaN;
+        DrawDanmakuOverlay();
     }
 
     private async void ShowDanmakuSearch()

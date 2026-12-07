@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http;
 using System.Reflection;
 using System.Text.Json;
@@ -11,7 +12,12 @@ internal sealed record AppRelease(string Version, DateTimeOffset? PublishedAt, s
 }
 internal static class AppReleaseService
 {
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
+    private static readonly HttpClient Http = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        AutomaticDecompression = DecompressionMethods.All
+    })
+    { Timeout = TimeSpan.FromSeconds(15) };
     public static string Version => typeof(AppReleaseService).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]
         ?? typeof(AppReleaseService).Assembly.GetName().Version?.ToString() ?? "0.0.0";
     public static string Build
@@ -52,6 +58,8 @@ internal static class AppReleaseService
             response.EnsureSuccessStatusCode(); using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
             var release = ParseRelease(document.RootElement);
             if (release is not null && (latest is null || CompareVersions(release.Version, latest.Version) > 0)) latest = release;
+            // GitHub returns releases newest-first; once a stable Windows release is found on a page, stop walking older pages.
+            if (latest is not null) break;
             string? next = null;
             if (response.Headers.TryGetValues("Link", out var links))
             {

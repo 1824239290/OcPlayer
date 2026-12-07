@@ -130,7 +130,10 @@ internal sealed partial class IntegrationPages
             catch (Exception ex) when (ex is not OperationCanceledException) { page.Status.Text = "日历已显示；个人收藏读取失败：" + ex.Message; }
             AppDiagnostics.Write("debug", $"追番日历加载：{watch.ElapsedMilliseconds} ms，条目 {calendar.Sum(day => Json.OptionalItems(Json.Get(day, "items")).Length)}");
         }
-        days.SelectionChanged += (_, _) => Render(); search.TextChanged += (_, _) => Render(); page.Body.Children.Add(title); page.Body.Children.Add(days); page.Body.Children.Add(search);
+        var searchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
+        searchDebounce.Tick += (_, _) => { searchDebounce.Stop(); Render(); };
+        page.Body.Unloaded += (_, _) => searchDebounce.Stop();
+        days.SelectionChanged += (_, _) => { searchDebounce.Stop(); Render(); }; search.TextChanged += (_, _) => { searchDebounce.Stop(); searchDebounce.Start(); }; page.Body.Children.Add(title); page.Body.Children.Add(days); page.Body.Children.Add(search);
         var toolbar = Row(8); toolbar.Children.Add(page.Action("刷新 / 重试", () => Load(true))); toolbar.Children.Add(Button("打开 Bangumi 放送日历", () => Browse(Service.Domains.Main + "calendar"))); page.Body.Children.Add(toolbar); page.Body.Children.Add(list); return Show(page, () => Load(false));
     }
     public UIElement MediaAssociation(DemoMedia media)
@@ -146,9 +149,9 @@ internal sealed partial class IntegrationPages
             fields.Children.Add(Button("搜索", async () => await Search())); Submit(search, page, Search); await Search();
             var dialog = new ContentDialog { XamlRoot = page.Body.XamlRoot, Title = "手动关联 Bangumi", Content = fields, PrimaryButtonText = "确认关联", CloseButtonText = "取消" };
             using var registration = page.Token.Register(() => page.Body.DispatcherQueue.TryEnqueue(dialog.Hide));
-            if (await dialog.ShowAsync() == ContentDialogResult.Primary && candidates.SelectedItem is ListViewItem { Tag: JsonElement chosen }) { Service.LinkBangumi(source, media, SubjectId(chosen), Json.Title(chosen)); await Load(); }
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary && candidates.SelectedItem is ListViewItem { Tag: JsonElement chosen }) { Service.LinkBangumi(source, media, SubjectId(chosen), Json.Title(chosen)); await Load(false); }
         }
-        async Task Load()
+        async Task Load(bool force = false)
         {
             host.Children.Clear(); var link = Service.ResolveBangumiLink(source, media);
             if (link is null && !tried) { tried = true; link = await Service.AutoLinkBangumi(source, media, page.Token); }
@@ -166,13 +169,13 @@ internal sealed partial class IntegrationPages
             linkedTitle.Content = linkedContent;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(linkedTitle, link is null ? "关联 Bangumi 条目" : "打开 Bangumi 条目：" + link.Title);
             ToolTipService.SetToolTip(linkedTitle, link?.Title ?? "手动关联 Bangumi 条目"); Grid.SetColumn(linkedTitle, 1); header.Children.Add(linkedTitle);
-            var refresh = page.Action("", Load); refresh.Content = new FontIcon { Glyph = "\uE72C", FontSize = 16 }; refresh.Style = actionStyle;
+            var refresh = page.Action("", () => Load(true)); refresh.Content = new FontIcon { Glyph = "\uE72C", FontSize = 16 }; refresh.Style = actionStyle;
             refresh.Width = refresh.Height = refresh.MinHeight = 32; refresh.Padding = new Thickness(0); refresh.CornerRadius = new(6); refresh.VerticalAlignment = VerticalAlignment.Center;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(refresh, "刷新 Bangumi 章节"); ToolTipService.SetToolTip(refresh, "刷新 Bangumi 章节"); Grid.SetColumn(refresh, 2); header.Children.Add(refresh);
             var more = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 16 }, Style = actionStyle, Width = 32 };
             var options = new MenuFlyout();
             var auto = new MenuFlyoutItem { Text = "自动匹配", Icon = new FontIcon { Glyph = "\uE721" } };
-            auto.Click += async (_, _) => await page.Run(async () => { if (await Service.AutoLinkBangumi(source, media, page.Token) is null) throw new InvalidOperationException("未找到唯一匹配，请手动关联。"); await Load(); }); options.Items.Add(auto);
+            auto.Click += async (_, _) => await page.Run(async () => { if (await Service.AutoLinkBangumi(source, media, page.Token) is null) throw new InvalidOperationException("未找到唯一匹配，请手动关联。"); await Load(false); }); options.Items.Add(auto);
             var relink = new MenuFlyoutItem { Text = link is null ? "手动关联" : "重新关联", Icon = new FontIcon { Glyph = "\uE71B" } };
             relink.Click += async (_, _) => await page.Run(Pick); options.Items.Add(relink); more.Flyout = options;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(more, "Bangumi 关联选项"); ToolTipService.SetToolTip(more, "Bangumi 关联选项"); Grid.SetColumn(more, 3); header.Children.Add(more);
@@ -180,8 +183,8 @@ internal sealed partial class IntegrationPages
             if (link is null) { host.Children.Add(Muted("关联 Bangumi 条目后，可在这里同步章节观看状态。")); return; }
             var chapters = Stack(10); host.Children.Add(chapters);
             if (Service.Snapshot("episodes:" + link.SubjectId) is { } cached) BuildInlineEpisodeGroups(page, chapters, link.SubjectId, Json.Items(cached));
-            var rows = await LoadEpisodes(link.SubjectId, page.Token); chapters.Children.Clear(); BuildInlineEpisodeGroups(page, chapters, link.SubjectId, rows);
+            var rows = await LoadEpisodes(link.SubjectId, page.Token, force); chapters.Children.Clear(); BuildInlineEpisodeGroups(page, chapters, link.SubjectId, rows);
         }
-        page.Body.Loaded += async (_, _) => await page.Run(Load); page.Body.Unloaded += (_, _) => page.Lifetime.Cancel(); page.Body.Children.Add(page.Status); return page.Body;
+        page.Body.Loaded += async (_, _) => await page.Run(() => Load(false)); page.Body.Unloaded += (_, _) => page.Lifetime.Cancel(); page.Body.Children.Add(page.Status); return page.Body;
     }
 }

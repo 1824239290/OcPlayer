@@ -1,7 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Input;
@@ -43,9 +42,18 @@ public sealed partial class MainWindow : Window
     private readonly global::Windows.UI.ViewManagement.UISettings _uiSettings = new();
     private bool _active = true;
     private string _searchSource = "library";
-    private ImageSource _avatarColor = new BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "Demo", "avatar-nav.png"))) { DecodePixelWidth = 54 };
+    private ImageSource _avatarColor = CreateInitialAvatar();
+    private static BitmapImage CreateInitialAvatar() => new()
+    {
+        DecodePixelWidth = 54,
+        UriSource = new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "Demo", "avatar-nav.png"))
+    };
     private WriteableBitmap? _avatarGray;
+    private string? _loadedAvatarPath;
     private CancellationTokenSource? _avatarLoad;
+    private XamlRoot? _rootXamlRoot;
+    private bool _titleBarUpdateQueued;
+    private RectInt32[]? _lastTitleBarRegions;
     private SizeInt32? _restoredSize;
     private PointInt32? _restoredPosition;
     private readonly DispatcherTimer _windowSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
@@ -60,7 +68,6 @@ public sealed partial class MainWindow : Window
         if (AppWindowTitleBar.IsCustomizationSupported())
             AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
         SetTitleBar(TitleBar);
-        if (MicaController.IsSupported()) SystemBackdrop = new MicaBackdrop();
         _windowSaveTimer.Tick += (_, _) =>
         {
             _windowSaveTimer.Stop();
@@ -74,7 +81,12 @@ public sealed partial class MainWindow : Window
         Avatar.Source = _avatarColor;
         Root.Loaded += async (_, _) =>
         {
-            if (Root.XamlRoot is { } xamlRoot) xamlRoot.Changed += (_, _) => UpdateTitleBarRegions();
+            if (Root.XamlRoot is { } xamlRoot && !ReferenceEquals(_rootXamlRoot, xamlRoot))
+            {
+                if (_rootXamlRoot is not null) _rootXamlRoot.Changed -= OnRootXamlChanged;
+                _rootXamlRoot = xamlRoot;
+                _rootXamlRoot.Changed += OnRootXamlChanged;
+            }
             UpdateTitleBarRegions();
             await LoadNavigationAvatar();
         };
@@ -87,7 +99,9 @@ public sealed partial class MainWindow : Window
             _closing = true;
             _windowSaveTimer.Stop();
             Root.ActualThemeChanged -= Root_ActualThemeChanged;
-            _load?.Cancel(); DismissPlayer(false);
+            if (_rootXamlRoot is not null) { _rootXamlRoot.Changed -= OnRootXamlChanged; _rootXamlRoot = null; }
+            _load?.Cancel(); _load?.Dispose(); _load = null;
+            DismissPlayer(false);
             if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) _uiSettings.AnimationsEnabledChanged -= AnimationsEnabledChanged;
             _ambient.Dispose();
             _transitions.Dispose();
@@ -106,14 +120,14 @@ public sealed partial class MainWindow : Window
         Navigate(route == "player" ? "home" : route);
         if (route == "player") Root.Loaded += (_, _) => PresentPlayer(DemoCatalog.All[4] with { Progress = 12 });
         Root.ActualThemeChanged += Root_ActualThemeChanged;
-        TitleBar.SizeChanged += (_, _) => UpdateTitleBarRegions();
-        BackButton.SizeChanged += (_, _) => UpdateTitleBarRegions();
-        MainNavigation.SizeChanged += (_, _) => UpdateTitleBarRegions();
-        Root.SizeChanged += (_, _) => UpdateTitleBarRegions();
+        TitleBar.SizeChanged += (_, _) => ScheduleTitleBarRegionsUpdate();
+        BackButton.SizeChanged += (_, _) => ScheduleTitleBarRegionsUpdate();
+        MainNavigation.SizeChanged += (_, _) => ScheduleTitleBarRegionsUpdate();
+        Root.SizeChanged += (_, _) => ScheduleTitleBarRegionsUpdate();
         AppWindow.Changed += (_, args) =>
         {
             if (args.DidSizeChange || args.DidPresenterChange)
-                DispatcherQueue.TryEnqueue(UpdateTitleBarRegions);
+                ScheduleTitleBarRegionsUpdate();
             if (args.DidSizeChange || args.DidPositionChange || args.DidPresenterChange)
                 OnWindowPlacementChanged();
         };
@@ -168,10 +182,12 @@ public sealed partial class MainWindow : Window
         var restoreNavigationFocus = BackButton.FocusState != FocusState.Unfocused;
         if (_transitions.Content is { } current)
         {
-            if (previous == "library") _cachedPages["library"] = current;
-            if (!changedDetail && previous != route && (previous is "detail" or "detail-info")) _cachedDetailPages[previous] = (current, _detailPageEpisode);
+            if (previous == "library" && route is "detail" or "detail-info") _cachedPages["library"] = current;
+            if (!changedDetail && previous != route && (previous is "detail" or "detail-info") && (route is "detail" or "detail-info"))
+                _cachedDetailPages[previous] = (current, _model.SelectedEpisode);
         }
-        if (changedDetail || previous == route && (route is "detail" or "detail-info")) ClearDetailPages();
+        if (route is not ("library" or "detail" or "detail-info")) _cachedPages.Remove("library");
+        if (changedDetail || route is not ("detail" or "detail-info") || previous == route && (route is "detail" or "detail-info")) ClearDetailPages();
         _detailPageMediaId = _model.SelectedMedia.Id;
         _navigating = true;
         if (previous != route && (route.StartsWith("viewing:resources") || route == "viewing:downloads") && _moviePilotOrigins.GetValueOrDefault(previous) != route) _moviePilotOrigins[route] = previous;
@@ -209,9 +225,20 @@ public sealed partial class MainWindow : Window
         if (route.StartsWith("settings:文件媒体库:")) PageTitle.Text = "文件媒体库管理";
         if (serverConnectionPage) PageTitle.Text = "OcPlayer";
         if (route.StartsWith("viewing:")) PageTitle.Text = "观影空间";
+        UIElement? reusedDetail = null;
+        if (detailFlip && _cachedDetailPages.TryGetValue(route, out var detailPage))
+        {
+            if (detailPage.Episode == _model.SelectedEpisode)
+                reusedDetail = detailPage.Page;
+            else if (detailPage.Page is DetailPageView detailView && detailView.CanRefresh(_model.SelectedMedia))
+            {
+                detailView.Refresh(_model.SelectedMedia);
+                reusedDetail = detailPage.Page;
+            }
+        }
         var page = serverConnectionPage ? ServerConnectionPage()
-            : route == "library" && previous is "detail" or "detail-info" && _cachedPages.TryGetValue("library",out var library) ? library
-            : detailFlip && _cachedDetailPages.TryGetValue(route, out var detailPage) && detailPage.Episode == _model.SelectedEpisode ? detailPage.Page
+            : route == "library" && previous is "detail" or "detail-info" && _cachedPages.TryGetValue("library", out var library) ? library
+            : reusedDetail is not null ? reusedDetail
             : route.StartsWith("settings:文件媒体库:") ? FileLibraryManagementPage(route[15..])
             : route == "settings:媒体来源" ? MediaSourcesPage()
             : route == "settings:服务器管理" ? ServerManagementPage()
@@ -227,7 +254,7 @@ public sealed partial class MainWindow : Window
         ApplyIntegrationHeader();
         _detailPageEpisode = _model.SelectedEpisode;
         _navigating = false;
-        DispatcherQueue.TryEnqueue(UpdateTitleBarRegions);
+        ScheduleTitleBarRegionsUpdate();
         if (!App.DemoMode && route == "library" && previous != "detail" && previous != "detail-info") LoadLibrary();
     }
     private void ClearDetailPages()
@@ -253,14 +280,14 @@ public sealed partial class MainWindow : Window
             {
                 _model.SelectedMedia = media with { Progress = watched ? 100 : 0, Played = watched,
                     Episodes = media.Episodes?.Select(x => x with { Progress = watched ? 100 : 0, Played = watched }).ToArray() };
-                Navigate(_model.Route);
+                RefreshPlaybackPage(_model.Route);
             }
             App.Core?.RefreshProgress();
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            if (!_closing && generation == _loadGeneration && _model.SelectedMedia.Id == media.Id) Navigate(_model.Route);
+            if (!_closing && generation == _loadGeneration && _model.SelectedMedia.Id == media.Id) RefreshPlaybackPage(_model.Route);
             Notify("无法更新观看状态：" + ex.Message);
         }
     }
@@ -277,13 +304,13 @@ public sealed partial class MainWindow : Window
             {
                 _model.SelectedMedia = _model.SelectedMedia with { Episodes = _model.SelectedMedia.Episodes?.Select(x =>
                     x.MediaId == episode.MediaId ? updated : x).ToArray() };
-                Navigate(_model.Route);
+                RefreshPlaybackPage(_model.Route);
             }
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            if (!_closing && generation == _loadGeneration && _model.SelectedMedia.Id == media.Id) Navigate(_model.Route);
+            if (!_closing && generation == _loadGeneration && _model.SelectedMedia.Id == media.Id) RefreshPlaybackPage(_model.Route);
             Notify("无法更新此集的观看状态：" + ex.Message);
         }
     }
@@ -330,6 +357,7 @@ public sealed partial class MainWindow : Window
         WindowRoot.RequestedTheme = ElementTheme.Dark;
         // Retain the actual page tree: selection and scroll position survive playback.
         Root.Visibility = Visibility.Collapsed;
+        _lastTitleBarRegions = null;
         SetTitleBar(_player.DragRegion);
         SetCaptionTheme();
         UpdateAmbientActivity();
@@ -372,13 +400,14 @@ public sealed partial class MainWindow : Window
                 curPresenter.PreferredMinimumWidth = minWidth;
                 curPresenter.PreferredMinimumHeight = minHeight;
             }
+            _lastTitleBarRegions = null;
             SetTitleBar(TitleBar);
             SetCaptionTheme();
             Root.UpdateLayout();
             UpdateTitleBarRegions();
             _focusBeforePlayback?.Focus(FocusState.Programmatic);
             UpdateAmbientActivity();
-            _coreEvents.Start();
+            if (!App.DemoMode) _coreEvents.Start();
             if (refresh) RefreshAfterPlayback();
         }
         _focusBeforePlayback = null;
@@ -423,8 +452,15 @@ public sealed partial class MainWindow : Window
         if (route is "detail" or "detail-info" && _transitions.Content is DetailPageView detail && detail.CanRefresh(_model.SelectedMedia))
         {
             detail.Refresh(_model.SelectedMedia);
-            foreach (var cached in _cachedDetailPages.Values)
-                if (cached.Page is DetailPageView other && other.CanRefresh(_model.SelectedMedia)) other.Refresh(_model.SelectedMedia);
+            foreach (var key in _cachedDetailPages.Keys.ToArray())
+            {
+                var cached = _cachedDetailPages[key];
+                if (cached.Page is DetailPageView other && other.CanRefresh(_model.SelectedMedia))
+                {
+                    other.Refresh(_model.SelectedMedia);
+                    _cachedDetailPages[key] = (cached.Page, _model.SelectedEpisode);
+                }
+            }
             _detailPageEpisode = _model.SelectedEpisode;
             PageTitle.Text = _model.SelectedMedia.Title;
             _ambient.Update();
@@ -497,6 +533,11 @@ public sealed partial class MainWindow : Window
                 ? await ImageDiskCache.Resolve(avatar, token)
                 : Path.Combine(AppContext.BaseDirectory, "Assets", "Demo", "avatar-nav.png");
             if (_closing || token.IsCancellationRequested || server != App.Core?.Server) return;
+            if (string.Equals(_loadedAvatarPath, path, StringComparison.OrdinalIgnoreCase) && _avatarGray is not null)
+            {
+                UpdateNavigationAvatar();
+                return;
+            }
             using var file = File.OpenRead(path);
             using var stream = file.AsRandomAccessStream();
             var decoder = await BitmapDecoder.CreateAsync(stream);
@@ -535,6 +576,7 @@ public sealed partial class MainWindow : Window
             }
             if (_closing || token.IsCancellationRequested || server != App.Core?.Server) return;
             _avatarGray = CreateAvatarBitmap(pixels, (int)edge);
+            _loadedAvatarPath = path;
             UpdateNavigationAvatar();
         }
         catch (Exception) { /* Keep the last avatar if an optional image decode is unavailable. */ }
@@ -591,7 +633,7 @@ public sealed partial class MainWindow : Window
         IntegrationSubtitle.Visibility = IntegrationSubtitle.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (show && _integrationPages.HeaderTitle is { } title) PageTitle.Text = title;
         _ambient.Update(resourceArtwork: show ? _integrationPages.HeaderBackdrop : null);
-        DispatcherQueue.TryEnqueue(UpdateTitleBarRegions);
+        ScheduleTitleBarRegionsUpdate();
     }
     private void ViewingMenu_Opening(object sender, object e)
     {
@@ -604,6 +646,20 @@ public sealed partial class MainWindow : Window
         try { if (App.DemoMode) Navigate("viewing"); else await _integrationPages.RefreshDashboard(); }
         finally { ViewingRefreshButton.IsEnabled = true; }
     }
+    private void OnRootXamlChanged(XamlRoot sender, XamlRootChangedEventArgs args) => ScheduleTitleBarRegionsUpdate();
+    private void ScheduleTitleBarRegionsUpdate()
+    {
+        if (_closing || _titleBarUpdateQueued) return;
+        _titleBarUpdateQueued = true;
+        if (!DispatcherQueue.TryEnqueue(() =>
+        {
+            _titleBarUpdateQueued = false;
+            UpdateTitleBarRegions();
+        }))
+        {
+            _titleBarUpdateQueued = false;
+        }
+    }
     private void UpdateTitleBarRegions()
     {
         if (_closing || Root.XamlRoot is not { } xamlRoot) return;
@@ -612,34 +668,55 @@ public sealed partial class MainWindow : Window
         if (AppWindow.Presenter is OverlappedPresenter presenter && presenter.State == OverlappedPresenterState.Restored)
         {
             var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-            presenter.PreferredMinimumWidth = Math.Min(area.Width, (int)Math.Round(1062 * scale));
-            presenter.PreferredMinimumHeight = Math.Min(area.Height, (int)Math.Round(640 * scale));
+            var minW = Math.Min(area.Width, (int)Math.Round(1062 * scale));
+            var minH = Math.Min(area.Height, (int)Math.Round(640 * scale));
+            if (presenter.PreferredMinimumWidth != minW) presenter.PreferredMinimumWidth = minW;
+            if (presenter.PreferredMinimumHeight != minH) presenter.PreferredMinimumHeight = minH;
         }
         // AppWindow metrics are physical pixels; XAML layout uses logical pixels.
         // Keep content and native caption buttons on the same vertical center,
         // and reserve the real caption width across DPI and presenter changes.
         var titleBar = AppWindow.TitleBar;
-        if (titleBar.Height > 0) TitleBarRow.Height = new GridLength(titleBar.Height / scale);
-        _pageLayout.HeaderHeight = TitleBarRow.Height.Value;
+        if (titleBar.Height > 0)
+        {
+            var rowHeight = titleBar.Height / scale;
+            if (!(Math.Abs(TitleBarRow.Height.Value - rowHeight) <= 0.01)) TitleBarRow.Height = new GridLength(rowHeight);
+        }
+        if (!(Math.Abs(_pageLayout.HeaderHeight - TitleBarRow.Height.Value) <= 0.01))
+            _pageLayout.HeaderHeight = TitleBarRow.Height.Value;
         // Match one native caption button: full title-bar height, no inset or
         // rounded hover surface. RightInset covers the three caption buttons.
-        BackButton.Width = titleBar.RightInset > 0 ? titleBar.RightInset / (3 * scale) : 46;
-        BackButton.Height = TitleBarRow.Height.Value;
-        TitleBar.Margin = new Thickness((BackButton.Visibility == Visibility.Visible ? 0 : 18) + titleBar.LeftInset / scale,
+        var backWidth = titleBar.RightInset > 0 ? titleBar.RightInset / (3 * scale) : 46;
+        if (!(Math.Abs(BackButton.Width - backWidth) <= 0.01)) BackButton.Width = backWidth;
+        if (!(Math.Abs(BackButton.Height - TitleBarRow.Height.Value) <= 0.01)) BackButton.Height = TitleBarRow.Height.Value;
+        var targetMargin = new Thickness((BackButton.Visibility == Visibility.Visible ? 0 : 18) + titleBar.LeftInset / scale,
             0, 10 + titleBar.RightInset / scale, 0);
+        if (!(Math.Abs(TitleBar.Margin.Left - targetMargin.Left) <= 0.01) || !(Math.Abs(TitleBar.Margin.Right - targetMargin.Right) <= 0.01))
+            TitleBar.Margin = targetMargin;
         RectInt32 Bounds(FrameworkElement element)
         {
             var point = element.TransformToVisual(Root).TransformPoint(new global::Windows.Foundation.Point());
             return new RectInt32((int)(point.X * scale), (int)(point.Y * scale), (int)(element.ActualWidth * scale), (int)(element.ActualHeight * scale));
         }
         var availableHeaderWidth = Root.ActualWidth;
-        if (IntegrationHeaderTrailing.Content is AutoSuggestBox search) search.Width = availableHeaderWidth < 800 ? 170 : 280;
-        GlobalSearch.Width = availableHeaderWidth < 1080 ? (availableHeaderWidth < 920 ? 160 : 200) : 280;
-        PageTitle.MaxWidth = availableHeaderWidth < 800 ? 160 : (availableHeaderWidth < 1000 ? 200 : 280);
-        AccountLabel.MaxWidth = availableHeaderWidth < 1000 ? 180 : 260;
-        IntegrationSubtitle.MaxWidth = PageTitle.MaxWidth;
+        if (IntegrationHeaderTrailing.Content is AutoSuggestBox search)
+        {
+            var searchW = availableHeaderWidth < 800 ? 170d : 280d;
+            if (!(Math.Abs(search.Width - searchW) <= 0.01)) search.Width = searchW;
+        }
+        var globalSearchW = availableHeaderWidth < 1080 ? (availableHeaderWidth < 920 ? 160d : 200d) : 280d;
+        if (!(Math.Abs(GlobalSearch.Width - globalSearchW) <= 0.01)) GlobalSearch.Width = globalSearchW;
+        var pageTitleMax = availableHeaderWidth < 800 ? 160d : (availableHeaderWidth < 1000 ? 200d : 280d);
+        if (!(Math.Abs(PageTitle.MaxWidth - pageTitleMax) <= 0.01)) PageTitle.MaxWidth = pageTitleMax;
+        var accountMax = availableHeaderWidth < 1000 ? 180d : 260d;
+        if (!(Math.Abs(AccountLabel.MaxWidth - accountMax) <= 0.01)) AccountLabel.MaxWidth = accountMax;
+        if (!(Math.Abs(IntegrationSubtitle.MaxWidth - pageTitleMax) <= 0.01)) IntegrationSubtitle.MaxWidth = pageTitleMax;
         var regions = new FrameworkElement[] { NavGroup, BackButton, SortButton, ServerButton, HeaderActions, ViewingActions, IntegrationHeaderLeading, IntegrationHeaderTrailing }.Where(x => x.Visibility == Visibility.Visible && x.ActualWidth > 0).Select(Bounds).ToArray();
-        InputNonClientPointerSource.GetForWindowId(AppWindow.Id).SetRegionRects(NonClientRegionKind.Passthrough, regions);
+        if (_lastTitleBarRegions is null || !_lastTitleBarRegions.SequenceEqual(regions))
+        {
+            _lastTitleBarRegions = regions;
+            InputNonClientPointerSource.GetForWindowId(AppWindow.Id).SetRegionRects(NonClientRegionKind.Passthrough, regions);
+        }
     }
     private void Back_Click(object sender, RoutedEventArgs e) => Navigate(_model.Route == "detail-info" ? "detail" : _model.Route == "detail" ? _detailOrigin : _model.Route.StartsWith("settings:") ? "settings" : _model.Route.StartsWith("viewing:resources") || _model.Route == "viewing:downloads" ? _moviePilotOrigins.GetValueOrDefault(_model.Route, "viewing:moviepilot") : _model.Route.StartsWith("viewing:") ? "viewing" : "home");
     private void GlobalSearch_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs e)
@@ -903,7 +980,7 @@ public sealed partial class MainWindow : Window
         return new ServerConnectionView(App.Core!, async server =>
         {
             if (_closing) return;
-            await ActivateServer(server);
+            await ActivateServer(server, refreshHome: false);
             Notify($"已连接 {server.Profile.DisplayName}，读取到 {server.Libraries.Count} 个媒体库。" + (server.HomeWarning is { } warning ? " " + warning : ""));
         }, () =>
         {
@@ -912,10 +989,10 @@ public sealed partial class MainWindow : Window
     }
     private void DisconnectServer()
     {
-        _switchServer?.Cancel(); _avatarLoad?.Cancel();
+        _switchServer?.Cancel(); _networkDebounce?.Cancel(); _avatarLoad?.Cancel(); _loadedAvatarPath = null;
         try
         {
-            DismissPlayer(false); App.Core?.DisconnectServer(); BeginLoad(); _model.LibraryId = null; _model.ServerItems = null; _model.Watched.Clear(); _cachedPages.Clear(); UpdateServerLabel(); Navigate("home"); Notify("已断开服务器连接。可以连接其它服务器，或打开本地文件。");
+            DismissPlayer(false); App.Core?.DisconnectServer(); BeginLoad(); _model.LibraryId = null; _model.ServerItems = null; _model.Watched.Clear(); _model.SeasonSelection.Clear(); _cachedPages.Clear(); ClearDetailPages(); _libraryQueryKey = null; UpdateServerLabel(); Navigate("home"); Notify("已断开服务器连接。可以连接其它服务器，或打开本地文件。");
         }
         catch (Exception ex) { Notify("断开连接失败：" + ex.Message); }
     }

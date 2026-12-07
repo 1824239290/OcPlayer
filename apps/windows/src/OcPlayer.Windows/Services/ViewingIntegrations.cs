@@ -215,7 +215,7 @@ internal sealed partial class ViewingIntegrations
             if (offsets.Count > 0)
             {
                 // 首页拿到 total 后并发补齐剩余页；页数按首页条数推算，超出 512 页时保留已取部分。
-                var gate = new SemaphoreSlim(PageConcurrency);
+                using var gate = new SemaphoreSlim(PageConcurrency);
                 var pages = await Task.WhenAll(offsets.Select(async offset =>
                 {
                     await gate.WaitAsync(token);
@@ -247,8 +247,26 @@ internal static class Json
     public static JsonElement[] OptionalItems(JsonElement value) => value.ValueKind == JsonValueKind.Array ? value.EnumerateArray().Select(x => x.Clone()).ToArray() : [];
     public static JsonElement Get(JsonElement value, string key) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(key, out var found) ? found : default;
     public static string Text(JsonElement value, string key) => Get(value, key) is var item && item.ValueKind is JsonValueKind.String or JsonValueKind.Number ? item.ToString() : "";
-    public static string First(JsonElement value, params string[] keys) => keys.Select(key => Text(value, key)).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x)) ?? "";
-    public static double Number(JsonElement value, string key, double fallback = 0) => double.TryParse(Text(value, key), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var n) && double.IsFinite(n) ? n : fallback;
+    public static string First(JsonElement value, params string[] keys)
+    {
+        foreach (var key in keys)
+        {
+            var text = Text(value, key);
+            if (!string.IsNullOrWhiteSpace(text)) return text;
+        }
+        return "";
+    }
+    public static double Number(JsonElement value, string key, double fallback = 0)
+    {
+        var item = Get(value, key);
+        if (item.ValueKind == JsonValueKind.Number)
+            return item.TryGetDouble(out var num) && double.IsFinite(num) ? num : fallback;
+        if (item.ValueKind == JsonValueKind.String
+            && double.TryParse(item.GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsed)
+            && double.IsFinite(parsed))
+            return parsed;
+        return fallback;
+    }
     public static JsonElement[] Items(JsonElement value)
     {
         if (value.ValueKind == JsonValueKind.Array) return value.EnumerateArray().Select(x => x.Clone()).ToArray();
