@@ -89,7 +89,10 @@ struct DetailView: View {
 
     init(item: MediaItem) {
         self.item = item
-        _model = State(initialValue: DetailViewModel(item: item))
+        _model = State(initialValue: DetailViewModel(
+            item: item,
+            heroOrientation: DetailHeroOrientation.currentDeviceDefault
+        ))
     }
 
     #if !os(macOS)

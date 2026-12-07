@@ -19,15 +19,16 @@ extension AppModel {
         return task
     }
 
-    /// 点击时预取详情实际使用的高分辨率档，来源与详情解析共用同一策略。
+    /// 点击时预取详情实际使用的高分辨率档，来源与画幅方向和详情解析共用同一策略。
     private func prewarmDetailBackdrop(for item: MediaItem) {
         guard let server else { return }
         let policy = tmdbImagePolicy
+        let orientation = DetailHeroOrientation.currentDeviceDefault
         Task {
             let overlay = await tmdbOverlay(for: item)
             let target = DetailBackdropSource.resolve(
                 item: item, server: server, overlay: overlay, policy: policy,
-                width: DetailAmbienceImage.artURLWidth
+                width: DetailAmbienceImage.artURLWidth, orientation: orientation
             )
             guard let url = target.url else { return }
             _ = try? await ImagePipeline.shared.load(

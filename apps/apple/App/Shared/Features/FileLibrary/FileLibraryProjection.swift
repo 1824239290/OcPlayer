@@ -207,6 +207,7 @@ enum FileLibraryProjection {
                 cast: cast(meta),
                 imdbID: string(meta, "imdb_id"),
                 posterPath: string(meta, "poster_path"),
+                textlessPosterPath: string(meta, "textless_poster_path"),
                 backdropPath: string(meta, "backdrop_path")
             )
         case .series:
@@ -223,6 +224,7 @@ enum FileLibraryProjection {
                 cast: cast(meta),
                 imdbID: string(meta, "imdb_id"),
                 posterPath: string(meta, "poster_path"),
+                textlessPosterPath: string(meta, "textless_poster_path"),
                 backdropPath: string(meta, "backdrop_path")
             )
         case .season:

@@ -53,6 +53,9 @@ public struct TMDbEntity: Sendable, Equatable, Codable {
     public var originalTitle: String?
     public var overview: String?
     public var posterPath: String?
+    /// TMDB `images.posters` 中精选的无字竖版海报（`iso_639_1 == null`）。
+    /// 供手机端全屏竖版详情页使用，避免海报自带标题与 ClearLogo 重叠；老缓存解码为 nil。
+    public var textlessPosterPath: String?
     public var backdropPath: String?
     public var voteAverage: Double?
     public var genres: [String]
@@ -81,6 +84,7 @@ public struct TMDbEntity: Sendable, Equatable, Codable {
         originalTitle: String? = nil,
         overview: String? = nil,
         posterPath: String? = nil,
+        textlessPosterPath: String? = nil,
         backdropPath: String? = nil,
         voteAverage: Double? = nil,
         genres: [String] = [],
@@ -97,6 +101,7 @@ public struct TMDbEntity: Sendable, Equatable, Codable {
         self.originalTitle = originalTitle
         self.overview = overview
         self.posterPath = posterPath
+        self.textlessPosterPath = textlessPosterPath
         self.backdropPath = backdropPath
         self.voteAverage = voteAverage
         self.genres = genres
@@ -112,7 +117,7 @@ public struct TMDbEntity: Sendable, Equatable, Codable {
     public var hasDisplayableContent: Bool {
         let hasTitle = !(title ?? "").isEmpty
         let hasOverview = !(overview ?? "").isEmpty
-        return hasTitle || hasOverview || posterPath != nil || backdropPath != nil
+        return hasTitle || hasOverview || posterPath != nil || textlessPosterPath != nil || backdropPath != nil
     }
 }
 
@@ -286,9 +291,19 @@ public enum TMDbImageSize: String, Sendable, CaseIterable {
         }
     }
 
+    /// TMDB `/configuration` 声明的竖版海报档位（不含仅适用于 backdrop 的 `w1280`）。
+    private static let posterSizedCases: [TMDbImageSize] = [.w92, .w154, .w185, .w342, .w500, .w780]
+
     static func nearest(to width: Int) -> TMDbImageSize {
-        let sized = allCases.filter { $0 != .original }
-        guard let best = sized
+        nearest(to: width, from: allCases.filter { $0 != .original })
+    }
+
+    static func nearestPoster(to width: Int) -> TMDbImageSize {
+        nearest(to: width, from: posterSizedCases)
+    }
+
+    private static func nearest(to width: Int, from candidates: [TMDbImageSize]) -> TMDbImageSize {
+        guard let best = candidates
             .compactMap({ size -> (TMDbImageSize, Int)? in size.width.map { (size, $0) } })
             .filter({ $0.1 >= width })
             .min(by: { $0.1 < $1.1 })

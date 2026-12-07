@@ -515,10 +515,15 @@ struct DetailPageArt: View {
         .clipped()
     }
 
+    /// 竖版海报顶部对齐，保证清晰上半区不裁掉人物头部；横版剧照维持居中裁切。
+    private var imageAlignment: Alignment {
+        vertical ? .top : .center
+    }
+
     private var sharpImage: some View {
         Image(platform: image).resizable()
             .aspectRatio(contentMode: .fill)
-            .frame(width: viewport.width, height: viewport.height)
+            .frame(width: viewport.width, height: viewport.height, alignment: imageAlignment)
             .clipped()
     }
 
@@ -526,7 +531,7 @@ struct DetailPageArt: View {
     private var blurBlock: some View {
         Image(platform: image).resizable()
             .aspectRatio(contentMode: .fill)
-            .frame(width: viewport.width, height: viewport.height)
+            .frame(width: viewport.width, height: viewport.height, alignment: imageAlignment)
             .scaleEffect(1.15)
             .blur(radius: 30)
             .saturation(1.02)
