@@ -347,9 +347,8 @@ impl<T: ocp_http::HttpTransport> TmdbClient<T> {
                     primary.name = primary.name.or(other.name);
                     primary.overview = primary.overview.or(other.overview);
                     primary.poster_path = primary.poster_path.or(other.poster_path);
-                    primary.textless_poster_path = primary
-                        .textless_poster_path
-                        .or(other.textless_poster_path);
+                    primary.textless_poster_path =
+                        primary.textless_poster_path.or(other.textless_poster_path);
                     primary.backdrop_path = primary.backdrop_path.or(other.backdrop_path);
                     primary.content_rating = primary.content_rating.or(other.content_rating);
                 }
