@@ -177,9 +177,12 @@ public struct TMDbClient: Sendable {
                 try await rust.entity(id: id, type: mediaType, key: key, endpoint: endpoint, language: language)
             }
         }
+        let queryItems = [
+            URLQueryItem(name: "append_to_response", value: Self.appendToResponse),
+            URLQueryItem(name: "include_image_language", value: TMDbLanguage.imageLanguageFilter(for: language)),
+        ]
         var primary = try TMDbDecoding.entity(
-            try await get(path: path, language: language,
-                          extraQuery: [URLQueryItem(name: "append_to_response", value: Self.appendToResponse)]),
+            try await get(path: path, language: language, extraQuery: queryItems),
             mediaType: mediaType)
 
         // 关键字段缺翻译（TMDB 返回空串）时，用回退语言补一次。
@@ -189,6 +192,7 @@ public struct TMDbClient: Sendable {
             if fallback != language,
                let secondary = try? await get(path: path, language: fallback, extraQuery: [
                    URLQueryItem(name: "append_to_response", value: Self.appendToResponse),
+                   URLQueryItem(name: "include_image_language", value: TMDbLanguage.imageLanguageFilter(for: fallback)),
                ]) {
                 let other = try? TMDbDecoding.entity(secondary, mediaType: mediaType)
                 // 逐字段回退：主语言非空即用主语言（**不能整包替换**——
@@ -196,6 +200,7 @@ public struct TMDbClient: Sendable {
                 primary.title = TMDbLanguage.pick(primary.title, other?.title)
                 primary.overview = TMDbLanguage.pick(primary.overview, other?.overview)
                 primary.posterPath = primary.posterPath ?? other?.posterPath
+                primary.textlessPosterPath = primary.textlessPosterPath ?? other?.textlessPosterPath
                 primary.backdropPath = primary.backdropPath ?? other?.backdropPath
                 primary.contentRating = primary.contentRating ?? other?.contentRating
             }
@@ -265,6 +270,22 @@ enum TMDbLanguage {
         (title ?? "").isEmpty || (overview ?? "").isEmpty
     }
 
+    /// 拼 `include_image_language` 参数，让 `images.posters` 同时带回无字竖图（`null`）。
+    static func imageLanguageFilter(for language: String) -> String {
+        var langs = ["null"]
+        let primary = language
+            .split(whereSeparator: { $0 == "-" || $0 == "_" })
+            .first
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
+        if !primary.isEmpty, primary != "null" {
+            langs.append(primary)
+        }
+        if !langs.contains("en") {
+            langs.append("en")
+        }
+        return langs.joined(separator: ",")
+    }
+
     /// 逐字段回退：**主语言非空即用主语言**。
     ///
     /// TMDB 用空串表示「这门语言没这个字段」，所以判定必须是「非空」而不是「非 nil」——
@@ -293,6 +314,7 @@ enum TMDbDecoding {
             originalTitle: mediaType == .movie ? raw.string("original_title") : raw.string("original_name"),
             overview: raw.string("overview"),
             posterPath: raw.string("poster_path"),
+            textlessPosterPath: textlessPosterPath(from: raw),
             backdropPath: raw.string("backdrop_path"),
             voteAverage: raw.double("vote_average"),
             genres: (raw.array("genres") ?? []).compactMap { $0.string("name") },
@@ -343,6 +365,54 @@ enum TMDbDecoding {
                 year: year(from: dateString),
                 popularity: item.double("popularity"))
         }
+    }
+
+    /// 从 `images.posters` 里挑出最高质量的无字竖版海报（`iso_639_1 == null`）。
+    /// 规则与 Rust Core (`ocp-tmdb::select_textless_poster`) 逐项对齐。
+    static func textlessPosterPath(from raw: JSONObject) -> String? {
+        guard let posters = raw["images"]?.array("posters"), !posters.isEmpty else { return nil }
+        struct Candidate {
+            let hasFullWidth: Bool
+            let voteAverage: Double
+            let voteCount: Int
+            let width: Int
+            let path: String
+
+            func outranks(_ other: Candidate) -> Bool {
+                if hasFullWidth != other.hasFullWidth { return hasFullWidth }
+                if voteAverage != other.voteAverage { return voteAverage > other.voteAverage }
+                if voteCount != other.voteCount { return voteCount > other.voteCount }
+                return width > other.width
+            }
+        }
+        var best: Candidate?
+        for entry in posters {
+            if let lang = entry.string("iso_639_1"),
+               !lang.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                continue
+            }
+            guard let path = entry.string("file_path"), path.hasPrefix("/") else { continue }
+            let width = entry.int("width")
+            let height = entry.int("height")
+            let aspect: Double? = entry.double("aspect_ratio") ?? {
+                guard let width, let height, width > 0, height > 0 else { return nil }
+                return Double(width) / Double(height)
+            }()
+            if let aspect, aspect <= 0 || aspect >= 1 { continue }
+            let candidate = Candidate(
+                hasFullWidth: width.map { $0 >= 600 } ?? true,
+                voteAverage: entry.double("vote_average") ?? 0,
+                voteCount: entry.int("vote_count") ?? 0,
+                width: width ?? 0,
+                path: path
+            )
+            if let current = best {
+                if candidate.outranks(current) { best = candidate }
+            } else {
+                best = candidate
+            }
+        }
+        return best?.path
     }
 
     private static func cast(from raw: JSONObject) -> [CastMember] {

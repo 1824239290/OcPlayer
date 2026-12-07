@@ -102,6 +102,8 @@ final class DetailViewModel {
 
     /// 本次访问的进页快照与已就绪条目图；视图只消费已解码像素。
     let backdropArtwork: DetailBackdropArtwork
+    /// 头图画幅方向：桌面/iPad 宽屏取横版剧照，iPhone 竖屏取竖版海报。
+    let heroOrientation: DetailHeroOrientation
 
     var shown: MediaItem { detail ?? item }
 
@@ -144,10 +146,15 @@ final class DetailViewModel {
     @ObservationIgnored
     private var backdropLatch = BackdropSourceLatch()
 
-    /// 解析完成后首个非空来源；只由解析及数据落地时的锁定函数写入。
+    /// 解析完成后首个非空横版背景来源；只由解析及数据落地时的锁定函数写入。
     /// `backdropTarget(width:)` 只读，不能在 SwiftUI body 求值时改状态。
     @ObservationIgnored
     private var lockedBackdropTargets: [Int: BackdropSourceLatch.Target] = [:]
+
+    /// 竖屏头图（iPhone）锁定槽位；与横版 `lockedBackdropTargets` 分开，
+    /// 避免 16:9 电影正片缩略卡错拿到竖版海报。
+    @ObservationIgnored
+    private var lockedPortraitHeroTargets: [Int: BackdropSourceLatch.Target] = [:]
 
     /// `backdropTarget` 会被视图按这些宽度档取值；解析时一次性全部锁好。
     private static let backdropWidthBuckets: [Int] = {
@@ -309,32 +316,61 @@ final class DetailViewModel {
         return (url, nil)
     }
 
-    /// 本次访问锁定的背景来源。先读本机 TMDB 缓存，再锁定第一张非空图；
-    /// 后续详情、TMDB 或合集成员补齐可补锁空档，但不能替换已锁定来源。
-    /// 此函数保持纯读取，图片加载和像素提交由 `backdropArtwork` 负责。
+    /// 本次访问锁定的横版背景来源（供 PC/iPad 头图与 16:9 电影正片卡使用）。
+    /// 先读本机 TMDB 缓存，再锁定第一张非空图；后续补齐可填补空档，不替换已锁定来源。
     func backdropTarget(width: Int) -> (url: URL?, authHeader: String?) {
-        // 解析前不发出条目图；视图延续已冻结的入场快照。
-        guard backdropLatch.isResolved else { return (nil, nil) }
-        // 解析完成后读缓存；缓存未命中时**只算不写**。
-        if let cached = lockedBackdropTargets[width] {
-            return (cached.url, cached.authHeader)
-        }
-        return resolveBackdropTarget(width: width)
+        let target = landscapeBackdropTarget(width: width)
+        return (target.url, target.authHeader)
     }
 
-    /// 真正的取图规则（未加锁定）。`backdropTarget` 是它的带锁定版本。
-    private func resolveBackdropTarget(width: Int) -> (url: URL?, authHeader: String?) {
-        let target = DetailBackdropSource.resolve(
+    /// 本次访问锁定的详情页头图目标：
+    /// - `.landscape`（PC / iPad）：与 `backdropTarget(width:)` 同源；
+    /// - `.portrait`（iPhone）：无字竖版海报 → 常规竖版海报 → 合集成员竖版海报 → 横版背景兜底。
+    func heroArtworkTarget(width: Int) -> BackdropSourceLatch.Target {
+        guard backdropLatch.isResolved else { return BackdropSourceLatch.Target(url: nil, authHeader: nil) }
+        if heroOrientation == .portrait {
+            if let cached = lockedPortraitHeroTargets[width] {
+                return cached
+            }
+            return resolvePortraitHeroTarget(width: width)
+        }
+        return landscapeBackdropTarget(width: width)
+    }
+
+    private func landscapeBackdropTarget(width: Int) -> BackdropSourceLatch.Target {
+        // 解析前不发出条目图；视图延续已冻结的入场快照。
+        guard backdropLatch.isResolved else { return BackdropSourceLatch.Target(url: nil, authHeader: nil) }
+        // 解析完成后读缓存；缓存未命中时**只算不写**。
+        if let cached = lockedBackdropTargets[width] {
+            return cached
+        }
+        return resolveLandscapeBackdropTarget(width: width)
+    }
+
+    /// 横版背景图取图规则（未加锁定）。
+    private func resolveLandscapeBackdropTarget(width: Int) -> BackdropSourceLatch.Target {
+        let target = DetailBackdropSource.resolveLandscape(
             item: shown, server: app?.server, overlay: tmdbOverlay,
             policy: app?.tmdbImagePolicy ?? TMDbImagePolicy(), width: width
         )
-        if target.url != nil { return (target.url, target.authHeader) }
+        if target.url != nil { return target }
         // 合集专用兜底：服务端与 TMDB 都没有背景图时，用**第一个成员的背景图**。
         // 合集本身在服务端就是没有图的容器（实测 `ImageTags: {}`），而它的成员是正常
         // 电影、海报背景一应俱全 —— jellyfin-web 对合集卡也是这么做的（拿子项的图顶上）。
         // 只在合集上生效：电影/剧集缺背景图时不该擅自拿别人的图。
-        let fallback = collectionBackdropFallback(width: width)
-        return (fallback.url, fallback.authHeader)
+        return collectionBackdropFallback(width: width)
+    }
+
+    /// 竖版头图取图规则（未加锁定）：自身/TMDB 竖版海报 → 合集成员竖版海报 → 横版背景兜底。
+    private func resolvePortraitHeroTarget(width: Int) -> BackdropSourceLatch.Target {
+        let portrait = DetailBackdropSource.resolvePortrait(
+            item: shown, server: app?.server, overlay: tmdbOverlay,
+            policy: app?.tmdbImagePolicy ?? TMDbImagePolicy(), width: width
+        )
+        if portrait.url != nil { return portrait }
+        let memberPoster = collectionPosterFallback(width: width)
+        if memberPoster.url != nil { return memberPoster }
+        return resolveLandscapeBackdropTarget(width: width)
     }
 
     /// 在详情内容落地前读取本机 TMDB 缓存（无网络），随后开放来源锁定。
@@ -353,22 +389,42 @@ final class DetailViewModel {
     /// 已锁档位不覆盖；列表缺 tag、迟到详情和合集成员均遵守同一规则。
     private func lockBackdropTargetsIfNeeded() {
         guard backdropLatch.isResolved else { return }
-        for width in Self.backdropWidthBuckets where lockedBackdropTargets[width] == nil {
-            let resolved = resolveBackdropTarget(width: width)
-            // 只锁非空：算不出图时留给下一个时点（详情落地 / TMDB 补齐）。
-            guard resolved.url != nil else { continue }
-            lockedBackdropTargets[width] = BackdropSourceLatch.Target(
-                url: resolved.url, authHeader: resolved.authHeader, cacheScope: app?.activeImageCacheScope
-            )
+        for width in Self.backdropWidthBuckets {
+            if lockedBackdropTargets[width] == nil {
+                let resolved = resolveLandscapeBackdropTarget(width: width)
+                if resolved.url != nil {
+                    lockedBackdropTargets[width] = resolved
+                }
+            }
+            if heroOrientation == .portrait, lockedPortraitHeroTargets[width] == nil {
+                let resolved = resolvePortraitHeroTarget(width: width)
+                if resolved.url != nil {
+                    lockedPortraitHeroTargets[width] = resolved
+                }
+            }
         }
     }
 
-    /// 合集背景兜底：第一个**带背景图**的成员。非合集 / 没有这样的成员时返回 nil。
-    private func collectionBackdropFallback(width: Int) -> (url: URL?, authHeader: String?) {
+    /// 合集横版背景兜底：第一个**带背景图**的成员。非合集 / 没有这样的成员时返回空目标。
+    private func collectionBackdropFallback(width: Int) -> BackdropSourceLatch.Target {
         guard shown.kind == .boxSet,
               let member = collectionMembers.first(where: { $0.backdropImageTag != nil })
-        else { return (nil, nil) }
-        return member.imageTarget(app?.server, kind: .backdrop, width: width)
+        else { return BackdropSourceLatch.Target(url: nil, authHeader: nil) }
+        let target = member.imageTarget(app?.server, kind: .backdrop, width: width)
+        return BackdropSourceLatch.Target(
+            url: target.url, authHeader: target.authHeader, cacheScope: app?.activeImageCacheScope
+        )
+    }
+
+    /// 合集竖版封面兜底：第一个**带主海报**的成员。非合集 / 没有这样的成员时返回空目标。
+    private func collectionPosterFallback(width: Int) -> BackdropSourceLatch.Target {
+        guard shown.kind == .boxSet,
+              let member = collectionMembers.first(where: { $0.primaryImageTag != nil })
+        else { return BackdropSourceLatch.Target(url: nil, authHeader: nil) }
+        let target = member.imageTarget(app?.server, kind: .primary, width: width)
+        return BackdropSourceLatch.Target(
+            url: target.url, authHeader: target.authHeader, cacheScope: app?.activeImageCacheScope
+        )
     }
 
     /// 这个页面有没有可用的背景图（决定详情页走「氛围布局」还是「老横幅布局」）。
@@ -397,8 +453,13 @@ final class DetailViewModel {
         return shown.homeStillImageTarget(app?.server, width: width)
     }
 
-    init(item: MediaItem, backdropArtwork: DetailBackdropArtwork = DetailBackdropArtwork()) {
+    init(
+        item: MediaItem,
+        heroOrientation: DetailHeroOrientation = .landscape,
+        backdropArtwork: DetailBackdropArtwork = DetailBackdropArtwork()
+    ) {
         self.item = item
+        self.heroOrientation = heroOrientation
         self.backdropArtwork = backdropArtwork
     }
 
@@ -697,10 +758,8 @@ final class DetailViewModel {
 
     /// 单次加载后提交像素。来源锁定与像素就绪是两个阶段，不把 URL 当作图片已显示。
     private func prepareBackdrop() {
-        let target = backdropTarget(width: DetailAmbienceImage.artURLWidth)
-        let snapshot = lockedBackdropTargets[DetailAmbienceImage.artURLWidth]
-            ?? .init(url: target.url, authHeader: target.authHeader, cacheScope: app?.activeImageCacheScope)
-        backdropArtwork.prepare(target: snapshot)
+        let target = heroArtworkTarget(width: DetailAmbienceImage.artURLWidth)
+        backdropArtwork.prepare(target: target)
     }
 
     /// 文件媒体库详情加载：全部从 `Library.sqlite` 永久索引与元数据快照投影，不进入 `Media.sqlite`。
@@ -998,6 +1057,7 @@ final class DetailViewModel {
     func reloadForMetadataChange() async {
         guard let app, app.activeFileSourceID != nil else { return }
         lockedBackdropTargets = [:]
+        lockedPortraitHeroTargets = [:]
         episodesBySeason = [:]
         await load()
     }

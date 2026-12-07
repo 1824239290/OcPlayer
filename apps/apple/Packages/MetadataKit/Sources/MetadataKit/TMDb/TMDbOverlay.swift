@@ -35,6 +35,8 @@ public struct TMDbOverlay: Sendable, Equatable {
 
     /// 图片**路径**（TMDB 的 `/xxx.jpg`）。取 URL 时按目标宽度映射档位。
     public var posterPath: String?
+    /// 无字竖版海报路径（手机端全屏竖版详情头图优先使用）。
+    public var textlessPosterPath: String?
     public var backdropPath: String?
 
     /// 该季的各集（**只有季叠加层才有**；电影/剧为空）。
@@ -60,6 +62,7 @@ public struct TMDbOverlay: Sendable, Equatable {
         cast: [CastMember] = [],
         imdbID: String? = nil,
         posterPath: String? = nil,
+        textlessPosterPath: String? = nil,
         backdropPath: String? = nil,
         episodes: [EpisodeEntry] = [],
         fetchedAt: Date = Date(),
@@ -76,6 +79,7 @@ public struct TMDbOverlay: Sendable, Equatable {
         self.cast = cast
         self.imdbID = imdbID
         self.posterPath = posterPath
+        self.textlessPosterPath = textlessPosterPath
         self.backdropPath = backdropPath
         self.episodes = episodes
         self.fetchedAt = fetchedAt
@@ -98,6 +102,7 @@ public struct TMDbOverlay: Sendable, Equatable {
         self.cast = entity.cast
         self.imdbID = entity.imdbID
         self.posterPath = entity.posterPath
+        self.textlessPosterPath = entity.textlessPosterPath
         self.backdropPath = entity.backdropPath
         self.episodes = []
         self.fetchedAt = fetchedAt
@@ -117,6 +122,7 @@ public struct TMDbOverlay: Sendable, Equatable {
         self.cast = []
         self.imdbID = nil
         self.posterPath = season.posterPath
+        self.textlessPosterPath = nil
         self.backdropPath = nil
         self.episodes = season.episodes
         self.fetchedAt = fetchedAt
@@ -311,8 +317,27 @@ public enum DisplayMetadata {
         // 调用点传 authHeader 时应对 TMDB URL 传 nil，否则会给 CDN 发无意义的凭证。
         return TMDbImageSize.url(
             path: overlay.posterPath,
-            size: TMDbImageSize.nearest(to: requestedWidth),
+            size: TMDbImageSize.nearestPoster(to: requestedWidth),
             endpoints: endpoints) ?? serverURL
+    }
+
+    /// 竖屏全屏封面 URL（手机端详情页用）：
+    /// - TMDB 优先（`policy.replacesExisting == true`）：无字竖版海报 → 常规 TMDB 竖版海报 → 服务端主海报；
+    /// - 保留服务端图（`policy.replacesExisting == false`）：服务端主海报 → TMDB 无字竖版海报 → 常规 TMDB 竖版海报。
+    public static func portraitHeroURL(
+        serverPosterURL: URL?,
+        overlay: TMDbOverlay?,
+        requestedWidth: Int,
+        policy: TMDbImagePolicy,
+        endpoints: TMDbEndpoints = TMDbEndpointSettings().endpoints
+    ) -> URL? {
+        if serverPosterURL != nil, !policy.replacesExisting { return serverPosterURL }
+        guard let overlay else { return serverPosterURL }
+        let size = TMDbImageSize.nearestPoster(to: requestedWidth)
+        if let clean = TMDbImageSize.url(path: overlay.textlessPosterPath, size: size, endpoints: endpoints) {
+            return clean
+        }
+        return TMDbImageSize.url(path: overlay.posterPath, size: size, endpoints: endpoints) ?? serverPosterURL
     }
 
     public static func backdropURL(

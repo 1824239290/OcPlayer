@@ -11,11 +11,12 @@ final class TMDbOverlayTests: XCTestCase {
         id: Int = 603, type: TMDbMediaType = .movie,
         title: String? = "黑客帝国", overview: String? = "TMDB 简介",
         genres: [String] = ["动作"], rating: Double? = 8.2,
-        cast: [CastMember] = [], poster: String? = "/p.jpg", backdrop: String? = "/b.jpg"
+        cast: [CastMember] = [], poster: String? = "/p.jpg",
+        textlessPoster: String? = nil, backdrop: String? = "/b.jpg"
     ) -> TMDbEntity {
         TMDbEntity(id: id, mediaType: type, title: title, originalTitle: "The Matrix",
-                   overview: overview, posterPath: poster, backdropPath: backdrop,
-                   voteAverage: rating, genres: genres, cast: cast)
+                   overview: overview, posterPath: poster, textlessPosterPath: textlessPoster,
+                   backdropPath: backdrop, voteAverage: rating, genres: genres, cast: cast)
     }
 
     private func overlay(
@@ -305,6 +306,36 @@ final class TMDbOverlayTests: XCTestCase {
         let url = DisplayMetadata.backdropURL(serverURL: nil, overlay: o, requestedWidth: 1600,
                                              policy: TMDbImagePolicy(), endpoints: .official)
         XCTAssertEqual(url?.absoluteString, "https://image.tmdb.org/t/p/original/b.jpg")
+    }
+
+    /// 竖屏全屏封面：默认（TMDB 优先）首选无字竖图 → 常规 TMDB 海报 → 服务端主海报；
+    /// 关闭顶替时保留服务端主海报，服务端缺图再回落 TMDB 无字竖图。
+    func testPortraitHeroPrefersTextlessPosterAndRespectsPolicy() {
+        let server = URL(string: "http://server/Items/x/Images/Primary?maxWidth=1600")!
+        let withTextless = overlay(entity: entity(poster: "/p.jpg", textlessPoster: "/clean.jpg"))
+        let withoutTextless = overlay(entity: entity(poster: "/p.jpg", textlessPoster: nil))
+
+        let preferred = DisplayMetadata.portraitHeroURL(
+            serverPosterURL: server, overlay: withTextless, requestedWidth: 1600,
+            policy: TMDbImagePolicy(replacesExisting: true), endpoints: .official)
+        XCTAssertEqual(preferred?.absoluteString, "https://image.tmdb.org/t/p/original/clean.jpg")
+
+        let fallbackToPoster = DisplayMetadata.portraitHeroURL(
+            serverPosterURL: server, overlay: withoutTextless, requestedWidth: 800,
+            policy: TMDbImagePolicy(replacesExisting: true), endpoints: .official)
+        XCTAssertEqual(fallbackToPoster?.absoluteString, "https://image.tmdb.org/t/p/original/p.jpg",
+                       "竖版海报超过 w780 应走 original，不拼仅支持 backdrop 的 w1280")
+
+        let keepServer = DisplayMetadata.portraitHeroURL(
+            serverPosterURL: server, overlay: withTextless, requestedWidth: 1600,
+            policy: TMDbImagePolicy(replacesExisting: false), endpoints: .official)
+        XCTAssertEqual(keepServer, server, "关闭 TMDB 顶替时应保留服务端精修海报")
+
+        let fillMissing = DisplayMetadata.portraitHeroURL(
+            serverPosterURL: nil, overlay: withTextless, requestedWidth: 1600,
+            policy: TMDbImagePolicy(replacesExisting: false), endpoints: .official)
+        XCTAssertEqual(fillMissing?.absoluteString, "https://image.tmdb.org/t/p/original/clean.jpg",
+                       "服务端缺图时即使只补缺也优先用无字竖图")
     }
 
     /// 识别 TMDB 图：决定要不要带服务端认证头（给 CDN 发 Jellyfin 凭证无意义且多送一处）。

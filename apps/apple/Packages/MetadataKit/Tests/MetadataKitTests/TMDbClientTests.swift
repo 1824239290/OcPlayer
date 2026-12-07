@@ -318,6 +318,42 @@ final class TMDbClientTests: XCTestCase {
         XCTAssertEqual(TMDbImageSize.nearest(to: 720), .w780)
         XCTAssertEqual(TMDbImageSize.nearest(to: 780), .w780)
         XCTAssertEqual(TMDbImageSize.nearest(to: 1600), .original, "超过最大档用原图")
+        // 海报档位不含 w1280（TMDB poster_sizes 最高为 w780，再往上直接原图）
+        XCTAssertEqual(TMDbImageSize.nearestPoster(to: 780), .w780)
+        XCTAssertEqual(TMDbImageSize.nearestPoster(to: 800), .original)
+        XCTAssertEqual(TMDbImageSize.nearestPoster(to: 1600), .original)
+    }
+
+    func testEntityRequestIncludesTextlessImageLanguageAndDecodesBestTextlessPoster() async throws {
+        var seenIncludeImageLanguage: String?
+        let client = makeClient { request in
+            seenIncludeImageLanguage = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "include_image_language" }?.value
+            return (200, Data(#"""
+            {
+              "id": 603,
+              "title": "黑客帝国",
+              "overview": "简介",
+              "poster_path": "/localized.jpg",
+              "backdrop_path": "/backdrop.jpg",
+              "images": {
+                "posters": [
+                  {"file_path": "/zh.jpg", "iso_639_1": "zh", "aspect_ratio": 0.667, "width": 2000, "height": 3000, "vote_average": 9.9, "vote_count": 100},
+                  {"file_path": "/wide.jpg", "iso_639_1": null, "aspect_ratio": 1.778, "width": 1920, "height": 1080, "vote_average": 9.5, "vote_count": 50},
+                  {"file_path": "/tiny.jpg", "iso_639_1": null, "aspect_ratio": 0.667, "width": 300, "height": 450, "vote_average": 9.0, "vote_count": 40},
+                  {"file_path": "/clean-a.jpg", "iso_639_1": null, "aspect_ratio": 0.667, "width": 1000, "height": 1500, "vote_average": 5.3, "vote_count": 12},
+                  {"file_path": "/clean-best.jpg", "iso_639_1": null, "aspect_ratio": 0.667, "width": 2000, "height": 3000, "vote_average": 5.4, "vote_count": 18}
+                ]
+              }
+            }
+            """#.utf8))
+        }
+
+        let entity = try await client.movie(id: 603, language: "zh-CN")
+
+        XCTAssertEqual(seenIncludeImageLanguage, "null,zh,en")
+        XCTAssertEqual(entity.posterPath, "/localized.jpg")
+        XCTAssertEqual(entity.textlessPosterPath, "/clean-best.jpg")
     }
 
     func testImageURLUsesPlaceholderFreeCDN() {

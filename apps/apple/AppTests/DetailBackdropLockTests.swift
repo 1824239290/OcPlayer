@@ -193,4 +193,110 @@ final class DetailBackdropLockTests: XCTestCase {
         XCTAssertNil(detailTagAtFirstCall,
                      "钩子位于第一行：此刻 detail 还没被本次内容改写，否则它看到的不是「上屏前」")
     }
+
+    // MARK: - 竖屏（iPhone）详情头图策略与隔离
+
+    /// 竖屏头图首选 TMDB 无字竖版海报，同时横版 `backdropTarget` 保持独立（供 16:9 电影正片卡使用）。
+    func testPortraitHeroPrefersTextlessPosterWhileKeepingLandscapeBackdropSeparate() async throws {
+        let (app, stub, store) = try await makeApp()
+        let tenant = TenantID(profile: stub.profile)
+        let item = MediaItem(
+            id: "m-portrait", name: "电影", kind: .movie,
+            primaryImageTag: "server-poster", backdropImageTag: "server-bd"
+        )
+        try await store.saveTMDbLink(
+            itemID: item.id, entityKey: .movie(603),
+            source: .providerID, confidence: 1.0, tenant: tenant
+        )
+        try await store.saveTMDbPayload(
+            .entity(TMDbEntity(
+                id: 603, mediaType: .movie, title: "黑客帝国",
+                posterPath: "/localized.jpg",
+                textlessPosterPath: "/clean-portrait.jpg",
+                backdropPath: "/landscape-bd.jpg"
+            )),
+            key: .movie(603), language: "zh-CN", lifetime: 3600
+        )
+
+        let model = DetailViewModel(item: item, heroOrientation: .portrait)
+        model.attach(app)
+        await model.resolveBackdropSource()
+
+        let hero = model.heroArtworkTarget(width: DetailAmbienceImage.artURLWidth)
+        XCTAssertTrue(hero.url?.absoluteString.hasSuffix("/original/clean-portrait.jpg") == true,
+                      "竖屏详情页应优先使用无字竖版海报，实际: \(hero.url?.absoluteString ?? "nil")")
+        XCTAssertNil(hero.authHeader, "TMDB 图免鉴权")
+        XCTAssertNil(hero.cacheScope, "TMDB 图缓存作用域应与点击预取一致为 nil")
+
+        let landscape = model.backdropTarget(width: 400)
+        XCTAssertTrue(landscape.url?.absoluteString.contains("/landscape-bd.jpg") == true,
+                      "横版 backdropTarget 应继续返回横图（供电影正片 16:9 缩略卡使用）")
+    }
+
+    /// 竖屏模式下无海报（如自拍视频）自动回落横版剧照；关闭 TMDB 顶替时保留服务端主海报。
+    func testPortraitHeroRespectsPolicyAndFallsBackToBackdropWhenNoPosterExists() async throws {
+        let (app, stub, store) = try await makeApp()
+        let tenant = TenantID(profile: stub.profile)
+
+        // 1) 关闭 TMDB 顶替：保留服务端主海报
+        app.tmdb.setReplaceImages(false)
+        let item = MediaItem(
+            id: "m-keep-server", name: "精修海报", kind: .movie,
+            primaryImageTag: "curated-primary", backdropImageTag: "server-bd"
+        )
+        try await store.saveTMDbLink(
+            itemID: item.id, entityKey: .movie(604),
+            source: .providerID, confidence: 1.0, tenant: tenant
+        )
+        try await store.saveTMDbPayload(
+            .entity(TMDbEntity(
+                id: 604, mediaType: .movie, title: "电影",
+                posterPath: "/tmdb-p.jpg", textlessPosterPath: "/tmdb-clean.jpg",
+                backdropPath: "/tmdb-bd.jpg"
+            )),
+            key: .movie(604), language: "zh-CN", lifetime: 3600
+        )
+
+        let keptModel = DetailViewModel(item: item, heroOrientation: .portrait)
+        keptModel.attach(app)
+        await keptModel.resolveBackdropSource()
+        let keptHero = keptModel.heroArtworkTarget(width: DetailAmbienceImage.artURLWidth)
+        XCTAssertTrue(keptHero.url?.absoluteString.contains("Images/Primary") == true)
+        XCTAssertTrue(keptHero.url?.absoluteString.contains("curated-primary") == true)
+        XCTAssertEqual(keptHero.authHeader, stub.authorizationHeader)
+
+        // 2) 无任何海报时回落横版剧照
+        let backdropOnly = MediaItem(
+            id: "m-bd-only", name: "无海报视频", kind: .movie,
+            backdropImageTag: "only-bd"
+        )
+        let fallbackModel = DetailViewModel(item: backdropOnly, heroOrientation: .portrait)
+        fallbackModel.attach(app)
+        await fallbackModel.resolveBackdropSource()
+        let fallbackHero = fallbackModel.heroArtworkTarget(width: DetailAmbienceImage.artURLWidth)
+        XCTAssertTrue(fallbackHero.url?.absoluteString.contains("Images/Backdrop") == true)
+        XCTAssertTrue(fallbackHero.url?.absoluteString.contains("only-bd") == true)
+    }
+
+    /// 竖屏模式下的合集（自身无图）优先借成员的竖版主海报，而不是成员的横版剧照。
+    func testPortraitHeroForBoxSetPrefersMemberPosterOverMemberBackdrop() async throws {
+        let (app, _, _) = try await makeApp(configureKey: false)
+        let box = MediaItem(id: "box-portrait", name: "合集", kind: .boxSet)
+        let model = DetailViewModel(item: box, heroOrientation: .portrait)
+        model.attach(app)
+        await model.resolveBackdropSource()
+
+        model.collectionMembers = [
+            MediaItem(id: "member-1", name: "成员1", kind: .movie,
+                      primaryImageTag: "member-poster", backdropImageTag: "member-bd")
+        ]
+
+        let hero = model.heroArtworkTarget(width: DetailAmbienceImage.artURLWidth)
+        XCTAssertTrue(hero.url?.absoluteString.contains("Images/Primary") == true)
+        XCTAssertTrue(hero.url?.absoluteString.contains("member-poster") == true)
+
+        let landscape = model.backdropTarget(width: DetailAmbienceImage.artURLWidth)
+        XCTAssertTrue(landscape.url?.absoluteString.contains("Images/Backdrop") == true)
+        XCTAssertTrue(landscape.url?.absoluteString.contains("member-bd") == true)
+    }
 }

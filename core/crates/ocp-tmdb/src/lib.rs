@@ -306,10 +306,13 @@ impl<T: ocp_http::HttpTransport> TmdbClient<T> {
             MediaType::Tv => format!("tv/{id}"),
             MediaType::Collection => format!("collection/{id}"),
         };
-        let query = [(
-            "append_to_response",
-            "credits,images,external_ids,content_ratings".into(),
-        )];
+        let query = [
+            (
+                "append_to_response",
+                "credits,images,external_ids,content_ratings".into(),
+            ),
+            ("include_image_language", image_language_filter(language)),
+        ];
         let raw: serde_json::Value = self.get(&path, language, &query).await?;
         let mut primary = decode_entity(&raw, media_type)?;
         if strict && primary.id != id {
@@ -325,7 +328,17 @@ impl<T: ocp_http::HttpTransport> TmdbClient<T> {
         if language != "en-US" && (title.is_none() || primary.overview.is_none()) {
             // Optional translation failure must not discard usable primary metadata.
             // Cancellation of the enclosing command still drops this entire future.
-            if let Ok(raw) = self.get::<serde_json::Value>(&path, "en-US", &query).await {
+            let fallback_query = [
+                (
+                    "append_to_response",
+                    "credits,images,external_ids,content_ratings".into(),
+                ),
+                ("include_image_language", image_language_filter("en-US")),
+            ];
+            if let Ok(raw) = self
+                .get::<serde_json::Value>(&path, "en-US", &fallback_query)
+                .await
+            {
                 if let Ok(other) = decode_entity(&raw, media_type) {
                     if strict && other.id != id {
                         return Ok(primary);
@@ -334,6 +347,9 @@ impl<T: ocp_http::HttpTransport> TmdbClient<T> {
                     primary.name = primary.name.or(other.name);
                     primary.overview = primary.overview.or(other.overview);
                     primary.poster_path = primary.poster_path.or(other.poster_path);
+                    primary.textless_poster_path = primary
+                        .textless_poster_path
+                        .or(other.textless_poster_path);
                     primary.backdrop_path = primary.backdrop_path.or(other.backdrop_path);
                     primary.content_rating = primary.content_rating.or(other.content_rating);
                 }
@@ -459,6 +475,77 @@ fn entries<'a>(raw: &'a Object, key: &str) -> impl Iterator<Item = &'a Object> {
         .flatten()
         .filter_map(serde_json::Value::as_object)
 }
+/// Builds TMDB's `include_image_language` filter so `images.posters` includes
+/// textless (`null`) portrait artwork alongside the requested language and English.
+fn image_language_filter(language: &str) -> String {
+    let mut langs = vec!["null".to_owned()];
+    let primary = language
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !primary.is_empty() && primary != "null" {
+        langs.push(primary);
+    }
+    if !langs.iter().any(|lang| lang == "en") {
+        langs.push("en".to_owned());
+    }
+    langs.join(",")
+}
+
+/// Picks the highest-quality textless (`iso_639_1 == null`) portrait poster from
+/// TMDB's appended `images.posters` list.
+fn select_textless_poster(raw: &Object) -> Option<String> {
+    let posters = raw
+        .get("images")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|images| images.get("posters"))
+        .and_then(serde_json::Value::as_array)?;
+    let mut best: Option<(bool, f64, i64, i64, String)> = None;
+    for entry in posters {
+        let Some(entry) = entry.as_object() else {
+            continue;
+        };
+        if entry
+            .get("iso_639_1")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|lang| !lang.trim().is_empty())
+        {
+            continue;
+        }
+        let Some(path) = text(entry, "file_path").filter(|p| p.starts_with('/')) else {
+            continue;
+        };
+        let width = integer(entry, "width");
+        let height = integer(entry, "height");
+        let aspect = number(entry, "aspect_ratio").or_else(|| match (width, height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => Some(w as f64 / h as f64),
+            _ => None,
+        });
+        if aspect.is_some_and(|ratio| ratio <= 0.0 || ratio >= 1.0) {
+            continue;
+        }
+        let has_full_width = width.is_none_or(|w| w >= 600);
+        let vote_average = number(entry, "vote_average").unwrap_or(0.0);
+        let vote_count = integer(entry, "vote_count").unwrap_or(0);
+        let pixel_width = width.unwrap_or(0);
+        let is_better = match &best {
+            None => true,
+            Some(current) => has_full_width
+                .cmp(&current.0)
+                .then_with(|| vote_average.total_cmp(&current.1))
+                .then_with(|| vote_count.cmp(&current.2))
+                .then_with(|| pixel_width.cmp(&current.3))
+                .is_gt(),
+        };
+        if is_better {
+            best = Some((has_full_width, vote_average, vote_count, pixel_width, path));
+        }
+    }
+    best.map(|(_, _, _, _, path)| path)
+}
+
 fn decode_entity(raw: &serde_json::Value, media_type: MediaType) -> Result<TmdbEntity, TmdbError> {
     let raw = object(raw)?;
     let content_rating = raw
@@ -492,6 +579,7 @@ fn decode_entity(raw: &serde_json::Value, media_type: MediaType) -> Result<TmdbE
         vote_average: number(raw, "vote_average"),
         overview: text(raw, "overview"),
         poster_path: text(raw, "poster_path"),
+        textless_poster_path: select_textless_poster(raw),
         backdrop_path: text(raw, "backdrop_path"),
         genres: entries(raw, "genres")
             .filter_map(|genre| text(genre, "name"))
@@ -551,6 +639,8 @@ pub struct TmdbEntity {
     pub vote_average: Option<f64>,
     pub overview: Option<String>,
     pub poster_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub textless_poster_path: Option<String>,
     pub backdrop_path: Option<String>,
     #[serde(default)]
     pub genres: Vec<String>,
@@ -757,6 +847,7 @@ mod tests {
             vote_average: None,
             overview: None,
             poster_path: None,
+            textless_poster_path: None,
             backdrop_path: None,
             genres: vec![],
             cast: vec![],
@@ -794,6 +885,35 @@ mod tests {
         assert_eq!(
             image_url("https://image.tmdb.org/t/p", Some("/a.jpg"), "w500").unwrap(),
             "https://image.tmdb.org/t/p/w500/a.jpg"
+        );
+    }
+    #[test]
+    fn builds_image_language_filter_with_null_first() {
+        assert_eq!(image_language_filter("zh-CN"), "null,zh,en");
+        assert_eq!(image_language_filter("en-US"), "null,en");
+        assert_eq!(image_language_filter("ja-JP"), "null,ja,en");
+        assert_eq!(image_language_filter(""), "null,en");
+    }
+    #[test]
+    fn selects_best_textless_portrait_poster_from_appended_images() {
+        let raw = serde_json::json!({
+            "id": 603,
+            "title": "黑客帝国",
+            "poster_path": "/localized.jpg",
+            "images": {
+                "posters": [
+                    {"file_path": "/zh.jpg", "iso_639_1": "zh", "aspect_ratio": 0.667, "width": 2000, "height": 3000, "vote_average": 9.9, "vote_count": 100},
+                    {"file_path": "/wide.jpg", "iso_639_1": null, "aspect_ratio": 1.778, "width": 1920, "height": 1080, "vote_average": 9.5, "vote_count": 50},
+                    {"file_path": "/tiny.jpg", "iso_639_1": null, "aspect_ratio": 0.667, "width": 300, "height": 450, "vote_average": 9.0, "vote_count": 40},
+                    {"file_path": "/clean-a.jpg", "iso_639_1": null, "aspect_ratio": 0.667, "width": 1000, "height": 1500, "vote_average": 5.3, "vote_count": 12},
+                    {"file_path": "/clean-best.jpg", "iso_639_1": null, "aspect_ratio": 0.667, "width": 2000, "height": 3000, "vote_average": 5.4, "vote_count": 18}
+                ]
+            }
+        });
+        let decoded = decode_entity(&raw, MediaType::Movie).unwrap();
+        assert_eq!(
+            decoded.textless_poster_path.as_deref(),
+            Some("/clean-best.jpg")
         );
     }
 }
