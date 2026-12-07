@@ -24,7 +24,7 @@ public sealed partial class PlayerView
     private readonly DispatcherTimer _preferenceSave = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private Border _loadingLayer = null!, _fastForwardBadge = null!;
     private TextBlock _loadingTitle = null!;
-    private ProgressRing _bufferingRing = null!;
+    private ProgressRing _loadingRing = null!, _bufferingRing = null!;
     private PlayerPointerController? _pointerController;
     private NativePoint? _lastPointerScreen;
     private DateTime _lastPointerActivity = DateTime.UtcNow;
@@ -49,7 +49,8 @@ public sealed partial class PlayerView
         _restoringPreferences = false;
         _preferenceSave.Tick += (_, _) => FlushPlaybackPreferences();
         var loading = new StackPanel { Spacing = 18, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 480 };
-        loading.Children.Add(new ProgressRing { IsActive = true, Width = 42, Height = 42 });
+        _loadingRing = new ProgressRing { IsActive = false, Width = 42, Height = 42 };
+        loading.Children.Add(_loadingRing);
         _loadingTitle = new TextBlock { TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, FontSize = 20 };
         loading.Children.Add(_loadingTitle);
         var cancel = new Button { Content = "取消准备", HorizontalAlignment = HorizontalAlignment.Center };
@@ -114,7 +115,7 @@ public sealed partial class PlayerView
         var key = args.Key;
         if (key == VirtualKey.Right)
         {
-            if (!_rightDown) { _rightDown = true; _rightPressedAt = _time.Elapsed.TotalSeconds; }
+            if (!_rightDown) { _rightDown = true; _rightPressedAt = _time.Elapsed.TotalSeconds; KeepRenderingActive(); }
             args.Handled = true; return;
         }
         Action? action = key switch
@@ -146,6 +147,12 @@ public sealed partial class PlayerView
         Run(() => _session?.SetRate(_rate));
         _fastForwardBadge.Visibility = Visibility.Collapsed;
     }
+    private void SetLoadingVisible(bool visible)
+    {
+        _loadingLayer.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        _loadingRing.IsActive = visible;
+    }
+
     private void SchedulePlaybackPreferences() { if (!_restoringPreferences) { _preferenceSave.Stop(); _preferenceSave.Start(); } }
     private void FlushPlaybackPreferences()
     {
@@ -159,10 +166,11 @@ public sealed partial class PlayerView
         if (_session is { Ready: true }) Run(() => _session.Stop());
         _playing = false; _systemSession?.SetAwake(false);
         _preparing = true; _loadingTitle.Text = "正在准备播放\n" + title;
-        _loadingLayer.Visibility = Visibility.Visible; PlaybackError.IsOpen = false; _bufferingAt = -1;
+        SetLoadingVisible(true); PlaybackError.IsOpen = false; _bufferingAt = -1;
+        KeepRenderingActive();
     }
     public void ShowPreparationFailure(string message) => ShowError(message);
-    public void CancelPreparation() { _preparing = false; _loadingLayer.Visibility = Visibility.Collapsed; Run(() => _session?.Stop()); }
+    public void CancelPreparation() { _preparing = false; SetLoadingVisible(false); Run(() => _session?.Stop()); UpdatePlaybackClock(); }
     public void RetryPlayback(PlaybackSource? source = null)
     {
         if (_closed) return;
@@ -183,9 +191,9 @@ public sealed partial class PlayerView
         ApplySubtitleStyle(preferences);
         ApplyPreferredSubtitle(true);
     }
-    private void TickRuntime(double seconds)
+    private void TickRuntime(double seconds, bool updateHud = true, bool renderOverlay = true)
     {
-        if (seconds - _lastPointerCheck >= .05)
+        if (renderOverlay && seconds - _lastPointerCheck >= .1)
         {
             _lastPointerCheck = seconds;
             PollPointerState();
@@ -193,18 +201,21 @@ public sealed partial class PlayerView
         if (_rightDown && !_fastForward && seconds - _rightPressedAt >= .35)
         { _fastForward = true; Run(() => _session?.SetRate(2)); _fastForwardBadge.Visibility = Visibility.Visible; }
         var buffering = _session?.Buffering == true && _session?.Playing == true;
-        if (buffering && _bufferingAt < 0) _bufferingAt = seconds;
-        if (!buffering) _bufferingAt = -1;
-        var showBuffer = !_preparing && buffering && seconds - _bufferingAt >= .4;
-        if (showBuffer && _bufferingRing.Visibility != Visibility.Visible) _bufferShownAt = seconds;
-        var wantBuffer = showBuffer || _bufferingRing.IsActive && seconds - _bufferShownAt < .25;
-        if (wantBuffer != _bufferingRing.IsActive)
+        if (updateHud || _preparing)
         {
-            _bufferingRing.Visibility = wantBuffer ? Visibility.Visible : Visibility.Collapsed;
-            _bufferingRing.IsActive = wantBuffer;
+            if (buffering && _bufferingAt < 0) _bufferingAt = seconds;
+            if (!buffering) _bufferingAt = -1;
+            var showBuffer = !_preparing && buffering && seconds - _bufferingAt >= .4;
+            if (showBuffer && _bufferingRing.Visibility != Visibility.Visible) _bufferShownAt = seconds;
+            var wantBuffer = showBuffer || _bufferingRing.IsActive && seconds - _bufferShownAt < .25;
+            if (wantBuffer != _bufferingRing.IsActive)
+            {
+                _bufferingRing.Visibility = wantBuffer ? Visibility.Visible : Visibility.Collapsed;
+                _bufferingRing.IsActive = wantBuffer;
+            }
+            if (_preparing && _session is { Ready: true } && (_session.HasFirstFrame || _session.VideoWidth == 0 && !HasVideoTrack()))
+            { _preparing = false; SetLoadingVisible(false); }
         }
-        if (_preparing && _session is { Ready: true } && (_session.HasFirstFrame || _session.VideoWidth == 0 && !HasVideoTrack()))
-        { _preparing = false; _loadingLayer.Visibility = Visibility.Collapsed; }
         if (seconds - _lastAccessibilityCheck >= 2)
         { _lastAccessibilityCheck = seconds; _screenReader = _readScreenReader(); }
         if (seconds - _lastSystemUpdate >= .5)
@@ -214,8 +225,11 @@ public sealed partial class PlayerView
             Run(() => ApplyPreferredSubtitle());
             DetectStall(seconds);
         }
-        UpdatePointerVisibility();
-        TickSkipPrompt();
+        if (updateHud && renderOverlay)
+        {
+            UpdatePointerVisibility();
+            TickSkipPrompt();
+        }
     }
 
     private void SnapshotPointerScreen()

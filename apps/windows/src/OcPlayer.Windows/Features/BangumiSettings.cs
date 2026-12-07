@@ -159,8 +159,17 @@ internal sealed partial class IntegrationPages
             try { Service.ConfigureMirror(mirror.IsOn, root.Text); Refresh(); }
             catch (ArgumentException ex) { Refresh(ex.Message); }
         }
-        mirror.Toggled += (_, _) => Apply();
-        root.TextChanged += (_, _) => Apply();
+        var mirrorDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+        mirrorDebounce.Tick += (_, _) => { mirrorDebounce.Stop(); Apply(); };
+        section.Unloaded += (_, _) =>
+        {
+            if (!mirrorDebounce.IsEnabled) return;
+            mirrorDebounce.Stop();
+            try { Service.ConfigureMirror(mirror.IsOn, root.Text); } catch (ArgumentException) { }
+        };
+        mirror.Toggled += (_, _) => { mirrorDebounce.Stop(); Apply(); };
+        root.TextChanged += (_, _) => { if (resetting) return; mirrorDebounce.Stop(); mirrorDebounce.Start(); };
+        root.LostFocus += (_, _) => { if (mirrorDebounce.IsEnabled) { mirrorDebounce.Stop(); Apply(); } };
         Refresh();
         return section;
     }

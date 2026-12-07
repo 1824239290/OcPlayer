@@ -24,8 +24,11 @@ public sealed partial class PlayerView
     private bool? _lastCanvasVisible;
     private double _lastCanvasOpacity = double.NaN;
     private double _overlayWidth, _overlayHeight;
+    private double _lastOverlayPosition = double.NaN;
     private double _pendingResizeWidth = -1, _pendingResizeHeight = -1, _pendingResizeAt = -1;
     private const double OverlayLifetime = 8;
+    private const int OverlayMaxActive = 400;
+    private const int OverlayPoolCapacity = 200;
 
     private void InitializeDanmakuOverlay()
     {
@@ -36,7 +39,7 @@ public sealed partial class PlayerView
     {
         foreach (var entry in _overlayVisible.Values)
         {
-            if (_overlayPool.Count < 200) _overlayPool.Push(entry.Block);
+            if (_overlayPool.Count < OverlayPoolCapacity) _overlayPool.Push(entry.Block);
         }
         _overlayVisible.Clear();
         _danmakuCanvas?.Children.Clear();
@@ -44,6 +47,7 @@ public sealed partial class PlayerView
     private void ClearDanmakuContent()
     {
         _session?.ClearDanmaku(); _overlayComments.Clear(); _overlaySchedule.Clear();
+        _lastOverlayPosition = double.NaN;
         _pendingResizeWidth = _pendingResizeHeight = _pendingResizeAt = -1;
         RecycleVisibleOverlay();
     }
@@ -117,6 +121,7 @@ public sealed partial class PlayerView
     {
         _overlaySchedule.Clear();
         RecycleVisibleOverlay();
+        _lastOverlayPosition = double.NaN;
         _pendingResizeWidth = _pendingResizeHeight = _pendingResizeAt = -1;
         if (_useKernelDanmaku || _danmakuCanvas is null) return;
         var p = CurrentDanmakuPreferences; _overlayWidth = PlayerRoot.ActualWidth; _overlayHeight = PlayerRoot.ActualHeight;
@@ -124,16 +129,24 @@ public sealed partial class PlayerView
         _overlayClip.Rect = new global::Windows.Foundation.Rect(0, 0, Math.Max(0, _overlayWidth), Math.Max(0, _overlayHeight));
         if (!ReferenceEquals(_danmakuCanvas.Clip, _overlayClip)) _danmakuCanvas.Clip = _overlayClip;
         var rows = Math.Max(1, (int)(_overlayHeight * p.DisplayArea / (p.FontSize * 1.5)));
-        var scroll = new double[rows]; var top = new double[rows]; var bottom = new double[rows]; var seen = new Dictionary<string, double>();
+        var scroll = new double[rows]; var top = new double[rows]; var bottom = new double[rows];
+        Dictionary<string, double>? seen = p.MergeDuplicates ? new Dictionary<string, double>() : null;
         var count = 0;
         foreach (var comment in _overlayComments)
         {
             if (comment.Mode == 1 && p.BlockScroll || comment.Mode == 5 && p.BlockTop || comment.Mode == 4 && p.BlockBottom) continue;
-            if (p.MergeDuplicates && seen.TryGetValue(comment.Text, out var previous) && comment.Time - previous < OverlayLifetime) continue;
-            seen[comment.Text] = comment.Time;
+            if (seen is not null)
+            {
+                if (seen.TryGetValue(comment.Text, out var previous) && comment.Time - previous < OverlayLifetime) continue;
+                seen[comment.Text] = comment.Time;
+            }
             var width = EstimateCommentWidth(comment.Text, p.FontSize);
             var lanes = comment.Mode == 1 ? scroll : comment.Mode == 5 ? top : bottom;
-            var lane = Array.FindIndex(lanes, time => time <= comment.Time);
+            var lane = -1;
+            for (var j = 0; j < lanes.Length; j++)
+            {
+                if (lanes[j] <= comment.Time) { lane = j; break; }
+            }
             if (lane < 0) { if (!p.AllowStacking) continue; lane = count % rows; }
             // Scrolling comments reserve until their tail clears the launch edge, with a minimum gap.
             lanes[lane] = comment.Time + (comment.Mode == 1 ? Math.Max(1.2, OverlayLifetime * (width + 32) / Math.Max(1, _overlayWidth + width)) : OverlayLifetime);
@@ -155,6 +168,7 @@ public sealed partial class PlayerView
             _danmakuCanvas.Opacity = p.Opacity;
         }
         if (!p.Enabled) return;
+        if (_overlayComments.Count == 0 && _overlayVisible.Count == 0) return;
         var actualWidth = PlayerRoot.ActualWidth;
         var actualHeight = PlayerRoot.ActualHeight;
         if (_overlayWidth <= 0 || _overlayHeight <= 0)
@@ -181,15 +195,21 @@ public sealed partial class PlayerView
         {
             _pendingResizeWidth = _pendingResizeHeight = _pendingResizeAt = -1;
         }
+        if (_overlaySchedule.Count == 0 && _overlayVisible.Count == 0) return;
         var position = (presentationTimestamp is { } target ? _session.RenderPositionAt(target) : _session.RenderPositionSeconds) - _danmakuShift - _danmakuOffset;
+        if (!double.IsNaN(_lastOverlayPosition) && Math.Abs(position - _lastOverlayPosition) < 1e-4 && _pendingResizeAt < 0) return;
+        if (!double.IsNaN(_lastOverlayPosition) && Math.Abs(position - _lastOverlayPosition) > OverlayLifetime && _overlayVisible.Count > 0)
+            RecycleVisibleOverlay();
+        _lastOverlayPosition = position;
         // Use the continuous media clock between native progress reports; binary seek
         // still recreates the same comments after a seek or source change.
         var low = 0; var high = _overlaySchedule.Count;
         while (low < high) { var mid = (low + high) / 2; if (_overlaySchedule[mid].Comment.Time < position - OverlayLifetime) low = mid + 1; else high = mid; }
         var active = _overlayActive; active.Clear();
-        for (var i = low; i < _overlaySchedule.Count && _overlaySchedule[i].Comment.Time <= position && active.Count < 400; i++)
+        for (var i = low; i < _overlaySchedule.Count && _overlaySchedule[i].Comment.Time <= position && active.Count < OverlayMaxActive; i++)
         {
             var scheduled = _overlaySchedule[i]; var item = scheduled.Comment; active.Add(scheduled.Id);
+            var added = false;
             if (!_overlayVisible.TryGetValue(scheduled.Id, out var entry))
             {
                 TextBlock text;
@@ -219,18 +239,26 @@ public sealed partial class PlayerView
                 entry = (text, transform);
                 _overlayVisible[scheduled.Id] = entry;
                 _danmakuCanvas.Children.Add(text);
+                added = true;
             }
-            var x = item.Mode == 1 ? _overlayWidth - (position - item.Time) / OverlayLifetime * (_overlayWidth + scheduled.Width) : (_overlayWidth - scheduled.Width) / 2;
-            entry.Transform.X = x;
+            if (item.Mode == 1)
+                entry.Transform.X = _overlayWidth - (position - item.Time) / OverlayLifetime * (_overlayWidth + scheduled.Width);
+            else if (added)
+                entry.Transform.X = (_overlayWidth - scheduled.Width) / 2;
         }
         _overlayExpired.Clear();
         foreach (var id in _overlayVisible.Keys) if (!active.Contains(id)) _overlayExpired.Add(id);
+        if (_overlayExpired.Count == _overlayVisible.Count && _overlayVisible.Count > 0)
+        {
+            RecycleVisibleOverlay();
+            return;
+        }
         foreach (var id in _overlayExpired)
         {
             var entry = _overlayVisible[id];
             _danmakuCanvas.Children.Remove(entry.Block);
             _overlayVisible.Remove(id);
-            if (_overlayPool.Count < 200) _overlayPool.Push(entry.Block);
+            if (_overlayPool.Count < OverlayPoolCapacity) _overlayPool.Push(entry.Block);
         }
     }
 }

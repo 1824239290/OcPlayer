@@ -319,7 +319,7 @@ public sealed partial class PlayerView
         RefreshChapterMenu();
         menu.Closed += (_, _) =>
         {
-            if (ReferenceEquals(_chapterMenu, menu)) { _chapterMenu = null; _chapterItems.Clear(); }
+            if (ReferenceEquals(_chapterMenu, menu)) { _chapterMenu = null; _chapterItems.Clear(); _lastChapterIndex = int.MinValue; _lastChapterReady = null; }
         };
         ShowMenu(sender, menu);
     }
@@ -329,6 +329,8 @@ public sealed partial class PlayerView
         if (_chapterMenu is not { } menu) return;
         menu.Items.Clear();
         _chapterItems.Clear();
+        _lastChapterIndex = int.MinValue;
+        _lastChapterReady = null;
         if (_chaptersLoading) menu.Items.Add(new MenuFlyoutItem { Text = "正在加载章节…", IsEnabled = false });
         else if (_chapterLoadError is { } error)
         {
@@ -353,10 +355,16 @@ public sealed partial class PlayerView
         UpdateChapterSelection();
     }
 
+    private int _lastChapterIndex = int.MinValue;
+    private bool? _lastChapterReady;
     private void UpdateChapterSelection()
     {
         if (_chapterMenu is null || _chapterItems.Count == 0) return;
         var current = PlaybackChapters.CurrentIndex(_chapters, Timeline.Value);
+        var ready = _demoMode || _session?.Ready == true;
+        if (current == _lastChapterIndex && ready == _lastChapterReady) return;
+        _lastChapterIndex = current;
+        _lastChapterReady = ready;
         for (var index = 0; index < _chapterItems.Count; index++)
         {
             var item = _chapterItems[index];
@@ -364,7 +372,7 @@ public sealed partial class PlayerView
             item.FontWeight = selected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
             if (selected && item.Icon is null) item.Icon = new FontIcon { Glyph = "\uE768", FontSize = 12 };
             else if (!selected) item.Icon = null;
-            item.IsEnabled = _demoMode || _session?.Ready == true;
+            item.IsEnabled = ready;
         }
     }
 }

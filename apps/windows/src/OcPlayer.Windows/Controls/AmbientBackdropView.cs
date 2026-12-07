@@ -31,7 +31,8 @@ public sealed class AmbientBackdropView : Grid, IDisposable
         public CompositionColorBrush? VeilColor;
         public string? Key;
         public bool Detail;
-        public IEnumerable<SpriteVisual> Visuals => [Sharp, Blurred, Veil, Scrim, Bottom, Expanded];
+        private SpriteVisual[]? _visuals;
+        public SpriteVisual[] Visuals => _visuals ??= [Sharp, Blurred, Veil, Scrim, Bottom, Expanded];
         public void Clear()
         {
             Root.StopAnimation("Opacity"); Root.Opacity = 0;
@@ -48,6 +49,7 @@ public sealed class AmbientBackdropView : Grid, IDisposable
     private readonly ContainerVisual _container;
     private readonly Compositor _compositor;
     private readonly CompositionEffectFactory? _blur;
+    private readonly CompositionEasingFunction _maskEasing;
     private int _front;
     private bool _dark = true, _expanded, _animations = true, _disposed;
 
@@ -58,6 +60,7 @@ public sealed class AmbientBackdropView : Grid, IDisposable
         _container = _compositor.CreateContainerVisual();
         _container.Clip = _compositor.CreateInsetClip();
         ElementCompositionPreview.SetElementChildVisual(this, _container);
+        _maskEasing = _compositor.CreateCubicBezierEasingFunction(new Vector2(.42f, 0), new Vector2(.58f, 1));
         if (new CompositionCapabilities().AreEffectsSupported())
         {
             _blur = _compositor.CreateEffectFactory(new SaturationEffect
@@ -74,11 +77,14 @@ public sealed class AmbientBackdropView : Grid, IDisposable
             foreach (var visual in scene.Visuals) scene.Root.Children.InsertAtTop(visual);
             _container.Children.InsertAtTop(scene.Root);
         }
-        SizeChanged += (_, _) => Resize();
+        SizeChanged += OnSizeChanged;
     }
+
+    private void OnSizeChanged(object sender, SizeChangedEventArgs e) => Resize();
 
     private void Resize()
     {
+        if (_disposed) return;
         _container.Size = new Vector2((float)ActualWidth, (float)ActualHeight);
         foreach (var scene in _scenes)
         {
@@ -129,8 +135,12 @@ public sealed class AmbientBackdropView : Grid, IDisposable
             ? Gradient(scene, new Vector2(1, 0), (0, Alpha(tint, _dark ? .58 : .62)), (.36f, Alpha(tint, .30)), (.66f, Alpha(tint, .06)), (1, Alpha(tint, 0)))
             : Gradient(scene, new Vector2(0, 1), (0, Alpha(tint, _dark ? .48 : .66)), (.85f, Alpha(PageColor(_dark), .88)), (1, PageColor(_dark))));
         Replace(scene, scene.Bottom, scene.Detail ? Gradient(scene, new Vector2(0, 1), (0, Alpha(tint, 0)), (.70f, Alpha(tint, 0)), (1, Alpha(tint, .42))) : null);
-        var expandedTint = _compositor.CreateColorBrush(Alpha(tint, _dark ? .30 : .34));
-        scene.Brushes.Add(expandedTint); Replace(scene, scene.Expanded, expandedTint);
+        if (scene.Detail)
+        {
+            var expandedTint = _compositor.CreateColorBrush(Alpha(tint, _dark ? .30 : .34));
+            scene.Brushes.Add(expandedTint); Replace(scene, scene.Expanded, expandedTint);
+        }
+        else Replace(scene, scene.Expanded, null);
         // A separate masked veil follows the blurred region, matching DetailPageArt.
         if (scene.Detail && scene.Mask is not null)
         {
@@ -161,7 +171,7 @@ public sealed class AmbientBackdropView : Grid, IDisposable
             var tint = _compositor.CreateScalarKeyFrameAnimation();
             tint.Duration = PageMotion.DetailMask;
             tint.DelayTime = PageMotion.DetailMaskDelay(_expanded);
-            tint.InsertKeyFrame(1, expanded, MaskEasing());
+            tint.InsertKeyFrame(1, expanded, _maskEasing);
             scene.Expanded.StartAnimation("Opacity", tint);
         }
         else scene.Expanded.Opacity = expanded;
@@ -182,55 +192,102 @@ public sealed class AmbientBackdropView : Grid, IDisposable
         var animation = _compositor.CreateVector2KeyFrameAnimation();
         animation.Duration = PageMotion.DetailMask;
         animation.DelayTime = PageMotion.DetailMaskDelay(_expanded);
-        animation.InsertKeyFrame(1, value, MaskEasing());
+        animation.InsertKeyFrame(1, value, _maskEasing);
         target.StartAnimation(property, animation);
     }
 
-    private CompositionEasingFunction MaskEasing() =>
-        _compositor.CreateCubicBezierEasingFunction(new Vector2(.42f, 0), new Vector2(.58f, 1));
+    private static string Key(string source, int pixels) => $"{pixels}:{source}";
 
-    private static string Key(string source, bool detail) => (detail ? "1920:" : "512:") + source;
+    public Task<bool> WarmAsync(string source, CancellationToken token, bool detail = false)
+        => WarmSurfaceAsync(source, detail ? 1920 : 256, token);
 
-    public async Task<bool> WarmAsync(string source, CancellationToken token, bool detail = false)
+    private bool TryGetCached(string key, out (LoadedImageSurface Surface, Task<bool> Ready) entry)
+    {
+        if (_cache.TryGetValue(key, out entry))
+        {
+            if (entry.Ready.IsCompletedSuccessfully && !entry.Ready.Result)
+            {
+                RemoveFailedCacheEntry(key, entry);
+                entry = default;
+                return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private async Task<bool> WarmSurfaceAsync(string source, int pixels, CancellationToken token)
     {
         if (_disposed || _blur is null || string.IsNullOrWhiteSpace(source)) return false;
-        var key = Key(source, detail);
-        if (!_cache.TryGetValue(key, out var entry))
+        var key = Key(source, pixels);
+        if (!TryGetCached(key, out var entry))
         {
             if (!Uri.TryCreate(source, UriKind.Absolute, out var uri)) return false;
-            // Eight pool images, an entry image and a bounded number of detail surfaces.
-            if (_cache.Count >= 12)
+            var resolved = uri;
+            if (uri.Scheme is "http" or "https")
             {
-                var victim = _cache.OrderBy(x => x.Key.StartsWith("1920:") ? 0 : 1)
-                    .FirstOrDefault(x => !_scenes.Any(s => s.Key == x.Key) && x.Value.Ready.IsCompleted);
-                if (victim.Key is null) return false;
-                victim.Value.Surface.Dispose(); _cache.Remove(victim.Key);
+                var cached = await ImageDiskCache.Resolve(source, token);
+                if (_disposed) return false;
+                if (Uri.TryCreate(cached, UriKind.Absolute, out var cachedUri)) resolved = cachedUri;
             }
-            var pixels = detail ? 1920 : 512;
-            var surface = LoadedImageSurface.StartLoadFromUri(uri, new Size(pixels, pixels));
-            var ready = new TaskCompletionSource<bool>();
-            surface.LoadCompleted += (_, args) => ready.TrySetResult(args.Status == LoadedImageSourceLoadStatus.Success);
-            entry = (surface, ready.Task); _cache.Add(key, entry);
+            if (!TryGetCached(key, out entry))
+            {
+                // Eight pool images, an entry image and a bounded number of detail surfaces.
+                if (_cache.Count >= 14)
+                {
+                    var victim = _cache.OrderBy(x => x.Key.StartsWith("1920:") ? 0 : 1)
+                        .FirstOrDefault(x => !_scenes.Any(s => s.Key == x.Key) && x.Value.Ready.IsCompleted);
+                    if (victim.Key is not null)
+                    {
+                        victim.Value.Surface.Dispose(); _cache.Remove(victim.Key);
+                    }
+                    else return false;
+                }
+                var surface = LoadedImageSurface.StartLoadFromUri(resolved, new Size(pixels, pixels));
+                var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                surface.LoadCompleted += (_, args) => ready.TrySetResult(args.Status == LoadedImageSourceLoadStatus.Success);
+                entry = (surface, ready.Task); _cache.Add(key, entry);
+            }
         }
-        try { return await entry.Ready.WaitAsync(TimeSpan.FromSeconds(20), token); }
-        catch (TimeoutException) { return false; }
+        try
+        {
+            var ok = await entry.Ready.WaitAsync(TimeSpan.FromSeconds(20), token);
+            if (!ok) RemoveFailedCacheEntry(key, entry);
+            return ok;
+        }
+        catch (TimeoutException)
+        {
+            RemoveFailedCacheEntry(key, entry);
+            return false;
+        }
+    }
+
+    private void RemoveFailedCacheEntry(string key, (LoadedImageSurface Surface, Task<bool> Ready) entry)
+    {
+        if (_cache.TryGetValue(key, out var current) && ReferenceEquals(current.Surface, entry.Surface)
+            && !_scenes.Any(s => s.Key == key))
+        {
+            _cache.Remove(key);
+            entry.Surface.Dispose();
+        }
     }
 
     public async Task<bool> ShowAsync(string source, bool animate, CancellationToken token, bool detail = false)
     {
-        if (!await WarmAsync(source, token, detail)) return false;
+        var pixels = detail ? 1920 : 256;
+        if (!await WarmSurfaceAsync(source, pixels, token)) return false;
         token.ThrowIfCancellationRequested();
         if (_disposed) return false;
-        var key = Key(source, detail);
+        var key = Key(source, pixels);
+        if (!_cache.TryGetValue(key, out var entry)) return false;
         if (_scenes[_front].Key == key) return true;
         var previous = _scenes[_front];
         _front = 1 - _front;
         var scene = _scenes[_front]; scene.Clear(); scene.Detail = detail; scene.Key = key;
         foreach (var current in _scenes) current.Root.StopAnimation("Opacity");
-        var surface = _cache[key].Surface;
         CompositionSurfaceBrush ImageBrush()
         {
-            var brush = _compositor.CreateSurfaceBrush(surface); brush.Stretch = CompositionStretch.UniformToFill;
+            var brush = _compositor.CreateSurfaceBrush(entry.Surface); brush.Stretch = CompositionStretch.UniformToFill;
             scene.Brushes.Add(brush); return brush;
         }
         scene.BlurSource = ImageBrush();
@@ -254,7 +311,7 @@ public sealed class AmbientBackdropView : Grid, IDisposable
             var fade = _compositor.CreateScalarKeyFrameAnimation();
             fade.Duration = TimeSpan.FromSeconds(detail ? .35 : 1.6);
             fade.InsertKeyFrame(0, 0);
-            fade.InsertKeyFrame(1, 1, _compositor.CreateCubicBezierEasingFunction(new Vector2(.42f, 0), new Vector2(.58f, 1)));
+            fade.InsertKeyFrame(1, 1, _maskEasing);
             scene.Root.StartAnimation("Opacity", fade);
             batch.End();
             batch.Completed += (_, _) =>
@@ -269,7 +326,7 @@ public sealed class AmbientBackdropView : Grid, IDisposable
     }
 
     public Task<bool> ShowCachedAsync(string source, CancellationToken token)
-        => _cache.TryGetValue(Key(source, false), out var entry) && entry.Ready.IsCompletedSuccessfully && entry.Ready.Result
+        => _cache.TryGetValue(Key(source, 256), out var entry) && entry.Ready.IsCompletedSuccessfully && entry.Ready.Result
             ? ShowAsync(source, false, token) : Task.FromResult(false);
 
     public void Hide(bool clearCache = false)
@@ -291,8 +348,12 @@ public sealed class AmbientBackdropView : Grid, IDisposable
     public void Dispose()
     {
         if (_disposed) return;
-        _disposed = true; Hide(true);
+        _disposed = true;
+        SizeChanged -= OnSizeChanged;
+        Hide(true);
+        ElementCompositionPreview.SetElementChildVisual(this, null);
         foreach (var scene in _scenes) scene.Dispose();
+        _maskEasing.Dispose();
         _container.Dispose(); _blur?.Dispose();
     }
 }

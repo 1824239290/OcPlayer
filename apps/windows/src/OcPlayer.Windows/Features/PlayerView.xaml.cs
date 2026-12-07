@@ -26,9 +26,13 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private PlaybackSession? _session;
     private SwapChainPanelHost? _surface;
     private bool _playing = true, _scrubbing, _updating, _closed, _attached;
-    private double _rate = 1, _lastDemoTick, _lastHudUpdate, _lastDurationShown = -1;
-    private int _lastMenuTracksRevision = -1;
+    private double _rate = 1, _lastDemoTick, _lastHudUpdate, _lastDurationShown = -1, _activeRenderUntil;
+    private int _lastMenuTracksRevision = -1, _lastSurfaceRevision = -1;
+    private long _lastPositionSecond = long.MinValue;
+    private uint _lastNativeWidth, _lastNativeHeight;
+    private double _lastNativeScale = double.NaN;
     private bool? _lastPlayIconState, _lastMenuDanmakuEnabled;
+    private (bool Narrow, bool Fullscreen, double Scale, double CaptionHeight, double LeftInset, double RightInset)? _lastChromeLayout;
     private DateTime _lastInteraction = DateTime.UtcNow;
     private DateTime _ignoreEscapeUntil;
     private DemoMedia _media = null!;
@@ -71,7 +75,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         PlayerRoot.SizeChanged += (_, _) => { UpdateWindowChrome(); ResizeNative(); };
         _window.AppWindow.Changed += WindowChanged;
         Unloaded += (_, _) => Dispose();
-        Timeline.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => { _scrubbing = true; ShowHud(); }), true);
+        Timeline.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => { _scrubbing = true; KeepRenderingActive(); ShowHud(); }), true);
         Timeline.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, _) => CommitScrub()), true);
         Timeline.PointerCaptureLost += (_, _) => CommitScrub();
         Timeline.PointerCanceled += (_, _) => CommitScrub();
@@ -80,7 +84,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         InitializeMoreMenu();
         InitializeRuntime();
         SetMedia(media, source);
-        _backgroundClock.Tick += (_, _) => { UpdatePlaybackClock(); if (!_renderingSubscribed) Tick(false); };
+        _backgroundClock.Tick += (_, _) => { UpdatePlaybackClock(); if (!_renderingSubscribed) Tick(!IsWindowMinimized()); };
         UpdatePlaybackClock();
 
     }
@@ -98,10 +102,17 @@ public sealed partial class PlayerView : UserControl, IDisposable
             _viewingRecorder = new ViewingRecorder(core.ViewingHistory, source?.FileLibrarySourceId is { } fileId ? "file-library:" + fileId : source?.Report is null ? "local" : ViewingHistory.Source(core.Server), item);
         }
         _updating = true; _scrubbing = false;
-        _lastDurationShown = -1; _lastPlayIconState = null; _lastMenuTracksRevision = -1; _lastMenuDanmakuEnabled = null;
+        _lastDurationShown = -1; _lastPlayIconState = null; _lastMenuTracksRevision = -1; _lastMenuDanmakuEnabled = null; _lastPositionSecond = long.MinValue;
         _activeMenu?.Hide(); VolumeFlyout.Hide();
         _singleTap.Stop(); ResetMenuState();
+        var previousLease = _source?.ResourceLease;
+        if (previousLease is not null && !ReferenceEquals(previousLease, source?.ResourceLease))
+        {
+            if (_session is not null) Run(() => _session.Stop());
+            previousLease.Dispose();
+        }
         _media = media; _source = source;
+        KeepRenderingActive();
         ResetTrackMenus();
         ResetServerSubtitles();
         ResetSkipPrompts();
@@ -153,7 +164,10 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 surface.CompositionScaleChanged += (_, _) => ResizeNative();
                 var (width, height, scale) = Geometry();
                 var hwnd = (ulong)WinRT.Interop.WindowNative.GetWindowHandle(_window).ToInt64();
-                session.Attach(hwnd, width, height, scale); surface.Bind(session.GetSwapChain());
+                session.Attach(hwnd, width, height, scale);
+                _lastNativeWidth = width; _lastNativeHeight = height; _lastNativeScale = scale;
+                surface.Bind(session.GetSwapChain());
+                _lastSurfaceRevision = session.SurfaceRevision;
                 _attached = true; _attachedRoot = PlayerRoot.XamlRoot; _attachedRoot.Changed += RootChanged; OpenNative();
             }
             catch
@@ -192,18 +206,40 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void ResizeNative()
     {
         if (!_attached || _closed) return;
-        Run(() => { var (width, height, scale) = Geometry(); _session!.Resize(width, height, scale); _surface!.Bind(_session.GetSwapChain()); });
+        Run(() =>
+        {
+            var (width, height, scale) = Geometry();
+            if (width == _lastNativeWidth && height == _lastNativeHeight && Math.Abs(scale - _lastNativeScale) < 1e-4) return;
+            _session!.Resize(width, height, scale);
+            _surface!.Bind(_session.GetSwapChain());
+            _lastNativeWidth = width; _lastNativeHeight = height; _lastNativeScale = scale;
+            _lastSurfaceRevision = _session.SurfaceRevision;
+            KeepRenderingActive();
+        });
+    }
+
+    private bool IsWindowMinimized() => _window.AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized };
+
+    private void KeepRenderingActive(double durationSeconds = 0.45)
+    {
+        _activeRenderUntil = Math.Max(_activeRenderUntil, _time.Elapsed.TotalSeconds + durationSeconds);
+        UpdatePlaybackClock();
     }
 
     private void UpdatePlaybackClock()
     {
         if (_closed) return;
-        var minimized = _window.AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized };
-        if (minimized)
+        var minimized = IsWindowMinimized();
+        var needsVsync = !minimized && (_playing || _preparing || _scrubbing || _rightDown
+            || _session?.Buffering == true || (!_demoMode && _session is { Ready: false })
+            || _time.Elapsed.TotalSeconds < _activeRenderUntil);
+        if (!needsVsync)
         {
             if (_renderingSubscribed) CompositionTarget.Rendering -= OnRendering;
             _renderingSubscribed = false;
-            _backgroundClock.Start();
+            var desiredInterval = minimized && _playing ? TimeSpan.FromMilliseconds(33) : TimeSpan.FromMilliseconds(100);
+            if (_backgroundClock.Interval != desiredInterval) _backgroundClock.Interval = desiredInterval;
+            if (!_backgroundClock.IsEnabled) _backgroundClock.Start();
         }
         else
         {
@@ -245,19 +281,24 @@ public sealed partial class PlayerView : UserControl, IDisposable
         else if (_attached)
         {
             _session!.Tick(seconds, presentationTimestamp);
-            try { _surface!.Bind(_session.GetSwapChain()); }
-            catch (Exception ex) { ShowError(ex.Message); }
-            StartServerSubtitlesIfReady();
-            if (_viewingRecorder is not null)
+            if (_session.SurfaceRevision != _lastSurfaceRevision)
             {
-                try { _viewingRecorder.Sample(seconds, _session.PositionSeconds, _session.Ready && _session.Playing && !_scrubbing, _rate, DateTimeOffset.Now); }
+                _lastSurfaceRevision = _session.SurfaceRevision;
+                try { _surface!.Bind(_session.GetSwapChain()); }
                 catch (Exception ex) { ShowError(ex.Message); }
             }
+            StartServerSubtitlesIfReady();
             if (updateHud)
             {
+                if (_viewingRecorder is not null)
+                {
+                    try { _viewingRecorder.Sample(seconds, _session.PositionSeconds, _session.Ready && _session.Playing && !_scrubbing, _rate, DateTimeOffset.Now); }
+                    catch (Exception ex) { ShowError(ex.Message); }
+                }
                 _updating = true;
                 var wasPlaying = _playing; _playing = _session.Playing;
                 if (wasPlaying && !_playing) ShowHud();
+                if (wasPlaying != _playing) UpdatePlaybackClock();
                 UpdatePlayIcon();
                 if (_lastMenuTracksRevision != _session.TracksRevision || _lastMenuDanmakuEnabled != _danmakuEnabled)
                     UpdateMenuIndicators();
@@ -273,14 +314,18 @@ public sealed partial class PlayerView : UserControl, IDisposable
             }
         }
         if (renderOverlay) DrawDanmakuOverlay(presentationTimestamp);
-        TickRuntime(seconds);
+        TickRuntime(seconds, updateHud, renderOverlay);
         if (updateHud)
         {
             if (!_demoMode) App.Core?.DrainEvents();
-            UpdateChapterSelection();
-            RefreshMoreInfo();
+            if (renderOverlay)
+            {
+                UpdateChapterSelection();
+                RefreshMoreInfo();
+            }
+            UpdatePlaybackClock();
         }
-        if (_hudVisibility.IsVisible && !_userHidden && _playing && !_preparing && !_scrubbing && !_menuOpen
+        if (renderOverlay && _hudVisibility.IsVisible && !_userHidden && _playing && !_preparing && !_scrubbing && !_menuOpen
             && _session?.Buffering != true && !_screenReader
             && DateTime.UtcNow - _lastInteraction > TimeSpan.FromSeconds(3) && !HasControlFocus())
         { HideHud(userHidden: false); }
@@ -326,7 +371,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
     }
     private void Run(Action action) { try { action(); } catch (Exception ex) { ShowError(ex.Message); } }
-    private void ShowError(string message) { if (_closed) return; EndFastForward(); _playing = false; _preparing = false; _loadingLayer.Visibility = Visibility.Collapsed; _systemSession?.SetAwake(false); var failure = PlaybackFailure.Classify(message); PlaybackError.Title = failure.Title; PlaybackError.Message = message; PlaybackError.IsOpen = true; ShowHud(); }
+    private void ShowError(string message) { if (_closed) return; EndFastForward(); _playing = false; _preparing = false; SetLoadingVisible(false); _systemSession?.SetAwake(false); var failure = PlaybackFailure.Classify(message); PlaybackError.Title = failure.Title; PlaybackError.Message = message; PlaybackError.IsOpen = true; ShowHud(); UpdatePlaybackClock(); }
     private static string TimeLabel(double seconds)
     {
         var time = TimeSpan.FromSeconds(double.IsFinite(seconds) ? Math.Max(0, seconds) : 0);
@@ -335,8 +380,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void ShowHud()
     {
         if (_closed) return;
-        _userHidden = false;
         _lastInteraction = DateTime.UtcNow;
+        if (_hudVisibility.IsVisible && !_pointerHidden && !_userHidden) return;
+        _userHidden = false;
         SnapshotPointerScreen();
         _hudVisibility.Show();
         UpdatePointerVisibility();
@@ -394,7 +440,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             if (_session is not null) { _session.SetPlaying(playing); _playing = _session.Playing; }
             else _playing = _demoMode && playing;
         });
-        UpdatePlayIcon(); ShowHud();
+        UpdatePlayIcon(); ShowHud(); KeepRenderingActive();
     }
     private void Seek(double seconds) => Run(() => { SetPosition(Timeline.Value + seconds); ShowHud(); });
     private void SetPosition(double seconds)
@@ -404,6 +450,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         seconds = Math.Clamp(seconds, 0, Math.Max(0, Timeline.Maximum - .5));
         LearnIntroFromSeek(previous, seconds);
         _session?.Seek(seconds); _updating = true; Timeline.Value = seconds; _updating = false;
+        KeepRenderingActive();
     }
     private void CommitScrub() { if (!_scrubbing) return; _scrubbing = false; Run(() => SetPosition(Timeline.Value)); FinishInteraction(); }
     private void SetRate(double rate) => RunMenuAction(() => { EndFastForward(); _viewingRecorder?.ResetClock(); _session?.SetRate(rate); _rate = rate; SchedulePlaybackPreferences(); ToolTipService.SetToolTip(RateButton, $"播放设置 · {rate:0.##}×"); ShowHud(); });
@@ -456,13 +503,27 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (!fullscreen) SetNativeCaptionButtonsVisible(_hudVisibility.IsVisible);
         var scale = root.RasterizationScale;
         var narrow = PlayerRoot.ActualWidth < 560;
-        BottomDock.Margin = new Thickness(narrow ? 16 : 28, 0, narrow ? 16 : 28, narrow ? 16 : 28);
-        BottomDock.Spacing = narrow ? 10 : 14;
-        TransportControls.Spacing = narrow ? 38 : 58;
-        PlayButton.Width = PlayButton.Height = narrow ? 70 : 82;
-        SkipBackButton.Width = SkipBackButton.Height = SkipForwardButton.Width = SkipForwardButton.Height = narrow ? 58 : 66;
-        MediaTitle.FontSize = narrow ? 18 : 22;
-        EpisodeTitle.FontSize = narrow ? 12 : 13;
+        var chromeLayout = (narrow, fullscreen, scale, _captionHeight, _captionLeftInset, _captionRightInset);
+        if (_lastChromeLayout != chromeLayout)
+        {
+            _lastChromeLayout = chromeLayout;
+            BottomDock.Margin = new Thickness(narrow ? 16 : 28, 0, narrow ? 16 : 28, narrow ? 16 : 28);
+            BottomDock.Spacing = narrow ? 10 : 14;
+            TransportControls.Spacing = narrow ? 38 : 58;
+            PlayButton.Width = PlayButton.Height = narrow ? 70 : 82;
+            SkipBackButton.Width = SkipBackButton.Height = SkipForwardButton.Width = SkipForwardButton.Height = narrow ? 58 : 66;
+            MediaTitle.FontSize = narrow ? 18 : 22;
+            EpisodeTitle.FontSize = narrow ? 12 : 13;
+            var captionHeight = fullscreen || _captionHeight <= 0 ? 48 : _captionHeight / scale;
+            ReturnButton.Height = FullscreenButton.Height = VolumeButton.Height = captionHeight;
+            ReturnButton.Width = FullscreenButton.Width = VolumeButton.Width = !fullscreen && _captionRightInset > 0 ? _captionRightInset / (3 * scale) : 46;
+            TitleActions.Margin = new Thickness(fullscreen ? 0 : _captionLeftInset / scale, 0, 0, 0);
+            VolumeButton.Margin = new Thickness(0, 0, fullscreen ? 0 : _captionRightInset / scale, 0);
+            FullscreenIcon.Symbol = fullscreen ? Symbol.BackToWindow : Symbol.FullScreen;
+            var label = fullscreen ? "退出全屏" : "全屏";
+            AutomationProperties.SetName(FullscreenButton, label);
+            ToolTipService.SetToolTip(FullscreenButton, label + " (F)");
+        }
         RefreshMoreInfo();
         var showTitleBar = !fullscreen && _hudVisibility.IsVisible;
         if (!showTitleBar)
@@ -482,15 +543,6 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 _titleBarAttached = true;
             }
         }
-        var captionHeight = fullscreen || _captionHeight <= 0 ? 48 : _captionHeight / scale;
-        ReturnButton.Height = FullscreenButton.Height = VolumeButton.Height = captionHeight;
-        ReturnButton.Width = FullscreenButton.Width = VolumeButton.Width = !fullscreen && _captionRightInset > 0 ? _captionRightInset / (3 * scale) : 46;
-        TitleActions.Margin = new Thickness(fullscreen ? 0 : _captionLeftInset / scale, 0, 0, 0);
-        VolumeButton.Margin = new Thickness(0, 0, fullscreen ? 0 : _captionRightInset / scale, 0);
-        FullscreenIcon.Symbol = fullscreen ? Symbol.BackToWindow : Symbol.FullScreen;
-        var label = fullscreen ? "退出全屏" : "全屏";
-        AutomationProperties.SetName(FullscreenButton, label);
-        ToolTipService.SetToolTip(FullscreenButton, label + " (F)");
         RectInt32 Bounds(FrameworkElement element)
         {
             var point = element.TransformToVisual(_window.Content as UIElement).TransformPoint(new global::Windows.Foundation.Point());
@@ -614,7 +666,15 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void Fullscreen_Click(object sender, RoutedEventArgs e) => ToggleFullscreen();
     private void Timeline_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
-        if (PositionLabel is not null) PositionLabel.Text = TimeLabel(e.NewValue);
+        if (PositionLabel is not null)
+        {
+            var wholeSecond = double.IsFinite(e.NewValue) ? (long)Math.Max(0, e.NewValue) : 0L;
+            if (wholeSecond != _lastPositionSecond)
+            {
+                _lastPositionSecond = wholeSecond;
+                PositionLabel.Text = TimeLabel(wholeSecond);
+            }
+        }
         if (!_updating && !_scrubbing && _session?.Ready == true) Run(() => SetPosition(e.NewValue));
     }
     private void ToggleMute() { _muted = !_muted; Run(() => _session?.SetVolume(_muted ? 0 : Volume.Value / 100)); SchedulePlaybackPreferences(); UpdateVolumeIcon(); ShowHud(); }

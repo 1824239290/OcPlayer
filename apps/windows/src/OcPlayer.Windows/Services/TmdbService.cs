@@ -89,9 +89,14 @@ internal sealed class TmdbService
     private readonly string _directory;
     private readonly Dictionary<string, Cached> _cache = [];
     private readonly Queue<string> _cacheOrder = [];
+    private readonly Dictionary<string, (SemaphoreSlim Gate, int Refs)> _entityLocks = [];
+    private readonly object _cacheGate = new();
     private readonly Dictionary<string, string> _links = [];
     private readonly object _linksGate = new();
-    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly object _fileIoGate = new();
+    private readonly SemaphoreSlim _gate = new(4, 4);
+    private long _clearGeneration;
+    private int _pruneQueued;
     public TmdbSettings Settings { get; }
     public int EnrichedCount { get { lock (_linksGate) return _links.Values.Count(x => x.Length > 0); } }
     public string? MatchKey(DemoMedia media, string tenant) { lock (_linksGate) return _links.GetValueOrDefault(tenant + ":" + media.Id) is { Length: > 0 } key ? key : null; }
@@ -126,13 +131,16 @@ internal sealed class TmdbService
     }
     private void RememberCache(string cacheKey, Cached entry)
     {
-        if (!_cache.ContainsKey(cacheKey))
+        lock (_cacheGate)
         {
-            if (_cache.Count >= 256 && _cacheOrder.TryDequeue(out var evicted))
-                _cache.Remove(evicted);
-            _cacheOrder.Enqueue(cacheKey);
+            if (!_cache.ContainsKey(cacheKey))
+            {
+                if (_cache.Count >= 256 && _cacheOrder.TryDequeue(out var evicted))
+                    _cache.Remove(evicted);
+                _cacheOrder.Enqueue(cacheKey);
+            }
+            _cache[cacheKey] = entry;
         }
-        _cache[cacheKey] = entry;
     }
     public string Image(string path, string size = "w780") => string.IsNullOrEmpty(path) ? "" : Settings.Current.ImageBase + "/" + size + "/" + path.TrimStart('/');
     private static string Hash(string text) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)));
@@ -140,15 +148,46 @@ internal sealed class TmdbService
     {
         var path = Path.Combine(_directory, name);
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try { File.WriteAllText(temporary, JsonSerializer.Serialize(value)); File.Move(temporary, path, true); }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        var payload = JsonSerializer.Serialize(value);
+        lock (_fileIoGate)
+        {
+            try { File.WriteAllText(temporary, payload); File.Move(temporary, path, true); }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        }
+    }
+    private SemaphoreSlim AcquireEntityLock(string cacheKey)
+    {
+        lock (_cacheGate)
+        {
+            if (_entityLocks.TryGetValue(cacheKey, out var entry))
+            {
+                _entityLocks[cacheKey] = (entry.Gate, entry.Refs + 1);
+                return entry.Gate;
+            }
+            var gate = new SemaphoreSlim(1, 1);
+            _entityLocks[cacheKey] = (gate, 1);
+            return gate;
+        }
+    }
+    private void ReleaseEntityLock(string cacheKey, SemaphoreSlim gate)
+    {
+        var dispose = false;
+        lock (_cacheGate)
+        {
+            if (_entityLocks.TryGetValue(cacheKey, out var entry) && ReferenceEquals(entry.Gate, gate))
+            {
+                if (entry.Refs <= 1) { _entityLocks.Remove(cacheKey); dispose = true; }
+                else _entityLocks[cacheKey] = (entry.Gate, entry.Refs - 1);
+            }
+        }
+        if (dispose) gate.Dispose();
     }
     private async Task<JsonElement> Call(string method, object args, CancellationToken token, string? languageOverride = null)
     {
         var p = Settings.Current;
         var node = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(args))!.AsObject();
         node["apiKey"] = p.ApiKey; node["apiBase"] = p.ApiBase; node["language"] = languageOverride ?? (p.Language == "en" ? "en-US" : p.Language);
-        var response = await _core.CallJSONAsync(method, node.ToJsonString(), token); token.ThrowIfCancellationRequested();
+        var response = await _core.CallJSONAsync(method, node.ToJsonString(), token).ConfigureAwait(false); token.ThrowIfCancellationRequested();
         if (!response.Ok) throw new InvalidOperationException($"TMDB 请求失败（{response.Code}），请检查凭据、镜像与网络。");
         return response.Data.Clone();
     }
@@ -156,69 +195,122 @@ internal sealed class TmdbService
     private async Task<JsonElement> Entity(string key, CancellationToken token)
     {
         var cacheKey = Settings.Current.Language + ":" + key;
+        var generation = Volatile.Read(ref _clearGeneration);
         // Airing series/seasons refresh daily; completed movie metadata may stay cached for a month.
         var age = key.StartsWith("tv/", StringComparison.Ordinal) ? 1 : 30;
         var ttl = TimeSpan.FromDays(age);
         var now = DateTimeOffset.UtcNow;
-        if (_cache.TryGetValue(cacheKey, out var cached) && now - cached.FetchedAt < ttl) return cached.Data;
+        Cached? cached;
+        lock (_cacheGate) _cache.TryGetValue(cacheKey, out cached);
+        if (cached is not null && now - cached.FetchedAt < ttl) return cached.Data;
         var name = Hash(cacheKey) + ".json";
         var filePath = Path.Combine(_directory, name);
-        if (cached is null && File.Exists(filePath))
+        if (cached is null)
         {
+            var diskCached = await Task.Run(() =>
+            {
+                lock (_fileIoGate)
+                {
+                    if (!File.Exists(filePath)) return null;
+                    try
+                    {
+                        if (JsonSerializer.Deserialize<Cached>(File.ReadAllText(filePath)) is { } loaded && loaded.Key == cacheKey && now - loaded.FetchedAt < ttl)
+                            return loaded;
+                    }
+                    catch (Exception ex) when (ex is JsonException or IOException) { }
+                    return null;
+                }
+            }, token).ConfigureAwait(false);
+            if (diskCached is not null)
+            {
+                if (Volatile.Read(ref _clearGeneration) == generation) RememberCache(cacheKey, diskCached);
+                return diskCached.Data;
+            }
+        }
+        var keyLock = AcquireEntityLock(cacheKey);
+        try
+        {
+            await keyLock.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                if (JsonSerializer.Deserialize<Cached>(File.ReadAllText(filePath)) is { } diskCached && diskCached.Key == cacheKey && now - diskCached.FetchedAt < ttl)
+                lock (_cacheGate)
                 {
-                    RememberCache(cacheKey, diskCached);
-                    return diskCached.Data;
+                    if (_cache.TryGetValue(cacheKey, out cached) && DateTimeOffset.UtcNow - cached.FetchedAt < ttl)
+                        return cached.Data;
                 }
-            }
-            catch (Exception ex) when (ex is JsonException or IOException) { }
-        }
-        var parts = key.Split('/'); var id = long.Parse(parts[1]);
-        var data = parts.Length == 4 ? await Call("tmdb.season", new { id, seasonNumber = int.Parse(parts[3]) }, token)
-            : await Call("tmdb.entity", new { id, mediaType = parts[0] }, token);
-        if (parts.Length == 4 && Settings.Current.Language != "en")
-        {
-            var entries = Json.Get(data, "episodes");
-            if (Json.Text(data, "name").Length == 0 || Json.Text(data, "overview").Length == 0
-                || entries.ValueKind == JsonValueKind.Array && entries.EnumerateArray().Any(x => Json.Text(x, "name").Length == 0 || Json.Text(x, "overview").Length == 0))
-            {
+                await _gate.WaitAsync(token).ConfigureAwait(false);
+                JsonElement data;
                 try
                 {
-                    var fallback = await Call("tmdb.season", new { id, seasonNumber = int.Parse(parts[3]) }, token, "en-US");
-                    var merged = System.Text.Json.Nodes.JsonNode.Parse(data.GetRawText())!.AsObject();
-                    foreach (var field in new[] { "name", "overview", "poster_path" }) if (Json.Text(data, field).Length == 0) merged[field] = Json.Text(fallback, field);
-                    var other = Json.Get(fallback, "episodes");
-                    var byNumber = new Dictionary<int, JsonElement>();
-                    if (other.ValueKind == JsonValueKind.Array)
+                    var parts = key.Split('/'); var id = long.Parse(parts[1]);
+                    data = parts.Length == 4 ? await Call("tmdb.season", new { id, seasonNumber = int.Parse(parts[3]) }, token).ConfigureAwait(false)
+                        : await Call("tmdb.entity", new { id, mediaType = parts[0] }, token).ConfigureAwait(false);
+                    if (parts.Length == 4 && Settings.Current.Language != "en")
                     {
-                        foreach (var item in other.EnumerateArray())
+                        var entries = Json.Get(data, "episodes");
+                        if (Json.Text(data, "name").Length == 0 || Json.Text(data, "overview").Length == 0
+                            || entries.ValueKind == JsonValueKind.Array && entries.EnumerateArray().Any(x => Json.Text(x, "name").Length == 0 || Json.Text(x, "overview").Length == 0))
                         {
-                            if (item.ValueKind == JsonValueKind.Object)
-                                byNumber.TryAdd((int)Json.Number(item, "episode_number"), item);
+                            try
+                            {
+                                var fallback = await Call("tmdb.season", new { id, seasonNumber = int.Parse(parts[3]) }, token, "en-US").ConfigureAwait(false);
+                                var merged = System.Text.Json.Nodes.JsonNode.Parse(data.GetRawText())!.AsObject();
+                                foreach (var field in new[] { "name", "overview", "poster_path" }) if (Json.Text(data, field).Length == 0) merged[field] = Json.Text(fallback, field);
+                                var other = Json.Get(fallback, "episodes");
+                                var byNumber = new Dictionary<int, JsonElement>();
+                                if (other.ValueKind == JsonValueKind.Array)
+                                {
+                                    foreach (var item in other.EnumerateArray())
+                                    {
+                                        if (item.ValueKind == JsonValueKind.Object)
+                                            byNumber.TryAdd((int)Json.Number(item, "episode_number"), item);
+                                    }
+                                }
+                                if (merged["episodes"] is System.Text.Json.Nodes.JsonArray episodeArray) foreach (var episode in episodeArray.OfType<System.Text.Json.Nodes.JsonObject>())
+                                {
+                                    if (episode["episode_number"] is null || !episode["episode_number"]!.AsValue().TryGetValue<int>(out var episodeNumber)) continue;
+                                    if (!byNumber.TryGetValue(episodeNumber, out var translated)) continue;
+                                    foreach (var field in new[] { "name", "overview", "still_path" }) if (string.IsNullOrEmpty(episode[field]?.GetValue<string>())) episode[field] = Json.Text(translated, field);
+                                }
+                                data = JsonSerializer.SerializeToElement(merged);
+                            }
+                            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NullReferenceException or JsonException or FormatException or OverflowException)
+                            { /* Optional English fallback must not discard primary metadata. */ }
                         }
                     }
-                    if (merged["episodes"] is System.Text.Json.Nodes.JsonArray episodeArray) foreach (var episode in episodeArray.OfType<System.Text.Json.Nodes.JsonObject>())
-                    {
-                        if (episode["episode_number"] is null || !episode["episode_number"]!.AsValue().TryGetValue<int>(out var episodeNumber)) continue;
-                        if (!byNumber.TryGetValue(episodeNumber, out var translated)) continue;
-                        foreach (var field in new[] { "name", "overview", "still_path" }) if (string.IsNullOrEmpty(episode[field]?.GetValue<string>())) episode[field] = Json.Text(translated, field);
-                    }
-                    data = JsonSerializer.SerializeToElement(merged);
                 }
-                catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NullReferenceException or JsonException or FormatException or OverflowException)
-                { /* Optional English fallback must not discard primary metadata. */ }
+                finally { _gate.Release(); }
+                if (Volatile.Read(ref _clearGeneration) == generation)
+                {
+                    var fresh = new Cached(cacheKey, DateTimeOffset.UtcNow, data);
+                    RememberCache(cacheKey, fresh);
+                    await Task.Run(() =>
+                    {
+                        if (Volatile.Read(ref _clearGeneration) == generation) Write(name, fresh);
+                    }).ConfigureAwait(false);
+                    if (Interlocked.CompareExchange(ref _pruneQueued, 1, 0) == 0)
+                    {
+                        _ = Task.Run(() =>
+                        {
+                            try
+                            {
+                                lock (_fileIoGate)
+                                    CacheFiles.Prune(_directory, CapacityBytes, CacheFiles.HashedJson, TimeSpan.FromDays(30), filePath);
+                            }
+                            finally { Volatile.Write(ref _pruneQueued, 0); }
+                        });
+                    }
+                }
+                return data;
             }
+            finally { keyLock.Release(); }
         }
-        cached = new(cacheKey, DateTimeOffset.UtcNow, data); RememberCache(cacheKey, cached); Write(name, cached);
-        CacheFiles.Prune(_directory, CapacityBytes, CacheFiles.HashedJson, TimeSpan.FromDays(30), filePath);
-        return data;
+        finally { ReleaseEntityLock(cacheKey, keyLock); }
     }
     public async Task<JsonElement?> Season(long seriesId, int number, CancellationToken token)
     {
         if (!Settings.Current.Configured) return null;
-        await _gate.WaitAsync(token); try { return await Entity($"tv/{seriesId}/season/{number}", token); } finally { _gate.Release(); }
+        return await Entity($"tv/{seriesId}/season/{number}", token).ConfigureAwait(false);
     }
     private async Task<string?> Resolve(DemoMedia media, string tenant, CancellationToken token)
     {
@@ -231,81 +323,94 @@ internal sealed class TmdbService
         if (media.TmdbId is > 0) return type + "/" + media.TmdbId;
         var item = new { name = media.Title, kind = media.Kind, originalTitle = media.OriginalTitle, year = int.TryParse(media.Year, out var y) ? (int?)y : null };
         var results = new List<JsonElement>();
-        foreach (var query in new[] { media.Title, media.OriginalTitle }.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase))
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
         {
-            var response = await Search(query, type, item.year, token); if (response.ValueKind == JsonValueKind.Array) results.AddRange(response.EnumerateArray());
+            foreach (var query in new[] { media.Title, media.OriginalTitle }.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                var response = await Search(query, type, item.year, token).ConfigureAwait(false); if (response.ValueKind == JsonValueKind.Array) results.AddRange(response.EnumerateArray());
+            }
         }
+        finally { _gate.Release(); }
         var candidates = results.DistinctBy(x => Json.Number(x, "id")).Select(x => new { id = (long)Json.Number(x, "id"), mediaType = type,
             title = Json.First(x, "title", "name"), originalTitle = Json.First(x, "original_title", "original_name"),
             year = int.TryParse(Json.First(x, "release_date", "first_air_date").Split('-')[0], out var yr) ? (int?)yr : null, popularity = Json.Number(x, "popularity") }).ToArray();
-        var rank = PlaybackSession.Require(_core.Call("tmdb.matcher", new { operation = "rank", item, candidates }));
+        var rank = PlaybackSession.Require(await _core.CallAsync("tmdb.matcher", new { operation = "rank", item, candidates }, token).ConfigureAwait(false));
         var match = Json.Get(rank, "match");
         return Json.Get(match, "shouldApplyAutomatically").ValueKind == JsonValueKind.True ? Json.Text(match, "entityKey") : null;
     }
     public async Task<DemoMedia> Enrich(DemoMedia media, string tenantId, CancellationToken token)
     {
         if (!Settings.Current.Configured || media.Kind is not ("movie" or "series" or "boxSet")) return media;
-        await _gate.WaitAsync(token);
-        try
+        var generation = Volatile.Read(ref _clearGeneration);
+        var key = await Resolve(media, tenantId, token).ConfigureAwait(false); if (string.IsNullOrEmpty(key)) return media;
+        var entity = await Entity(key, token).ConfigureAwait(false);
+        var linkKey = tenantId + ":" + media.Id;
+        var needLinkWrite = false;
+        lock (_linksGate)
         {
-            var key = await Resolve(media, tenantId, token); if (string.IsNullOrEmpty(key)) return media;
-            var entity = await Entity(key, token);
-            var linkKey = tenantId + ":" + media.Id;
-            lock (_linksGate)
+            if (Volatile.Read(ref _clearGeneration) == generation
+                && (!_links.TryGetValue(linkKey, out var existingLink) || existingLink != key))
             {
-                if (!_links.TryGetValue(linkKey, out var existingLink) || existingLink != key)
-                {
-                    _links[linkKey] = key;
-                    Write("links.json", _links);
-                }
+                _links[linkKey] = key;
+                needLinkWrite = true;
             }
-            var p = Settings.Current;
-            string Text(string current, string replacement) => replacement.Length > 0 && (p.PreferText || string.IsNullOrWhiteSpace(current)) ? replacement : current;
-            string Art(string current, string replacement, string size = "w780") => replacement.Length > 0 && (p.ReplaceImages || string.IsNullOrWhiteSpace(current)) ? Image(replacement, size) : current;
-            var episodes = media.Episodes; var seasons = media.Seasons; var seasonOverview = media.SeasonOverview;
-            if (media.Kind == "series")
-            {
-                var availableSeasons = Json.Get(entity, "seasons");
-                if (availableSeasons.ValueKind == JsonValueKind.Array)
-                {
-                    var all = (seasons ?? []).ToList();
-                    foreach (var s in availableSeasons.EnumerateArray())
-                    {
-                        var n = (int)Json.Number(s, "season_number");
-                        var index = all.FindIndex(x => x.Number == n);
-                        if (index >= 0) all[index] = all[index] with { Overview = Text(all[index].Overview, Json.Text(s, "overview")) };
-                        else if (p.ShowMissingEpisodes) all.Add(new("tmdb:" + n, Json.Text(s, "name"), n, Overview: Json.Text(s, "overview")));
-                    }
-                    seasons = all.OrderBy(x => x.Number).ToArray();
-                }
-                var number = media.SelectedSeasonId?.StartsWith("tmdb:", StringComparison.Ordinal) == true && int.TryParse(media.SelectedSeasonId[5..], out var synthetic) ? synthetic : media.SeasonNumber ?? seasons?.FirstOrDefault(x => x.Id == media.SelectedSeasonId)?.Number
-                    ?? episodes?.FirstOrDefault()?.SeasonNumber ?? seasons?.FirstOrDefault(x => x.Number > 0)?.Number;
-                if (number is not null)
-                {
-                    var season = await Entity(key + "/season/" + number, token);
-                    seasonOverview = Text(seasonOverview ?? "", Json.Text(season, "overview"));
-                    var merged = (episodes ?? []).Where(x => x.SeasonNumber == number && x.Available).ToList();
-                    var entries = Json.Get(season, "episodes");
-                    foreach (var ep in entries.ValueKind == JsonValueKind.Array ? entries.EnumerateArray().ToArray() : [])
-                    {
-                        var n = (int)Json.Number(ep, "episode_number"); var index = merged.FindIndex(x => x.Number == n && x.SeasonNumber == number);
-                        if (index >= 0) merged[index] = merged[index] with { Title = Text(merged[index].Title, Json.Text(ep, "name")), Artwork = Art(merged[index].Artwork, Json.Text(ep, "still_path")), Overview = Text(merged[index].Overview, Json.Text(ep, "overview")), AirDate = string.IsNullOrEmpty(merged[index].AirDate) ? Json.Text(ep, "air_date") : merged[index].AirDate };
-                        else if (p.ShowMissingEpisodes) merged.Add(new(n, Json.Text(ep, "name"), Image(Json.Text(ep, "still_path")), false, SeasonNumber: number.Value, DurationSeconds: Json.Number(ep, "runtime") * 60, Overview: Json.Text(ep, "overview"), AirDate: Json.Text(ep, "air_date")));
-                    }
-                    episodes = merged.OrderBy(x => x.Number).ToArray();
-                }
-            }
-            var genres = Json.Get(entity, "genres"); var cast = Json.Get(entity, "cast");
-            return media with { TmdbId = (long)Json.Number(entity, "id"), Title = Text(media.Title, Json.First(entity, "title", "name")),
-                OriginalTitle = Text(media.OriginalTitle, Json.First(entity, "original_title", "original_name")), Description = Text(media.Description, Json.Text(entity, "overview")),
-                Category = Text(media.Category, genres.ValueKind == JsonValueKind.Array ? string.Join(" / ", genres.EnumerateArray().Select(x => x.GetString())) : ""),
-                Artwork = Art(media.Artwork, Json.Text(entity, "poster_path")), BackdropArtwork = Art(media.BackdropArtwork, Json.Text(entity, "backdrop_path"), "original"),
-                DetailArtwork = Art(media.DetailArtwork, Json.Text(entity, "backdrop_path"), "original"),
-                CommunityRating = media.CommunityRating ?? (Json.Number(entity, "vote_average") > 0 ? Json.Number(entity, "vote_average") : null),
-                Cast = media.Cast is { Length: > 0 } ? media.Cast : cast.ValueKind == JsonValueKind.Array ? cast.EnumerateArray().Select(x => new DemoPerson(Json.Text(x, "name"), Json.Text(x, "character"), Image(Json.Text(x, "profile_path"), "w185"))).ToArray() : null,
-                Seasons = seasons, Episodes = episodes, SeasonOverview = seasonOverview };
         }
-        finally { _gate.Release(); }
+        if (needLinkWrite)
+        {
+            await Task.Run(() =>
+            {
+                lock (_linksGate)
+                {
+                    if (Volatile.Read(ref _clearGeneration) == generation) Write("links.json", _links);
+                }
+            }).ConfigureAwait(false);
+        }
+        var p = Settings.Current;
+        string Text(string current, string replacement) => replacement.Length > 0 && (p.PreferText || string.IsNullOrWhiteSpace(current)) ? replacement : current;
+        string Art(string current, string replacement, string size = "w780") => replacement.Length > 0 && (p.ReplaceImages || string.IsNullOrWhiteSpace(current)) ? Image(replacement, size) : current;
+        var episodes = media.Episodes; var seasons = media.Seasons; var seasonOverview = media.SeasonOverview;
+        if (media.Kind == "series")
+        {
+            var availableSeasons = Json.Get(entity, "seasons");
+            if (availableSeasons.ValueKind == JsonValueKind.Array)
+            {
+                var all = (seasons ?? []).ToList();
+                foreach (var s in availableSeasons.EnumerateArray())
+                {
+                    var n = (int)Json.Number(s, "season_number");
+                    var index = all.FindIndex(x => x.Number == n);
+                    if (index >= 0) all[index] = all[index] with { Overview = Text(all[index].Overview, Json.Text(s, "overview")) };
+                    else if (p.ShowMissingEpisodes) all.Add(new("tmdb:" + n, Json.Text(s, "name"), n, Overview: Json.Text(s, "overview")));
+                }
+                seasons = all.OrderBy(x => x.Number).ToArray();
+            }
+            var number = media.SelectedSeasonId?.StartsWith("tmdb:", StringComparison.Ordinal) == true && int.TryParse(media.SelectedSeasonId[5..], out var synthetic) ? synthetic : media.SeasonNumber ?? seasons?.FirstOrDefault(x => x.Id == media.SelectedSeasonId)?.Number
+                ?? episodes?.FirstOrDefault()?.SeasonNumber ?? seasons?.FirstOrDefault(x => x.Number > 0)?.Number;
+            if (number is not null)
+            {
+                var season = await Entity(key + "/season/" + number, token).ConfigureAwait(false);
+                seasonOverview = Text(seasonOverview ?? "", Json.Text(season, "overview"));
+                var merged = (episodes ?? []).Where(x => x.SeasonNumber == number && x.Available).ToList();
+                var entries = Json.Get(season, "episodes");
+                foreach (var ep in entries.ValueKind == JsonValueKind.Array ? entries.EnumerateArray().ToArray() : [])
+                {
+                    var n = (int)Json.Number(ep, "episode_number"); var index = merged.FindIndex(x => x.Number == n && x.SeasonNumber == number);
+                    if (index >= 0) merged[index] = merged[index] with { Title = Text(merged[index].Title, Json.Text(ep, "name")), Artwork = Art(merged[index].Artwork, Json.Text(ep, "still_path")), Overview = Text(merged[index].Overview, Json.Text(ep, "overview")), AirDate = string.IsNullOrEmpty(merged[index].AirDate) ? Json.Text(ep, "air_date") : merged[index].AirDate };
+                    else if (p.ShowMissingEpisodes) merged.Add(new(n, Json.Text(ep, "name"), Image(Json.Text(ep, "still_path")), false, SeasonNumber: number.Value, DurationSeconds: Json.Number(ep, "runtime") * 60, Overview: Json.Text(ep, "overview"), AirDate: Json.Text(ep, "air_date")));
+                }
+                episodes = merged.OrderBy(x => x.Number).ToArray();
+            }
+        }
+        var genres = Json.Get(entity, "genres"); var cast = Json.Get(entity, "cast");
+        return media with { TmdbId = (long)Json.Number(entity, "id"), Title = Text(media.Title, Json.First(entity, "title", "name")),
+            OriginalTitle = Text(media.OriginalTitle, Json.First(entity, "original_title", "original_name")), Description = Text(media.Description, Json.Text(entity, "overview")),
+            Category = Text(media.Category, genres.ValueKind == JsonValueKind.Array ? string.Join(" / ", genres.EnumerateArray().Select(x => x.GetString())) : ""),
+            Artwork = Art(media.Artwork, Json.Text(entity, "poster_path")), BackdropArtwork = Art(media.BackdropArtwork, Json.Text(entity, "backdrop_path"), "original"),
+            DetailArtwork = Art(media.DetailArtwork, Json.Text(entity, "backdrop_path"), "original"),
+            CommunityRating = media.CommunityRating ?? (Json.Number(entity, "vote_average") > 0 ? Json.Number(entity, "vote_average") : null),
+            Cast = media.Cast is { Length: > 0 } ? media.Cast : cast.ValueKind == JsonValueKind.Array ? cast.EnumerateArray().Select(x => new DemoPerson(Json.Text(x, "name"), Json.Text(x, "character"), Image(Json.Text(x, "profile_path"), "w185"))).ToArray() : null,
+            Seasons = seasons, Episodes = episodes, SeasonOverview = seasonOverview };
     }
     public async Task EnrichLibrary(MediaServer server, IProgress<TmdbBatchProgress>? progress, CancellationToken token)
     {
@@ -335,7 +440,7 @@ internal sealed class TmdbService
                     var seasonCount = 0;
                     if (result.Kind == "series" && result.TmdbId is > 0)
                     {
-                        JsonElement entity; await _gate.WaitAsync(token); try { entity = await Entity("tv/" + result.TmdbId, token); } finally { _gate.Release(); }
+                        var entity = await Entity("tv/" + result.TmdbId, token);
                         var allSeasons = Json.Get(entity, "seasons");
                         foreach (var s in allSeasons.ValueKind == JsonValueKind.Array ? allSeasons.EnumerateArray().ToArray() : [])
                         { await Season(result.TmdbId.Value, (int)Json.Number(s, "season_number"), token); seasonCount++; }
@@ -355,15 +460,16 @@ internal sealed class TmdbService
     public async Task Clear(CancellationToken token = default)
     {
         if (BatchRunning) throw new InvalidOperationException("请先取消正在执行的补全任务。");
-        await _gate.WaitAsync(token);
-        try
+        await Task.Run(() =>
         {
             lock (_linksGate)
+            lock (_cacheGate)
+            lock (_fileIoGate)
             {
+                Interlocked.Increment(ref _clearGeneration);
                 foreach (var path in Directory.EnumerateFiles(_directory, "*.json")) File.Delete(path);
                 _cache.Clear(); _cacheOrder.Clear(); _links.Clear(); LastBatch = null;
             }
-        }
-        finally { _gate.Release(); }
+        }, token);
     }
 }

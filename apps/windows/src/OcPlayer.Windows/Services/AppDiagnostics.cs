@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -7,6 +9,8 @@ internal sealed record DiagnosticRecord(DateTimeOffset Time, string Level, strin
 internal static class AppDiagnostics
 {
     private static readonly object Gate = new();
+    private static readonly ConcurrentQueue<(string Directory, string File, string Line)> PendingLines = new();
+    private static int _flushScheduled;
     private static readonly Regex WindowsUserPathPattern = new(@"[A-Za-z]:\\Users\\[^\\\s""'<>]+(?:\\[^\s""'<>]*)?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex UrlPattern = new(@"[a-z][a-z0-9+.-]*://[^\s""'<>]+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex AuthHeaderPattern = new(@"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -16,7 +20,12 @@ internal static class AppDiagnostics
     public static string FilePath => Path.Combine(DirectoryPath, "diagnostics.jsonl");
     public static string[] NativeTracePaths => new[] { "erika-playback.log", "erika-capi.log", "erika-danmaku.log" }.Select(x => Path.Combine(DirectoryPath, x)).ToArray();
     public static long NativeTraceBytes => NativeTracePaths.Where(File.Exists).Sum(x => new FileInfo(x).Length);
-    static AppDiagnostics() { RuntimeSettings.Changed += ConfigureDanmakuTrace; ConfigureDanmakuTrace(RuntimeSettings.Current); }
+    static AppDiagnostics()
+    {
+        RuntimeSettings.Changed += ConfigureDanmakuTrace;
+        ConfigureDanmakuTrace(RuntimeSettings.Current);
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Flush();
+    }
     private static void ConfigureDanmakuTrace(RuntimePreferences settings)
     {
         try { Directory.CreateDirectory(DirectoryPath); }
@@ -46,18 +55,59 @@ internal static class AppDiagnostics
         message = AuthHeaderPattern.Replace(message, "$1 <redacted>");
         message = CredentialPattern.Replace(message, "$1$2$3$4<redacted>");
         message = JwtPattern.Replace(message, "<redacted-token>");
-        lock (Gate)
+        var line = JsonSerializer.Serialize(new DiagnosticRecord(DateTimeOffset.Now, level, message)) + Environment.NewLine;
+        PendingLines.Enqueue((DirectoryPath, FilePath, line));
+        if (Interlocked.CompareExchange(ref _flushScheduled, 1, 0) == 0)
+            _ = Task.Run(DrainBackground);
+    }
+    private static void DrainPendingLocked()
+    {
+        if (PendingLines.IsEmpty) return;
+        var batches = new Dictionary<(string Directory, string File), StringBuilder>();
+        while (PendingLines.TryDequeue(out var entry))
         {
-            try { Directory.CreateDirectory(DirectoryPath);
-                if (File.Exists(FilePath) && new FileInfo(FilePath).Length > 4 * 1024 * 1024) File.Move(FilePath, Path.Combine(DirectoryPath, "diagnostics-previous.jsonl"), true);
-                File.AppendAllText(FilePath, JsonSerializer.Serialize(new DiagnosticRecord(DateTimeOffset.Now, level, message)) + Environment.NewLine); }
+            var key = (entry.Directory, entry.File);
+            if (!batches.TryGetValue(key, out var builder))
+                batches[key] = builder = new StringBuilder();
+            builder.Append(entry.Line);
+        }
+        foreach (var ((dir, file), builder) in batches)
+        {
+            try
+            {
+                Directory.CreateDirectory(dir);
+                if (File.Exists(file) && new FileInfo(file).Length > 4 * 1024 * 1024)
+                    File.Move(file, Path.Combine(dir, "diagnostics-previous.jsonl"), true);
+                File.AppendAllText(file, builder.ToString());
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* Logging must not interrupt playback. */ }
         }
+    }
+    private static void DrainBackground()
+    {
+        try
+        {
+            while (!PendingLines.IsEmpty)
+            {
+                lock (Gate) DrainPendingLocked();
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _flushScheduled, 0);
+            if (!PendingLines.IsEmpty && Interlocked.CompareExchange(ref _flushScheduled, 1, 0) == 0)
+                _ = Task.Run(DrainBackground);
+        }
+    }
+    public static void Flush()
+    {
+        lock (Gate) DrainPendingLocked();
     }
     public static Task<(long Count, long Bytes, DiagnosticRecord[] Recent)> Read() => Task.Run(() =>
     {
         lock (Gate)
         {
+            DrainPendingLocked();
             long count = 0, bytes = 0; var recent = new Queue<DiagnosticRecord>();
             if (Directory.Exists(DirectoryPath)) foreach (var path in Directory.EnumerateFiles(DirectoryPath, "diagnostics*.jsonl").OrderBy(File.GetLastWriteTimeUtc))
             {
@@ -72,6 +122,7 @@ internal static class AppDiagnostics
     {
         lock (Gate)
         {
+            while (PendingLines.TryDequeue(out _)) { }
             if (Directory.Exists(DirectoryPath)) foreach (var path in Directory.EnumerateFiles(DirectoryPath, "diagnostics*.jsonl")) File.Delete(path);
             foreach (var path in NativeTracePaths.SelectMany(x => new[] { x, x + ".previous" }).Where(File.Exists)) File.Delete(path);
         }

@@ -22,6 +22,8 @@ internal sealed class HorizontalMediaRail : Grid
     private readonly Button _next;
     private bool _hovering;
     private bool _keyboardFocus;
+    private (bool CanScroll, bool Visible)? _previousState;
+    private (bool CanScroll, bool Visible)? _nextState;
     private double _targetOffset;
     private int _scrollCorrelationId = -1;
 
@@ -140,13 +142,16 @@ internal sealed class HorizontalMediaRail : Grid
 
     private void UpdateArrows()
     {
-        UpdateArrow(_previous, _scroll.HorizontalOffset > EdgeTolerance);
-        UpdateArrow(_next, _scroll.ScrollableWidth - _scroll.HorizontalOffset > EdgeTolerance);
+        UpdateArrow(_previous, _scroll.HorizontalOffset > EdgeTolerance, ref _previousState);
+        UpdateArrow(_next, _scroll.ScrollableWidth - _scroll.HorizontalOffset > EdgeTolerance, ref _nextState);
     }
 
-    private void UpdateArrow(Button button, bool canScroll)
+    private void UpdateArrow(Button button, bool canScroll, ref (bool CanScroll, bool Visible)? state)
     {
         var visible = canScroll && (_hovering || _keyboardFocus);
+        var next = (canScroll, visible);
+        if (state == next) return;
+        state = next;
         button.IsEnabled = canScroll;
         button.Opacity = visible ? 1 : 0;
         button.IsHitTestVisible = visible;

@@ -97,11 +97,25 @@ internal sealed partial class RuntimeSettingsPages(DemoViewModel model, Action<s
         field.LostFocus += (_, _) => change(field.Text.Length == 0 ? null : field.Text);
         var picker = new ColorPicker { IsAlphaEnabled = true, IsAlphaSliderVisible = true, IsAlphaTextInputVisible = true, Width = 300 };
         if (value is { Length: 9 } && uint.TryParse(value[1..], System.Globalization.NumberStyles.HexNumber, null, out var rgba)) picker.Color = global::Windows.UI.Color.FromArgb((byte)rgba, (byte)(rgba >> 24), (byte)(rgba >> 16), (byte)(rgba >> 8));
-        var pick = new Button { Content = "选择颜色…", Flyout = new Flyout { Content = picker }, Padding = new Thickness(12, 4, 12, 4) };
+        var flyout = new Flyout { Content = picker };
+        var pick = new Button { Content = "选择颜色…", Flyout = flyout, Padding = new Thickness(12, 4, 12, 4) };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         buttons.Children.Add(pick);
-        var reset = new Button { Content = "还原", Padding = new Thickness(12, 4, 12, 4) }; reset.Click += (_, _) => { field.Text = ""; change(null); }; buttons.Children.Add(reset);
-        picker.ColorChanged += (_, args) => { var c = args.NewColor; field.Text = $"#{c.R:X2}{c.G:X2}{c.B:X2}{c.A:X2}"; change(field.Text); };
+        var colorSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
+        string? pendingColor = null;
+        void FlushColor()
+        {
+            colorSaveTimer.Stop();
+            if (pendingColor is { } colorText)
+            {
+                pendingColor = null;
+                change(colorText);
+            }
+        }
+        colorSaveTimer.Tick += (_, _) => FlushColor();
+        flyout.Closed += (_, _) => FlushColor();
+        var reset = new Button { Content = "还原", Padding = new Thickness(12, 4, 12, 4) }; reset.Click += (_, _) => { colorSaveTimer.Stop(); pendingColor = null; field.Text = ""; change(null); }; buttons.Children.Add(reset);
+        picker.ColorChanged += (_, args) => { var c = args.NewColor; var hex = $"#{c.R:X2}{c.G:X2}{c.B:X2}{c.A:X2}"; field.Text = hex; pendingColor = hex; colorSaveTimer.Stop(); colorSaveTimer.Start(); };
         buttons.Margin = new Thickness(0, 0, 0, 8); page.Children.Add(buttons);
     }
     private static async Task<bool> Confirm(FrameworkElement owner, string title, string text) => await ShowDialogSafe(new ContentDialog { XamlRoot = owner.XamlRoot, Title = title,

@@ -137,12 +137,12 @@ internal sealed class ViewingHistory(string directory)
                 archive = ReadFromDisk(PathFor(record.Source, true), record.Source);
                 _cache[key] = archive;
             }
+            var sanitizedRecord = record with { Media = Sanitize(record.Media) };
             var records = archive.Records.ToList();
-            var index = records.FindIndex(x => x.Id == record.Id);
-            if (index >= 0) { if (records[index].ActualSeconds > record.ActualSeconds) return null; records[index] = record; }
-            else records.Add(record);
-            var updated = archive with { Records = records.OrderByDescending(x => x.WatchedAt).ToArray() };
-            var sanitized = updated with { Records = updated.Records.Select(x => x with { Media = Sanitize(x.Media) }).ToArray() };
+            var index = records.FindIndex(x => x.Id == sanitizedRecord.Id);
+            if (index >= 0) { if (records[index].ActualSeconds > sanitizedRecord.ActualSeconds) return null; records[index] = sanitizedRecord; }
+            else records.Add(sanitizedRecord);
+            var sanitized = archive with { Records = records.OrderByDescending(x => x.WatchedAt).ToArray() };
             _cache[key] = sanitized;
             var version = _versions.GetValueOrDefault(key) + 1;
             _versions[key] = version;
@@ -195,12 +195,19 @@ internal sealed class ViewingHistory(string directory)
     internal static ViewingRecord[] Merge(IEnumerable<ViewingRecord> server, IEnumerable<ViewingRecord> actual, DateTimeOffset now)
     {
         static string Key(ViewingRecord row) => $"{row.Source}/{row.Media.Id}/{row.WatchedAt.LocalDateTime:yyyy-MM-dd}";
-        var serverRows = server.ToArray(); var completed = serverRows.ToDictionary(Key);
+        var serverRows = server.ToArray();
+        var completed = new Dictionary<string, ViewingRecord>(serverRows.Length);
+        var metadataByKey = new Dictionary<(string Source, string MediaId), DemoMedia>(serverRows.Length);
+        foreach (var row in serverRows)
+        {
+            completed[Key(row)] = row;
+            metadataByKey.TryAdd((row.Source, row.Media.Id), row.Media);
+        }
         var grouped = actual.Where(x => x.ActualSeconds is > 0 && double.IsFinite(x.ActualSeconds.Value) && x.WatchedAt <= now.AddMinutes(5)).GroupBy(Key);
         foreach (var group in grouped)
         {
             var latest = group.MaxBy(x => x.WatchedAt)!;
-            var metadata = serverRows.FirstOrDefault(x => x.Source == latest.Source && x.Media.Id == latest.Media.Id)?.Media;
+            var metadata = metadataByKey.GetValueOrDefault((latest.Source, latest.Media.Id));
             completed[group.Key] = latest with { ActualSeconds = group.Sum(x => x.ActualSeconds), Completed = completed.ContainsKey(group.Key),
                 Media = string.IsNullOrWhiteSpace(latest.Media.Category) && metadata is not null ? latest.Media with { Category = metadata.Category } : latest.Media };
         }
@@ -241,8 +248,8 @@ internal sealed class ViewingRecorder(ViewingHistory history, string source, Dem
             }
         }
         _time = time; _position = position; _playing = playing;
-        if (!playing) { Flush(); _savedAt = time; }
-        else if (time - _savedAt >= 15) { FlushAsync(); _savedAt = time; }
+        if (!playing) { if (_days.Count > 0) FlushAsync(); _savedAt = time; }
+        else if (time - _savedAt >= 15) { if (_days.Count > 0) FlushAsync(); _savedAt = time; }
     }
     public void Flush()
     {
