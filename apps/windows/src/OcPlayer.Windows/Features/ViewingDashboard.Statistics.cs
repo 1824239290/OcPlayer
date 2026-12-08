@@ -11,8 +11,8 @@ namespace OcPlayer.Windows.Features;
 
 internal sealed partial class IntegrationPages
 {
-    private void BuildDashboardStatistics(StackPanel host, ViewingRecord[] records, ViewingArchive archive, bool bangumi,
-        StackPanel bangumiCollectionsHost, DashboardSelection selection)
+    private void BuildDashboardStatistics(StackPanel host, ViewingRecord[] records, ViewingArchive archive,
+        StackPanel? bangumiCollectionsHost, DashboardSelection selection)
     {
         var left = Stack(14); var right = Stack(14);
         var day = Stack(12);
@@ -25,11 +25,8 @@ internal sealed partial class IntegrationPages
             day.Children.Add(DashboardMuted(rows.Length == 0 ? "当天还没有留下观看记录" : $"实播 {rows.Sum(x => x.ActualSeconds ?? 0) / 60:0.#} 分钟 · 估算 {rows.Where(x => x.ActualSeconds is null).Sum(x => x.Seconds) / 60:0.#} 分钟", 10));
         }
         SelectDay(selection.Day); left.Children.Add(DashboardCard(day));
-        if (bangumi)
-        {
-            if (bangumiCollectionsHost.Parent is Panel oldParent) oldParent.Children.Remove(bangumiCollectionsHost);
+        if (bangumiCollectionsHost is not null)
             left.Children.Add(bangumiCollectionsHost);
-        }
         left.Children.Add(DashboardGenres(records)); left.Children.Add(DashboardTrends(records, archive));
         right.Children.Add(DashboardActivity(records, archive, selection.Day, SelectDay));
         right.Children.Add(DashboardMonth(records, archive, selection));
