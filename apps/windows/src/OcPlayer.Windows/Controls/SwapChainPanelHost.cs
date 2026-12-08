@@ -34,6 +34,7 @@ internal sealed class SwapChainPanelHost : IDisposable
     private delegate int SetMatrixTransform(IntPtr instance, in DXGI_MATRIX_3X2_F matrix);
 
     public event EventHandler? CompositionScaleChanged;
+    internal IntPtr BoundSwapChain => _bound;
 
     public SwapChainPanelHost(SwapChainPanel panel)
     {

@@ -1,6 +1,7 @@
 #if DEBUG
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
@@ -82,8 +83,15 @@ internal sealed class NativePlayerVerification : Window
                     "failed automatic save restores the renderer switch and reports the storage error");
                 await Wait(() => Field<PlaybackSession>("_session") is { Ready: true, HasFirstFrame: true });
                 var session = Field<PlaybackSession>("_session");
-                Check(session.VideoWidth > 0 && session.Stats.GetProperty("decodedVideoFrames").GetUInt64() > 0,
-                    "WinUI player attaches its swap chain and decodes real video");
+                var surface = Field<OcPlayer.Windows.Controls.SwapChainPanelHost>("_surface");
+                bool SwapChainMatchesCurrent()
+                {
+                    var current = session.GetSwapChain();
+                    try { return current != IntPtr.Zero && surface.BoundSwapChain == current; }
+                    finally { if (current != IntPtr.Zero) Marshal.Release(current); }
+                }
+                Check(session.VideoWidth > 0 && session.Stats.GetProperty("decodedVideoFrames").GetUInt64() > 0 && SwapChainMatchesCurrent(),
+                    "WinUI player attaches its swap chain, stays bound to the presenter's current swap chain, and decodes real video");
                 Invoke("SetPlaying", false); session.Seek(2);
                 await Wait(() => !session.Playing && session.PlaybackState == 4 && Math.Abs(session.PositionSeconds - 2) < .15);
                 Invoke("ShowDanmakuSettings");
@@ -110,6 +118,7 @@ internal sealed class NativePlayerVerification : Window
                     "local XML uses the app overlay without loading a second native danmaku track");
                 var scrolling = canvas.Children.OfType<TextBlock>().Single(x => x.Text == "滚动弹幕");
                 var left = ((TranslateTransform)scrolling.RenderTransform).X; await Task.Delay(250);
+                scrolling = canvas.Children.OfType<TextBlock>().Single(x => x.Text == "滚动弹幕");
                 Check(Math.Abs(((TranslateTransform)scrolling.RenderTransform).X - left) < .1, "paused app-layer danmaku stays on the native media clock");
                 await Capture("app-overlay-paused");
                 core.Danmaku.Settings.Save(preferences with { FontSize = 44, Opacity = .5, BlockTop = true });
@@ -128,8 +137,8 @@ internal sealed class NativePlayerVerification : Window
                 var next = media with { Id = "native-ui-2", Title = "切换片源测试" };
                 player.SetMedia(next, new PlaybackSource(next.Id, next.Title, mediaPath));
                 await Wait(() => session.Ready && session.HasFirstFrame);
-                Check(Field<bool>("_useKernelDanmaku") && canvas.Children.Count == 0 && session.DanmakuTracks.GetArrayLength() == 0,
-                    "changing media selects the native renderer and clears previous app comments");
+                Check(Field<bool>("_useKernelDanmaku") && canvas.Children.Count == 0 && session.DanmakuTracks.GetArrayLength() == 0 && SwapChainMatchesCurrent(),
+                    "changing media selects the native renderer, keeps the current swap chain bound, and clears previous app comments");
                 var json = Path.Combine(directory, "overlay.json");
                 File.WriteAllText(json, "{\"comments\":[{\"time\":0,\"type\":1,\"color\":16777215,\"content\":\"原生弹幕\"}]}");
                 Invoke("ImportLocalDanmaku", json);

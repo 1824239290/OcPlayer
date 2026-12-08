@@ -30,7 +30,6 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
     private (string Method, object Arguments)? _pendingProgressSave;
     private bool _progressSaveRunning;
     private Task _progressSaveCompleted = Task.CompletedTask;
-    public int SurfaceRevision { get; private set; }
     public double PositionSeconds { get; private set; }
     /// Continuous position for app-layer animation, bounded by native feedback.
     public double RenderPositionSeconds => RenderPositionAt(ClockSeconds);
@@ -81,14 +80,12 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         try { core.AttachSurface(hwnd, width, height, scale); }
         catch { _presenter.Detach(); throw; }
         _attached = HasSurface = true;
-        SurfaceRevision++;
     }
 
     public void Resize(uint width, uint height, double scale)
     {
         _presenter.Resize(width, height, scale);
         core.ResizeSurface(width, height, scale);
-        SurfaceRevision++;
     }
 
     public IntPtr GetSwapChain() => _presenter.GetSwapChain();
@@ -229,8 +226,8 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
                 if (video.TryGetProperty("dolbyVisionProfile", out var profile) && profile.ValueKind == JsonValueKind.Number && profile.TryGetInt32(out var dv) && dv > 0) DolbyVisionProfile = dv;
                 VideoDimensionsChanged?.Invoke(VideoWidth, VideoHeight);
                 break;
-            case 7: HasSurface = true; SurfaceRevision++; break;
-            case 8: HasSurface = false; SurfaceRevision++; break;
+            case 7: HasSurface = true; break;
+            case 8: HasSurface = false; break;
             case 11:
                 DecoderInfo = value.TryGetProperty("decoder", out var decoder) ? decoder.Clone() : default;
                 if (DecoderInfo.ValueKind == JsonValueKind.Object && DecoderInfo.TryGetProperty("dolbyVisionProfile", out var dovi) && dovi.ValueKind == JsonValueKind.Number && dovi.TryGetInt32(out var decodedProfile) && decodedProfile > 0)
