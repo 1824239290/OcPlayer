@@ -1,3 +1,4 @@
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -15,18 +16,23 @@ internal sealed class PlaybackProgressButton : Button
     private readonly record struct Palette(Color Normal, Color Over, Color Pressed, Color Accent);
     private static readonly object PaletteGate = new();
     private static readonly Dictionary<ElementTheme, Palette> PaletteCache = [];
-    private static readonly List<WeakReference<PlaybackProgressButton>> LiveButtons = [];
-    private static readonly global::Windows.UI.ViewManagement.UISettings UiSettings = CreateUiSettings();
+    private static readonly List<(WeakReference<PlaybackProgressButton> Button, DispatcherQueue Dispatcher)> LiveButtons = [];
+    private static readonly global::Windows.UI.ViewManagement.UISettings? UiSettings = CreateUiSettings();
     private static readonly global::Windows.UI.ViewManagement.AccessibilitySettings? Accessibility = CreateAccessibilitySettings();
     private static bool _colorChangedSubscribed;
+    private static long _paletteVersion;
     private double _progress;
 
-    private static global::Windows.UI.ViewManagement.UISettings CreateUiSettings()
+    private static global::Windows.UI.ViewManagement.UISettings? CreateUiSettings()
     {
-        var settings = new global::Windows.UI.ViewManagement.UISettings();
-        try { settings.ColorValuesChanged += (_, _) => InvalidatePaletteCache(); _colorChangedSubscribed = true; }
-        catch (System.Runtime.InteropServices.COMException) { }
-        return settings;
+        try
+        {
+            var settings = new global::Windows.UI.ViewManagement.UISettings();
+            settings.ColorValuesChanged += (_, _) => InvalidatePaletteCache();
+            _colorChangedSubscribed = true;
+            return settings;
+        }
+        catch (System.Runtime.InteropServices.COMException) { return null; }
     }
 
     private static global::Windows.UI.ViewManagement.AccessibilitySettings? CreateAccessibilitySettings()
@@ -35,26 +41,34 @@ internal sealed class PlaybackProgressButton : Button
         catch (System.Runtime.InteropServices.COMException) { return null; }
     }
 
-    private static bool IsHighContrast()
+    private static bool CanCachePalette()
     {
-        try { return Accessibility?.HighContrast == true; }
+        if (!_colorChangedSubscribed || Accessibility is not { } accessibility) return false;
+        try { return !accessibility.HighContrast; }
         catch (System.Runtime.InteropServices.COMException) { return false; }
     }
 
     private static void InvalidatePaletteCache()
     {
-        List<PlaybackProgressButton> live = [];
+        List<(PlaybackProgressButton Button, DispatcherQueue Dispatcher)> live = [];
         lock (PaletteGate)
         {
+            _paletteVersion++;
             PaletteCache.Clear();
             for (var i = LiveButtons.Count - 1; i >= 0; i--)
             {
-                if (LiveButtons[i].TryGetTarget(out var button)) live.Add(button);
+                if (LiveButtons[i].Button.TryGetTarget(out var button)) live.Add((button, LiveButtons[i].Dispatcher));
                 else LiveButtons.RemoveAt(i);
             }
         }
-        foreach (var button in live)
-            button.DispatcherQueue?.TryEnqueue(() => { if (button.IsLoaded) button.UpdateBackgrounds(); });
+        foreach (var (button, dispatcher) in live)
+        {
+            dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () =>
+            {
+                try { if (button.IsLoaded) button.UpdateBackgrounds(); }
+                catch (System.Runtime.InteropServices.COMException) { }
+            });
+        }
     }
 
     public PlaybackProgressButton(Action play)
@@ -65,19 +79,32 @@ internal sealed class PlaybackProgressButton : Button
         Click += (_, _) => play();
         Loaded += (_, _) => { RegisterLive(this); UpdateBackgrounds(); };
         Unloaded += (_, _) => UnregisterLive(this);
-        ActualThemeChanged += (_, _) => UpdateBackgrounds();
+        ActualThemeChanged += (_, _) =>
+        {
+            lock (PaletteGate)
+            {
+                _paletteVersion++;
+                PaletteCache.Remove(ActualTheme);
+            }
+            UpdateBackgrounds();
+        };
     }
 
     private static void RegisterLive(PlaybackProgressButton button)
     {
+        if (button.DispatcherQueue is not { } dispatcher) return;
         lock (PaletteGate)
         {
             for (var i = LiveButtons.Count - 1; i >= 0; i--)
             {
-                if (!LiveButtons[i].TryGetTarget(out var existing)) LiveButtons.RemoveAt(i);
-                else if (ReferenceEquals(existing, button)) return;
+                if (!LiveButtons[i].Button.TryGetTarget(out var existing)) LiveButtons.RemoveAt(i);
+                else if (ReferenceEquals(existing, button))
+                {
+                    LiveButtons[i] = (LiveButtons[i].Button, dispatcher);
+                    return;
+                }
             }
-            LiveButtons.Add(new WeakReference<PlaybackProgressButton>(button));
+            LiveButtons.Add((new WeakReference<PlaybackProgressButton>(button), dispatcher));
         }
     }
 
@@ -87,7 +114,7 @@ internal sealed class PlaybackProgressButton : Button
         {
             for (var i = LiveButtons.Count - 1; i >= 0; i--)
             {
-                if (!LiveButtons[i].TryGetTarget(out var existing) || ReferenceEquals(existing, button))
+                if (!LiveButtons[i].Button.TryGetTarget(out var existing) || ReferenceEquals(existing, button))
                     LiveButtons.RemoveAt(i);
             }
         }
@@ -106,12 +133,14 @@ internal sealed class PlaybackProgressButton : Button
     private static Palette ResolvePalette(ElementTheme theme)
     {
         _ = UiSettings;
-        var canCache = _colorChangedSubscribed && !IsHighContrast();
+        var canCache = CanCachePalette();
+        long version = 0;
         if (canCache)
         {
             lock (PaletteGate)
             {
                 if (PaletteCache.TryGetValue(theme, out var cached)) return cached;
+                version = _paletteVersion;
             }
         }
         // Resolve ThemeResource through a theme-specific element once per theme so the
@@ -129,7 +158,10 @@ internal sealed class PlaybackProgressButton : Button
         var resolved = new Palette(ColorAt(0), ColorAt(1), ColorAt(2), ColorAt(3));
         if (canCache)
         {
-            lock (PaletteGate) PaletteCache[theme] = resolved;
+            lock (PaletteGate)
+            {
+                if (_paletteVersion == version) PaletteCache[theme] = resolved;
+            }
         }
         return resolved;
     }

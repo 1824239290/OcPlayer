@@ -135,6 +135,41 @@ internal static partial class Program
         var resolvedAfterClear = await ImageDiskCache.Resolve(cachedFixture.Url);
         Assert(File.Exists(resolvedAfterClear) && cachedFixture.Requests == 2, "image lookup after clear does not reuse a stale deleted inflight entry");
         await ImageDiskCache.Clear();
+
+        using var authFixture = new AuthImageFixture();
+        var staleUrl = authFixture.Url + "?api_key=stale";
+        var freshUrl = authFixture.Url + "?api_key=fresh";
+        var staleTask = ImageDiskCache.Resolve(staleUrl);
+        await authFixture.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var freshTask = ImageDiskCache.Resolve(freshUrl);
+        authFixture.ReleaseFirst.TrySetResult();
+        var staleResolved = await staleTask;
+        var freshResolved = await freshTask;
+        Assert(staleResolved == staleUrl && File.Exists(freshResolved), "coalesced image lookup with newer api_key retries instead of inheriting stale 401 URL");
+        await ImageDiskCache.Clear();
+
+        using var failingAuthFixture = new AuthImageFixture();
+        var bad1Url = failingAuthFixture.Url + "?api_key=stale-a";
+        var bad2Url = failingAuthFixture.Url + "?api_key=stale-b";
+        var bad1Task = ImageDiskCache.Resolve(bad1Url);
+        await failingAuthFixture.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var bad2Task = ImageDiskCache.Resolve(bad2Url);
+        failingAuthFixture.ReleaseFirst.TrySetResult();
+        Assert(await bad1Task == bad1Url && await bad2Task == bad2Url, "failed coalesced image lookups return each caller's own URL without leaking another api_key");
+
+        var authOrigin = new Uri("https://fnos.storage-test.invalid:5666");
+        var v0 = ImageDiskCache.OriginAuthVersion;
+        var v1 = ImageDiskCache.RegisterOriginAuthorization(authOrigin, "token-a", "/v/api/v1/sys/img/");
+        var v1Repeat = ImageDiskCache.RegisterOriginAuthorization(authOrigin, "token-a", "/v/api/v1/sys/img/");
+        var v2 = ImageDiskCache.RegisterOriginAuthorization(authOrigin, "token-b", "/v/api/v1/sys/img/");
+        Assert(v1 > v0 && v1Repeat == v1 && v2 > v1, "origin authorization version increments on token change and stays stable on idempotent registration");
+        ImageDiskCache.ClearOriginAuthorizations();
+
+        AppDiagnostics.Clear();
+        AppDiagnostics.Write("error", "sync-error-probe");
+        Assert(File.Exists(AppDiagnostics.FilePath) && File.ReadAllText(AppDiagnostics.FilePath).Contains("sync-error-probe", StringComparison.Ordinal),
+            "error diagnostic entries flush synchronously to disk before process crashes");
+        AppDiagnostics.Clear();
     }
 
     private sealed class StorageHttpFixture : IDisposable
@@ -195,5 +230,51 @@ internal static partial class Program
             catch (Exception ex) when (ex is OperationCanceledException or IOException or SocketException or ObjectDisposedException) { }
         }
         public void Dispose() { _stop.Cancel(); _listener.Stop(); _stop.Dispose(); }
+    }
+
+    private sealed class AuthImageFixture : IDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _stop = new();
+        private int _requests;
+        public string Url { get; }
+        public TaskCompletionSource FirstStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseFirst { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public AuthImageFixture()
+        {
+            _listener.Start(); var port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            Url = $"http://127.0.0.1:{port}/auth-image.jpg";
+            _ = Serve();
+        }
+        private async Task Serve()
+        {
+            try
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                    using var stream = client.GetStream();
+                    using var reader = new StreamReader(stream, System.Text.Encoding.ASCII, leaveOpen: true);
+                    var requestLine = await reader.ReadLineAsync(_stop.Token) ?? "";
+                    while (await reader.ReadLineAsync(_stop.Token) is { Length: > 0 }) { }
+                    if (Interlocked.Increment(ref _requests) == 1)
+                    {
+                        FirstStarted.TrySetResult();
+                        await ReleaseFirst.Task.WaitAsync(_stop.Token);
+                    }
+                    if (requestLine.Contains("api_key=fresh", StringComparison.Ordinal))
+                    {
+                        await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n"), _stop.Token);
+                        await stream.WriteAsync(new byte[] { 5, 6, 7, 8 }, _stop.Token);
+                    }
+                    else
+                    {
+                        await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), _stop.Token);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or SocketException or ObjectDisposedException) { }
+        }
+        public void Dispose() { ReleaseFirst.TrySetResult(); _stop.Cancel(); _listener.Stop(); _stop.Dispose(); }
     }
 }

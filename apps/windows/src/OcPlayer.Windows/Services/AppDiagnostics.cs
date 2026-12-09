@@ -19,12 +19,17 @@ internal static class AppDiagnostics
     public static string DirectoryPath => Path.Combine(AppPaths.DataDirectory, "Logs");
     public static string FilePath => Path.Combine(DirectoryPath, "diagnostics.jsonl");
     public static string[] NativeTracePaths => new[] { "erika-playback.log", "erika-capi.log", "erika-danmaku.log" }.Select(x => Path.Combine(DirectoryPath, x)).ToArray();
-    public static long NativeTraceBytes => NativeTracePaths.Where(File.Exists).Sum(x => new FileInfo(x).Length);
+    public static long NativeTraceBytes => NativeTracePaths.Sum(path =>
+    {
+        try { return File.Exists(path) ? new FileInfo(path).Length : 0L; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 0L; }
+    });
     static AppDiagnostics()
     {
         RuntimeSettings.Changed += ConfigureDanmakuTrace;
         ConfigureDanmakuTrace(RuntimeSettings.Current);
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Flush();
+        AppDomain.CurrentDomain.UnhandledException += (_, _) => Flush();
     }
     private static void ConfigureDanmakuTrace(RuntimePreferences settings)
     {
@@ -57,6 +62,11 @@ internal static class AppDiagnostics
         message = JwtPattern.Replace(message, "<redacted-token>");
         var line = JsonSerializer.Serialize(new DiagnosticRecord(DateTimeOffset.Now, level, message)) + Environment.NewLine;
         PendingLines.Enqueue((DirectoryPath, FilePath, line));
+        if (string.Equals(level, "error", StringComparison.OrdinalIgnoreCase))
+        {
+            Flush();
+            return;
+        }
         if (Interlocked.CompareExchange(ref _flushScheduled, 1, 0) == 0)
             _ = Task.Run(DrainBackground);
     }
@@ -94,7 +104,7 @@ internal static class AppDiagnostics
         }
         finally
         {
-            Volatile.Write(ref _flushScheduled, 0);
+            Interlocked.Exchange(ref _flushScheduled, 0);
             if (!PendingLines.IsEmpty && Interlocked.CompareExchange(ref _flushScheduled, 1, 0) == 0)
                 _ = Task.Run(DrainBackground);
         }

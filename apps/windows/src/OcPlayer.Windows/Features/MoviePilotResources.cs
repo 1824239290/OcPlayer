@@ -50,6 +50,16 @@ internal sealed partial class IntegrationPages
         var direction = MpCompact(Button("", () => { }), ascending ? "\uE74A" : "\uE74B", "", "MoviePilot 切换排序方向");
         var more = MpCompact(Button("再显示 60 条", () => { }), "\uE70D", "再显示 60 条"); JsonElement[] results = []; var window = 60; var searched = false; var searching = false; string? searchError = null;
         var filterButtons = new List<Button>(); var filterControls = new List<FrameworkElement> { sort, direction }; var filterBar = new Grid { Visibility = Visibility.Collapsed };
+        var filterDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
+        var resettingFilter = false;
+        void ClearFilterText()
+        {
+            filterDebounce.Stop();
+            if (filter.Text.Length == 0) return;
+            resettingFilter = true;
+            try { filter.Text = ""; }
+            finally { resettingFilter = false; }
+        }
         void Render()
         {
             list.Children.Clear(); var matches = MoviePilotPolicies.Filter(results, filters, filter.Text); heading.Children.Clear();
@@ -68,7 +78,7 @@ internal sealed partial class IntegrationPages
             {
                 var index = i;
                 if (i < filterButtons.Count) filterButtons[i].Content = MpButtonContent(MpFilterGlyphs[i], MpFilterLabels[i] + (filters[i].Count > 0 ? $" ({filters[i].Count})" : ""));
-                foreach (var selected in filters[i].Order()) chipItems.Add(MpCompact(Button("", () => { filters[index].Remove(selected); window = 60; Render(); }), "\uE711", MpFilterLabels[i] + " " + selected));
+                foreach (var selected in filters[i].Order()) chipItems.Add(MpCompact(Button("", () => { filterDebounce.Stop(); filters[index].Remove(selected); window = 60; Render(); }), "\uE711", MpFilterLabels[i] + " " + selected));
             }
             chips.Children.Clear(); if (chipItems.Count > 0) chips.Children.Add(MpWrap(chipItems)); chips.Visibility = chipItems.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             foreach (var result in MoviePilotPolicies.Sort(matches, sort.SelectedIndex, ascending).Take(window))
@@ -109,7 +119,7 @@ internal sealed partial class IntegrationPages
             var panel = Stack(10); panel.Children.Add(options); var controls = Row(8); controls.Children.Add(Button("全选", () => options.SelectAll())); controls.Children.Add(Button("清除", () => options.SelectedItems.Clear())); panel.Children.Add(controls);
             var dialog = new ContentDialog { XamlRoot = page.Body.XamlRoot, Title = MoviePilotPolicies.FilterFields[index].Label, Content = panel, PrimaryButtonText = "应用", CloseButtonText = "取消" };
             using var registration = page.Token.Register(() => page.Body.DispatcherQueue.TryEnqueue(dialog.Hide));
-            if (await dialog.ShowAsync() == ContentDialogResult.Primary) { filters[index].Clear(); filters[index].UnionWith(options.SelectedItems.OfType<string>()); window = 60; Render(); }
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary) { filterDebounce.Stop(); filters[index].Clear(); filters[index].UnionWith(options.SelectedItems.OfType<string>()); window = 60; Render(); }
         }
         for (var i = 0; i < 7; i++)
         {
@@ -117,13 +127,13 @@ internal sealed partial class IntegrationPages
             button.Click += async (_, _) => { try { await ChooseFilter(index); } catch (OperationCanceledException) { } catch (Exception ex) { page.Status.Text = ex.Message; } };
             filterButtons.Add(button); filterControls.Add(button);
         }
-        var filterOptions = Stack(10); filterOptions.Children.Add(filter); filterOptions.Children.Add(Button("清除全部筛选", () => { foreach (var selected in filters) selected.Clear(); filter.Text = ""; window = 60; Render(); }));
+        var filterOptions = Stack(10); filterOptions.Children.Add(filter); filterOptions.Children.Add(Button("清除全部筛选", () => { foreach (var selected in filters) selected.Clear(); ClearFilterText(); window = 60; Render(); }));
         var extra = MpCompact(Button("", () => { }), "\uE712", "", "MoviePilot 结果关键词与清除筛选"); extra.Flyout = new Flyout { Content = filterOptions }; filterControls.Add(extra); filterBar.Children.Add(MpWrap(filterControls));
         async Task Search()
         {
             if (string.IsNullOrWhiteSpace(search.Text)) throw new ArgumentException("请输入搜索关键词。");
             var selected = sites.SelectedItems.OfType<ListViewItem>().Select(x => (long)x.Tag).ToArray(); results = []; searched = searching = true; window = 60; searchError = null;
-            foreach (var choices in filters) choices.Clear(); filter.Text = ""; progressText.Text = "正在搜索各站点资源…"; Render();
+            foreach (var choices in filters) choices.Clear(); ClearFilterText(); progressText.Text = "正在搜索各站点资源…"; Render();
             try
             {
                 var lastProgressRenderAt = 0L;
@@ -148,10 +158,9 @@ internal sealed partial class IntegrationPages
             catch (Exception ex) { searchError = ex.Message; }
             finally { searching = false; Render(); }
         }
-        var filterDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
         filterDebounce.Tick += (_, _) => { filterDebounce.Stop(); window = 60; Render(); };
         page.Body.Unloaded += (_, _) => filterDebounce.Stop();
-        filter.TextChanged += (_, _) => { filterDebounce.Stop(); filterDebounce.Start(); }; sort.SelectionChanged += (_, _) => { filterDebounce.Stop(); Service.SetPreference("moviepilot.resource.sort", sort.SelectedIndex.ToString()); Render(); };
+        filter.TextChanged += (_, _) => { if (resettingFilter) return; filterDebounce.Stop(); filterDebounce.Start(); }; sort.SelectionChanged += (_, _) => { filterDebounce.Stop(); Service.SetPreference("moviepilot.resource.sort", sort.SelectedIndex.ToString()); Render(); };
         direction.Click += (_, _) => { filterDebounce.Stop(); ascending = !ascending; direction.Content = MpButtonContent(ascending ? "\uE74A" : "\uE74B", ""); Service.SetPreference("moviepilot.resource.ascending", ascending ? "true" : "false"); Render(); };
         more.Click += (_, _) => { filterDebounce.Stop(); window += 60; Render(); };
         var searchButton = MpCompact(Button("", () => { }), "\uE72A", "搜索", "搜索 MoviePilot 站点资源"); searchButton.Height = 32;
@@ -179,7 +188,7 @@ internal sealed partial class IntegrationPages
             catch (Exception ex) { siteOptions.Children.Add(DashboardMuted("站点加载失败，搜索仍使用全部站点：" + ex.Message)); }
             if (selectedMedia is null && !string.IsNullOrWhiteSpace(keyword)) await FindMedia(); Render();
         }, new Thickness(52, 16, 52, 48));
-        scroll.ViewChanged += (_, _) => { if (scroll.ScrollableHeight > 0 && scroll.VerticalOffset >= scroll.ScrollableHeight - 150 && more.Visibility == Visibility.Visible) { window += 60; Render(); } };
+        scroll.ViewChanged += (_, _) => { if (scroll.ScrollableHeight > 0 && scroll.VerticalOffset >= scroll.ScrollableHeight - 150 && more.Visibility == Visibility.Visible) { filterDebounce.Stop(); window += 60; Render(); } };
         return scroll;
     }
     private static ItemsPanelTemplate WrapPanelTemplate() => SharedWrapPanelTemplate;

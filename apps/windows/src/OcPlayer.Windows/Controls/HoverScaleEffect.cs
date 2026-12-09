@@ -14,9 +14,9 @@ internal sealed class HoverScaleEffect
     private static readonly ConditionalWeakTable<FrameworkElement, HoverScaleEffect> Effects = new();
     private static readonly object ActiveGate = new();
     private static readonly HashSet<HoverScaleEffect> ActiveEffects = [];
-    private static readonly UISettings SharedUiSettings = CreateUiSettings();
-    private static readonly bool HasAnimationsChangedEvent = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041);
-    private static volatile bool _animationsEnabled = SharedUiSettings.AnimationsEnabled;
+    private static readonly UISettings? SharedUiSettings = CreateUiSettings();
+    private static bool _animationsChangedSubscribed;
+    private static volatile bool _animationsEnabled = ReadInitialAnimationsEnabled();
 
     private readonly FrameworkElement _element;
     private readonly Func<bool>? _stayRaised;
@@ -44,12 +44,25 @@ internal sealed class HoverScaleEffect
         if (element.IsLoaded) Loaded(element, null!);
     }
 
-    private static UISettings CreateUiSettings()
+    private static UISettings? CreateUiSettings()
     {
-        var settings = new UISettings();
-        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
-            settings.AnimationsEnabledChanged += OnAnimationsEnabledChanged;
-        return settings;
+        try
+        {
+            var settings = new UISettings();
+            if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+            {
+                try { settings.AnimationsEnabledChanged += OnAnimationsEnabledChanged; _animationsChangedSubscribed = true; }
+                catch (System.Runtime.InteropServices.COMException) { }
+            }
+            return settings;
+        }
+        catch (System.Runtime.InteropServices.COMException) { return null; }
+    }
+
+    private static bool ReadInitialAnimationsEnabled()
+    {
+        try { return SharedUiSettings?.AnimationsEnabled ?? true; }
+        catch (System.Runtime.InteropServices.COMException) { return true; }
     }
 
     private static void OnAnimationsEnabledChanged(UISettings sender, object args)
@@ -99,6 +112,7 @@ internal sealed class HoverScaleEffect
         if (!_loaded) return;
         _loaded = false;
         if (_applied) ResetVisualState();
+        else _hovered = false;
     }
 
     private void ResetImmediate()
@@ -149,7 +163,13 @@ internal sealed class HoverScaleEffect
 
     private void Apply()
     {
-        var animationsEnabled = HasAnimationsChangedEvent ? _animationsEnabled : SharedUiSettings.AnimationsEnabled;
+        bool animationsEnabled;
+        if (_animationsChangedSubscribed) animationsEnabled = _animationsEnabled;
+        else
+        {
+            try { animationsEnabled = SharedUiSettings?.AnimationsEnabled ?? true; }
+            catch (System.Runtime.InteropServices.COMException) { animationsEnabled = true; }
+        }
         var raised = animationsEnabled && (_hovered || _stayRaised?.Invoke() == true);
         if (!raised && !_applied) return;
         if (raised)

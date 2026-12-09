@@ -71,10 +71,11 @@ public sealed partial class MainWindow
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromSeconds(12));
             await server.SelectEndpoint(timeout.Token);
+            if (_closing || !ReferenceEquals(App.Core?.Server, server)) return;
             UpdateServerLabel();
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { Notify("网络已变更，地址重选失败：" + ex.Message); }
+        catch (Exception ex) { if (!_closing && ReferenceEquals(App.Core?.Server, server)) Notify("网络已变更，地址重选失败：" + ex.Message); }
         finally
         {
             if (ReferenceEquals(_networkDebounce, debounce)) _networkDebounce = null;
@@ -90,7 +91,7 @@ public sealed partial class MainWindow
     private async Task ActivateServer(MediaServer server, bool refreshHome = true)
     {
         var core = App.EnsureCore();
-        _fileOnline?.Cancel(); _fileSnapshot = null;
+        _fileOnline?.Cancel(); _fileSnapshot = null; _networkDebounce?.Cancel();
         core.SessionExpired -= SessionExpired; core.SessionExpired += SessionExpired;
         var originalProfileId = server.Profile.Id;
         _load?.Cancel(); ++_loadGeneration; DismissPlayer(false); MergeServerProfile(server); core.SetServer(server);

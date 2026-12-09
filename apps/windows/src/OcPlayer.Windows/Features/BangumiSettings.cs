@@ -33,34 +33,36 @@ internal sealed partial class IntegrationPages
         var accountRows = Stack(0);
         rows.Children.Add(accountRows);
         accountRows.Children.Add(Divider());
+        Action flushMirror = () => { };
         if (Service.Bangumi is { AccessToken.Length: > 0 } account)
         {
             accountRows.Children.Add(SettingsLine("账号", Text(string.IsNullOrWhiteSpace(account.DisplayName) ? account.UserName : account.DisplayName)));
             accountRows.Children.Add(Divider());
             accountRows.Children.Add(SettingsAction(page.Action("退出 Bangumi", async () =>
             {
+                flushMirror();
                 if (!await Confirm(page, "退出 Bangumi？", "本机的授权登录会清除，远端收藏和观看记录仍会保留。")) return;
                 await Service.Logout("bangumi");
                 navigate("settings:Bangumi");
             }), destructive: true));
         }
-        else AddBangumiLogin(page, accountRows);
+        else AddBangumiLogin(page, accountRows, () => flushMirror());
 
         var disabledNote = SettingsUi.Caption("关闭后将隐藏顶栏与详情页的 Bangumi 入口，并保留账号和条目关联。");
         rows.Children.Add(disabledNote);
-        var mirror = BangumiMirrorSettings();
+        var mirror = BangumiMirrorSettings(out flushMirror);
         page.Body.Children.Add(mirror);
         void UpdateVisibility()
         {
             accountRows.Visibility = mirror.Visibility = enabled.IsOn ? Visibility.Visible : Visibility.Collapsed;
             disabledNote.Visibility = enabled.IsOn ? Visibility.Collapsed : Visibility.Visible;
         }
-        enabled.Toggled += (_, _) => { Service.Enable("bangumi", enabled.IsOn); UpdateVisibility(); };
+        enabled.Toggled += (_, _) => { flushMirror(); Service.Enable("bangumi", enabled.IsOn); UpdateVisibility(); };
         UpdateVisibility();
         return Show(page);
     }
 
-    private void AddBangumiLogin(Page page, StackPanel rows)
+    private void AddBangumiLogin(Page page, StackPanel rows, Action flushMirror)
     {
         var login = new SplitButton { Content = "登录 Bangumi" };
         BgmName(login, "登录 Bangumi");
@@ -76,6 +78,7 @@ internal sealed partial class IntegrationPages
         rows.Children.Add(cancel);
         login.Click += async (_, _) =>
         {
+            flushMirror();
             login.IsEnabled = false;
             cancel.Visibility = Visibility.Visible;
             try
@@ -98,20 +101,24 @@ internal sealed partial class IntegrationPages
         };
         var menu = new MenuFlyout();
         var manual = new MenuFlyoutItem { Text = "使用个人 Access Token" };
-        manual.Click += async (_, _) => await page.Run(async () =>
+        manual.Click += async (_, _) =>
         {
-            var secret = new PasswordBox { Header = "个人 Access Token" };
-            var dialog = new ContentDialog { XamlRoot = rows.XamlRoot, Title = "连接 Bangumi", Content = secret, PrimaryButtonText = "验证并登录", CloseButtonText = "取消" };
-            using var registration = page.Token.Register(() => rows.DispatcherQueue.TryEnqueue(dialog.Hide));
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-            await Service.ConnectBangumi(Service.Domains.Api, secret.Password, page.Token);
-            navigate("settings:Bangumi");
-        }, status);
+            flushMirror();
+            await page.Run(async () =>
+            {
+                var secret = new PasswordBox { Header = "个人 Access Token" };
+                var dialog = new ContentDialog { XamlRoot = rows.XamlRoot, Title = "连接 Bangumi", Content = secret, PrimaryButtonText = "验证并登录", CloseButtonText = "取消" };
+                using var registration = page.Token.Register(() => rows.DispatcherQueue.TryEnqueue(dialog.Hide));
+                if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+                await Service.ConnectBangumi(Service.Domains.Api, secret.Password, page.Token);
+                navigate("settings:Bangumi");
+            }, status);
+        };
         menu.Items.Add(manual);
         login.Flyout = menu;
     }
 
-    private StackPanel BangumiMirrorSettings()
+    private StackPanel BangumiMirrorSettings(out Action flushMirror)
     {
         var section = Stack(8);
         section.Children.Add(SettingsUi.Caption("镜像源", 13));
@@ -133,17 +140,7 @@ internal sealed partial class IntegrationPages
         details.Children.Add(error);
         AddRow(SettingsLine("当前 API", api));
         AddRow(SettingsLine("当前图床", images));
-        AddRow(SettingsAction(Button("填入示例 bangumi.lat", () => root.Text = "bangumi.lat")));
         var resetting = false;
-        AddRow(SettingsAction(Button("恢复官方直连", () =>
-        {
-            Service.ConfigureMirror(false, "", clear: true);
-            resetting = true;
-            try { mirror.IsOn = false; root.Text = ""; }
-            finally { resetting = false; }
-            Refresh();
-        }), destructive: true));
-        section.Children.Add(SettingsUi.Caption("只填根域，可带端口。API 使用 api.<根域>，图床使用 lain.<根域>，章节与收藏使用 next.<根域>，登录授权使用根域。调整镜像会保留登录状态。"));
         void Refresh(string problem = "")
         {
             note.Text = mirror.IsOn ? "条目、收藏、章节与封面使用镜像，登录授权页使用镜像主站。" : "当前直连官方域名。开启后可填写镜像根域。";
@@ -161,6 +158,30 @@ internal sealed partial class IntegrationPages
         }
         var mirrorDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
         mirrorDebounce.Tick += (_, _) => { mirrorDebounce.Stop(); Apply(); };
+        flushMirror = () =>
+        {
+            if (!mirrorDebounce.IsEnabled) return;
+            mirrorDebounce.Stop();
+            Apply();
+        };
+        AddRow(SettingsAction(Button("填入示例 bangumi.lat", () =>
+        {
+            resetting = true;
+            try { root.Text = "bangumi.lat"; }
+            finally { resetting = false; }
+            mirrorDebounce.Stop();
+            Apply();
+        })));
+        AddRow(SettingsAction(Button("恢复官方直连", () =>
+        {
+            mirrorDebounce.Stop();
+            Service.ConfigureMirror(false, "", clear: true);
+            resetting = true;
+            try { mirror.IsOn = false; root.Text = ""; }
+            finally { resetting = false; }
+            Refresh();
+        }), destructive: true));
+        section.Children.Add(SettingsUi.Caption("只填根域，可带端口。API 使用 api.<根域>，图床使用 lain.<根域>，章节与收藏使用 next.<根域>，登录授权使用根域。调整镜像会保留登录状态。"));
         section.Unloaded += (_, _) =>
         {
             if (!mirrorDebounce.IsEnabled) return;

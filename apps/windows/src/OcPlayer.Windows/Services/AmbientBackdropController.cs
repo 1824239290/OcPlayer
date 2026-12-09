@@ -46,7 +46,7 @@ internal sealed class AmbientBackdropController : IDisposable
         {
             _poolLoad?.Cancel(); _poolLoad?.Dispose(); _poolLoad = null;
             _displayLoad?.Cancel(); _displayLoad?.Dispose(); _displayLoad = null;
-            _timer.Stop(); _pool = []; _index = 0; ++_generation;
+            _timer.Stop(); _pool = []; _index = 0; _poolIncomplete = false; ++_generation;
             _view.Hide(true);
             _server = server; _fileSource = fileSource; _demo = _model.DemoMode; _hasSession = true;
         }
@@ -107,7 +107,8 @@ internal sealed class AmbientBackdropController : IDisposable
                 }
             }
             token.ThrowIfCancellationRequested();
-            _pool = ready.ToArray();
+            if (ready.Count > 0) _pool = ready.ToArray();
+            else if (_pool.Length > 0) _poolIncomplete = true;
             ResumeTimer();
         }
         catch (OperationCanceledException) { }

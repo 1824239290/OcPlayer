@@ -37,6 +37,7 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
     public double DurationSeconds { get; private set; }
     public bool Playing { get; private set; }
     public bool Ready => _ready;
+    public bool IsOpening => !_ready && !_failed && _source is not null;
     public JsonElement Stats
     {
         get
@@ -148,7 +149,7 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         {
             if (_presenter.TryRenderTickFast(seconds, presentationTimestamp)) _statsDirty = true;
             else { _stats = _presenter.RenderTick(seconds, presentationTimestamp); _statsDirty = false; }
-            if (!HasFirstFrame && _ready && (!_hasVideoTrackKnown || _hasVideoTrack)
+            if (!HasFirstFrame && _ready && (!_hasVideoTrackKnown || _hasVideoTrack || VideoWidth > 0)
                 && (_lastFirstFrameCheck < 0 || seconds - _lastFirstFrameCheck >= 0.1))
             {
                 _lastFirstFrameCheck = seconds;
@@ -247,7 +248,8 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
     {
         if (Tracks.ValueKind != JsonValueKind.Array) return;
         _hasVideoTrackKnown = true;
-        _hasVideoTrack = false;
+        _hasVideoTrack = VideoWidth > 0;
+        if (_hasVideoTrack) return;
         foreach (var track in Tracks.EnumerateArray())
         {
             if (track.TryGetProperty("kind", out var k) && k.TryGetInt32(out var kind) && kind == 0)
@@ -381,9 +383,8 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         }
     }
 
-    public void SaveProgress()
+    private void DrainPendingProgressSave()
     {
-        if (_source is null || !_ready || _failed) return;
         Task pending;
         lock (_progressGate)
         {
@@ -394,7 +395,15 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         {
             try { pending.Wait(1000); }
             catch { }
+            if (!pending.IsCompleted)
+                ReportingCompleted = Task.WhenAll(ReportingCompleted, pending);
         }
+    }
+
+    public void SaveProgress()
+    {
+        if (_source is null || !_ready || _failed) return;
+        DrainPendingProgressSave();
         Require(core.Call(_source.FileLibrarySourceId is null ? "progress.save" : "library.progress.record", ProgressArguments(_source)));
         if (!_ended) QueueReport("report.progress");
     }
@@ -417,8 +426,13 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
 
     public void Stop()
     {
-        if (_source is null) return;
-        SaveProgress();
+        if (_source is null)
+        {
+            DrainPendingProgressSave();
+            return;
+        }
+        if (_ready && !_failed) SaveProgress();
+        else DrainPendingProgressSave();
         if (_ready && !_ended) QueueReport("report.stopped");
         try { _presenter.Invoke("stop"); }
         catch (InvalidOperationException) when (!_ready || _failed) { /* Failed opens have no native media to stop. */ }

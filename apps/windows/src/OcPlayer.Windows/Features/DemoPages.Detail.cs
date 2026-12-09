@@ -80,13 +80,13 @@ internal sealed partial class DemoPages
             try
             {
                 var page = await server.BrowsePage(media.Id, "", new LibrarySortSettings(), start, token, true);
-                if (token.IsCancellationRequested) return;
+                if (token.IsCancellationRequested) { status.Text = ""; return; }
                 start = page.NextIndex;
                 var existingIds = items.Select(y => y.Id).ToHashSet(StringComparer.Ordinal);
                 foreach (var item in page.Items) if (existingIds.Add(item.Id)) items.Add(item);
                 Render(); more.Visibility = page.HasMore ? Visibility.Visible : Visibility.Collapsed; status.Text = "";
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) { status.Text = ""; }
             catch (Exception ex) { if (!token.IsCancellationRequested) { status.Text = ex.Message; more.Content = "重试加载"; } }
             finally { more.IsEnabled = true; }
         }; return root;
@@ -127,7 +127,8 @@ internal sealed partial class DemoPages
         root.Unloaded += (_, _) => { disposed = true; cancellation?.Cancel(); cancellation?.Dispose(); cancellation = null; };
         async void Load(bool force = false)
         {
-            var token = cancellation?.Token ?? CancellationToken.None;
+            cancellation?.Cancel(); cancellation?.Dispose(); cancellation = new CancellationTokenSource();
+            var token = cancellation.Token;
             try
             {
                 JsonElement file;
@@ -143,7 +144,7 @@ internal sealed partial class DemoPages
                     }
                     _fileInfoCache[key] = file;
                 }
-                if (disposed) return; root.Children.Clear();
+                if (disposed || token.IsCancellationRequested) return; root.Children.Clear();
                 if (file.ValueKind != JsonValueKind.Object) { root.Children.Add(Muted("服务器未提供此文件的媒体信息。")); return; }
                 root.Children.Add(Muted("共 " + J(file, "sourceCount", "1") + " 个版本"));
                 if (file.TryGetProperty("video", out var video) && video.ValueKind == JsonValueKind.Object)
@@ -163,10 +164,10 @@ internal sealed partial class DemoPages
                 root.Children.Add(Button("刷新媒体信息", () => Load(true)));
             }
             catch (OperationCanceledException) { }
-            catch (Exception ex) { if (!disposed) { root.Children.Clear(); root.Children.Add(Muted("媒体信息加载失败：" + ex.Message)); root.Children.Add(Button("重试", () => Load(true))); } }
+            catch (Exception ex) { if (!disposed && !token.IsCancellationRequested) { root.Children.Clear(); root.Children.Add(Muted("媒体信息加载失败：" + ex.Message)); root.Children.Add(Button("重试", () => Load(true))); } }
         }
         void Add(string heading, string[] fields) { var block = Stack(8); block.Children.Add(Text(heading, 13, true)); foreach (var field in fields) block.Children.Add(Muted(field, 12)); root.Children.Add(Panel(block, new Thickness(18))); }
-        root.Loaded += (_, _) => { cancellation?.Cancel(); cancellation?.Dispose(); cancellation = new CancellationTokenSource(); disposed = false; Load(); }; return root;
+        root.Loaded += (_, _) => { disposed = false; Load(); }; return root;
     }
     private static string Flags(JsonElement value) => string.Join("", new[] { ("isDefault", " · 默认"), ("isForced", " · 强制"), ("isExternal", " · 外挂") }.Where(x => value.TryGetProperty(x.Item1, out var flag) && flag.ValueKind == JsonValueKind.True).Select(x => x.Item2));
     private static string J(JsonElement value, string name, string fallback = "") => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var field) && field.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) ? field.ToString() : fallback;

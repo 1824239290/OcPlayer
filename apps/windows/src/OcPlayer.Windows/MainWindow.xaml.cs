@@ -457,7 +457,7 @@ public sealed partial class MainWindow : Window
                 var cached = _cachedDetailPages[key];
                 if (cached.Page is DetailPageView other && other.CanRefresh(_model.SelectedMedia))
                 {
-                    other.Refresh(_model.SelectedMedia);
+                    if (!ReferenceEquals(other, detail)) other.Refresh(_model.SelectedMedia);
                     _cachedDetailPages[key] = (cached.Page, _model.SelectedEpisode);
                 }
             }

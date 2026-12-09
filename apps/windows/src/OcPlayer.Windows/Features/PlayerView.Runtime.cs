@@ -193,7 +193,7 @@ public sealed partial class PlayerView
     }
     private void TickRuntime(double seconds, bool updateHud = true, bool renderOverlay = true)
     {
-        if (renderOverlay && seconds - _lastPointerCheck >= .1)
+        if (renderOverlay && (!_renderingSubscribed || seconds - _lastPointerCheck >= .09))
         {
             _lastPointerCheck = seconds;
             PollPointerState();
@@ -201,7 +201,7 @@ public sealed partial class PlayerView
         if (_rightDown && !_fastForward && seconds - _rightPressedAt >= .35)
         { _fastForward = true; Run(() => _session?.SetRate(2)); _fastForwardBadge.Visibility = Visibility.Visible; }
         var buffering = _session?.Buffering == true && _session?.Playing == true;
-        if (updateHud || _preparing)
+        if (buffering || _bufferingRing.IsActive || _preparing || updateHud)
         {
             if (buffering && _bufferingAt < 0) _bufferingAt = seconds;
             if (!buffering) _bufferingAt = -1;

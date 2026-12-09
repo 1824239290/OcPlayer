@@ -102,35 +102,54 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
             EndpointStatus? best = null;
             if (candidates.Length > 0)
             {
-                using var race = CancellationTokenSource.CreateLinkedTokenSource(token);
-                var probes = candidates.Select(address => ProbeEndpoint(address, snapshot.Kind, snapshot.ResolvedServerId, race.Token)).ToList();
+                var race = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var allProbes = candidates.Select(address => ProbeEndpoint(address, snapshot.Kind, snapshot.ResolvedServerId, race.Token)).ToArray();
+                var probes = allProbes.ToList();
                 var reachable = new List<EndpointStatus>();
                 DateTimeOffset? graceDeadline = null;
-                while (probes.Count > 0)
+                try
                 {
-                    Task<EndpointStatus> finished;
-                    if (graceDeadline is { } deadline)
+                    while (probes.Count > 0 && !token.IsCancellationRequested)
                     {
-                        var remaining = deadline - DateTimeOffset.UtcNow;
-                        if (remaining <= TimeSpan.Zero) break;
-                        var delay = Task.Delay(remaining, token);
-                        var winner = await Task.WhenAny(probes.Cast<Task>().Append(delay));
-                        if (ReferenceEquals(winner, delay)) break;
-                        finished = (Task<EndpointStatus>)winner;
-                    }
-                    else
-                    {
-                        finished = await Task.WhenAny(probes);
-                    }
-                    probes.Remove(finished);
-                    if (finished.IsCompletedSuccessfully && finished.Result.LatencyMs is not null)
-                    {
-                        reachable.Add(finished.Result);
-                        // Give other endpoints a brief grace window to beat this latency without waiting 8s on dead LAN IPs.
-                        graceDeadline ??= DateTimeOffset.UtcNow.AddMilliseconds(150);
+                        Task<EndpointStatus> finished;
+                        if (graceDeadline is { } deadline)
+                        {
+                            var remaining = deadline - DateTimeOffset.UtcNow;
+                            if (remaining <= TimeSpan.Zero) break;
+                            using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                            var delay = Task.Delay(remaining, delayCts.Token);
+                            var winner = await Task.WhenAny(probes.Cast<Task>().Append(delay));
+                            delayCts.Cancel();
+                            if (ReferenceEquals(winner, delay)) break;
+                            finished = (Task<EndpointStatus>)winner;
+                        }
+                        else
+                        {
+                            finished = await Task.WhenAny(probes);
+                        }
+                        probes.Remove(finished);
+                        if (finished.IsCompletedSuccessfully && finished.Result.LatencyMs is not null)
+                        {
+                            reachable.Add(finished.Result);
+                            // Give other endpoints a brief grace window to beat this latency without waiting 8s on dead LAN IPs.
+                            graceDeadline ??= DateTimeOffset.UtcNow.AddMilliseconds(150);
+                        }
+                        else if (finished.IsFaulted && finished.Exception is { } ex)
+                        {
+                            AppDiagnostics.Write("debug", "端点探测异常：" + ex.GetBaseException().Message);
+                        }
                     }
                 }
-                race.Cancel();
+                finally
+                {
+                    try { race.Cancel(); } catch (ObjectDisposedException) { }
+                    _ = Task.WhenAll(allProbes).ContinueWith(t =>
+                    {
+                        if (t.IsFaulted && t.Exception is { } ex)
+                            AppDiagnostics.Write("debug", "端点探测取消后异常：" + ex.GetBaseException().Message);
+                        race.Dispose();
+                    }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                }
                 token.ThrowIfCancellationRequested();
                 best = reachable.OrderBy(x => x.LatencyMs).FirstOrDefault();
             }
@@ -667,9 +686,10 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
             else
             {
                 baseUrl = NormalizeFnOsAddress(rawBase);
+                var registeredVersion = authVersion;
                 if (!string.IsNullOrWhiteSpace(profileToken) && Uri.TryCreate(baseUrl, UriKind.Absolute, out var origin))
-                    ImageDiskCache.RegisterOriginAuthorization(origin, profileToken, origin.AbsolutePath.TrimEnd('/') + "/api/v1/sys/img/");
-                _cachedFnOsImageBase = new CachedFnOsImageBase(rawBase, profileToken, baseUrl, authVersion);
+                    registeredVersion = ImageDiskCache.RegisterOriginAuthorization(origin, profileToken, origin.AbsolutePath.TrimEnd('/') + "/api/v1/sys/img/");
+                _cachedFnOsImageBase = new CachedFnOsImageBase(rawBase, profileToken, baseUrl, registeredVersion);
             }
             var trimmed = tag.Trim();
             if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))

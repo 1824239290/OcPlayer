@@ -229,7 +229,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (_closed) return;
         var minimized = IsWindowMinimized();
         var needsVsync = !minimized && (_playing || _preparing || _scrubbing || _rightDown
-            || _session?.Buffering == true || (!_demoMode && _session is { Ready: false })
+            || _session?.Buffering == true || (!_demoMode && _session?.IsOpening == true)
             || _time.Elapsed.TotalSeconds < _activeRenderUntil);
         if (!needsVsync)
         {
@@ -269,7 +269,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         if (_closed) return;
         var seconds = _time.Elapsed.TotalSeconds;
-        var updateHud = seconds - _lastHudUpdate >= .2;
+        var updateHud = seconds - _lastHudUpdate >= (_renderingSubscribed ? .2 : .18);
         if (updateHud) _lastHudUpdate = seconds;
         if (_demoMode)
         {
@@ -385,6 +385,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         SnapshotPointerScreen();
         _hudVisibility.Show();
         UpdatePointerVisibility();
+        TickSkipPrompt();
     }
     private void HideHud(bool userHidden)
     {
@@ -397,6 +398,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         SnapshotPointerScreen();
         _hudVisibility.Hide();
         UpdatePointerVisibility();
+        TickSkipPrompt();
     }
     private bool HasControlFocus()
     {
@@ -448,7 +450,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         var previous = PositionSeconds;
         seconds = Math.Clamp(seconds, 0, Math.Max(0, Timeline.Maximum - .5));
         LearnIntroFromSeek(previous, seconds);
-        _session?.Seek(seconds); _updating = true; Timeline.Value = seconds; _updating = false;
+        _session?.Seek(seconds); _systemSession?.InvalidateTimeline(); _updating = true; Timeline.Value = seconds; _updating = false;
         KeepRenderingActive();
     }
     private void CommitScrub() { if (!_scrubbing) return; _scrubbing = false; Run(() => SetPosition(Timeline.Value)); FinishInteraction(); }
