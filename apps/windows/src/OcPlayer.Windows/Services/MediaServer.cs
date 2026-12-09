@@ -183,6 +183,7 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         }
         return profile;
     }
+    internal void EnsureImageOrigins() => RegisterImageOrigins(Profile);
     public void UpdateProfile(ServerProfile value) { Profile = RegisterImageOrigins(value); ProfileChanged?.Invoke(value); }
     public async Task RefreshAvatar(CancellationToken token)
     {

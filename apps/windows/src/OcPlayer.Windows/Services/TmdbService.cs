@@ -154,7 +154,7 @@ internal sealed class TmdbService
         {
             if (expectedGeneration is { } expected && Volatile.Read(ref _clearGeneration) != expected) return;
             try { File.WriteAllText(temporary, payload); File.Move(temporary, path, true); }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            finally { try { if (File.Exists(temporary)) File.Delete(temporary); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
         }
     }
     private SemaphoreSlim AcquireEntityLock(string cacheKey)

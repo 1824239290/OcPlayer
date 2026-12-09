@@ -82,6 +82,7 @@ internal sealed class PlaybackSystemSession : IDisposable
         var periodicRefresh = playing && nowMs - _lastTimelineUpdateMs >= (buffering ? 1000 : 5000);
         if (metadataChanged || statusChanged || rateChanged || bufferingChanged || durationChanged || positionJumped || periodicRefresh)
         {
+            InvalidateTimeline();
             _controls.UpdateTimelineProperties(new SystemMediaTransportControlsTimelineProperties
             {
                 StartTime = TimeSpan.Zero, MinSeekTime = TimeSpan.Zero,

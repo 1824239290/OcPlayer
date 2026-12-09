@@ -60,6 +60,8 @@ public sealed partial class MainWindow
         var onlineToken = _fileOnline.Token;
         await core.FinishReports();
         onlineToken.ThrowIfCancellationRequested(); if (_closing) return;
+        core.FileLibrary.Changed -= FileLibraryChanged; core.FileLibrary.Changed += FileLibraryChanged;
+        _fileSnapshot = null; Title = "OcPlayer";
         core.FileLibrary.Select(id); core.DisconnectServer(); App.LeaveDemo();
         _model.LibraryId = null; _model.LibraryName = "全部媒体库"; _model.ServerItems = [];
         _model.Query = ""; GlobalSearch.Text = ""; _model.Watched.Clear(); _model.SeasonSelection.Clear();

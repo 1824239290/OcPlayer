@@ -100,8 +100,6 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         _lastFirstFrameCheck = -1;
         _hasVideoTrackKnown = false;
         _hasVideoTrack = true;
-        var counters = _presenter.Invoke("getPresenterStats");
-        _openedRenderedFrames = counters.TryGetProperty("renderedVideoFrames", out var rendered) ? rendered.GetDouble() : 0;
         _ready = _ended = _failed = false;
         Playing = false;
         PositionSeconds = DurationSeconds = _lastSave = 0;
@@ -115,16 +113,18 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         _stats = default;
         _statsDirty = false;
         _resume = source.ResumeSeconds;
-        if (source.FileLibrarySourceId is null)
-        {
-            var saved = Require(core.Call("progress.get", new { tenantId = source.TenantId, itemId = source.Id }));
-            if (_resume <= 0 && saved.GetProperty("progress") is { ValueKind: JsonValueKind.Object } progress &&
-                !progress.GetProperty("completed").GetBoolean())
-                _resume = progress.GetProperty("positionSeconds").GetDouble();
-        }
-        Require(core.Call("playback.open", new { source = source.Uri }));
         try
         {
+            var counters = _presenter.Invoke("getPresenterStats");
+            _openedRenderedFrames = counters.TryGetProperty("renderedVideoFrames", out var rendered) ? rendered.GetDouble() : 0;
+            if (source.FileLibrarySourceId is null)
+            {
+                var saved = Require(core.Call("progress.get", new { tenantId = source.TenantId, itemId = source.Id }));
+                if (_resume <= 0 && saved.GetProperty("progress") is { ValueKind: JsonValueKind.Object } progress &&
+                    !progress.GetProperty("completed").GetBoolean())
+                    _resume = progress.GetProperty("positionSeconds").GetDouble();
+            }
+            Require(core.Call("playback.open", new { source = source.Uri }));
             // A presenter is reused across episodes. Neither tracks nor a manual time correction may leak into the next one.
             ClearDanmaku();
             SetDanmakuOffset(0);

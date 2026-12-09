@@ -145,7 +145,20 @@ internal static partial class Program
         authFixture.ReleaseFirst.TrySetResult();
         var staleResolved = await staleTask;
         var freshResolved = await freshTask;
-        Assert(staleResolved == staleUrl && File.Exists(freshResolved), "coalesced image lookup with newer api_key retries instead of inheriting stale 401 URL");
+        Assert(staleResolved == staleUrl && File.Exists(freshResolved) && authFixture.Requests == 2, "coalesced image lookup with newer api_key retries instead of inheriting stale 401 URL");
+        await ImageDiskCache.Clear();
+
+        using var sharedAuthFixture = new AuthImageFixture();
+        var sharedA = sharedAuthFixture.Url + "?api_key=fresh";
+        var sharedB = sharedAuthFixture.Url + "?api_key=other";
+        var sharedTaskA = ImageDiskCache.Resolve(sharedA);
+        await sharedAuthFixture.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var sharedTaskB = ImageDiskCache.Resolve(sharedB);
+        sharedAuthFixture.ReleaseFirst.TrySetResult();
+        var sharedPathA = await sharedTaskA;
+        var sharedPathB = await sharedTaskB;
+        Assert(File.Exists(sharedPathA) && sharedPathA == sharedPathB && sharedAuthFixture.Requests == 1,
+            "successful image lookup coalesces concurrent requests across api_key values");
         await ImageDiskCache.Clear();
 
         using var failingAuthFixture = new AuthImageFixture();
@@ -157,13 +170,31 @@ internal static partial class Program
         failingAuthFixture.ReleaseFirst.TrySetResult();
         Assert(await bad1Task == bad1Url && await bad2Task == bad2Url, "failed coalesced image lookups return each caller's own URL without leaking another api_key");
 
+        using var headerAuthFixture = new AuthImageFixture();
+        var headerOrigin = new Uri(headerAuthFixture.Url);
+        ImageDiskCache.RegisterOriginAuthorization(headerOrigin, "stale-header-token", "/");
+        var headerTask1 = ImageDiskCache.Resolve(headerAuthFixture.Url);
+        await headerAuthFixture.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        ImageDiskCache.RegisterOriginAuthorization(headerOrigin, "fresh-header-token", "/");
+        var headerTask2 = ImageDiskCache.Resolve(headerAuthFixture.Url);
+        headerAuthFixture.ReleaseFirst.TrySetResult();
+        var headerPath2 = await headerTask2;
+        _ = await headerTask1;
+        Assert(File.Exists(headerPath2), "coalesced origin-authorized image lookup retries after token refresh");
+        await ImageDiskCache.Clear();
+        ImageDiskCache.ClearOriginAuthorizations();
+
         var authOrigin = new Uri("https://fnos.storage-test.invalid:5666");
         var v0 = ImageDiskCache.OriginAuthVersion;
         var v1 = ImageDiskCache.RegisterOriginAuthorization(authOrigin, "token-a", "/v/api/v1/sys/img/");
         var v1Repeat = ImageDiskCache.RegisterOriginAuthorization(authOrigin, "token-a", "/v/api/v1/sys/img/");
         var v2 = ImageDiskCache.RegisterOriginAuthorization(authOrigin, "token-b", "/v/api/v1/sys/img/");
-        Assert(v1 > v0 && v1Repeat == v1 && v2 > v1, "origin authorization version increments on token change and stays stable on idempotent registration");
+        var v3 = ImageDiskCache.RegisterOriginAuthorization(authOrigin, null, "/v/api/v1/sys/img/");
+        var v3Repeat = ImageDiskCache.RegisterOriginAuthorization(authOrigin, null, "/v/api/v1/sys/img/");
         ImageDiskCache.ClearOriginAuthorizations();
+        var v4 = ImageDiskCache.OriginAuthVersion;
+        Assert(v1 > v0 && v1Repeat == v1 && v2 > v1 && v3 > v2 && v3Repeat == v3 && v4 > v3,
+            "origin authorization version increments on change, removal, and clear while staying stable on idempotent calls");
 
         AppDiagnostics.Clear();
         AppDiagnostics.Write("error", "sync-error-probe");
@@ -237,6 +268,7 @@ internal static partial class Program
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource _stop = new();
         private int _requests;
+        public int Requests => Volatile.Read(ref _requests);
         public string Url { get; }
         public TaskCompletionSource FirstStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseFirst { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -256,13 +288,19 @@ internal static partial class Program
                     using var stream = client.GetStream();
                     using var reader = new StreamReader(stream, System.Text.Encoding.ASCII, leaveOpen: true);
                     var requestLine = await reader.ReadLineAsync(_stop.Token) ?? "";
-                    while (await reader.ReadLineAsync(_stop.Token) is { Length: > 0 }) { }
+                    string? authorization = null;
+                    while (await reader.ReadLineAsync(_stop.Token) is { Length: > 0 } header)
+                    {
+                        if (header.StartsWith("Authorization:", StringComparison.OrdinalIgnoreCase))
+                            authorization = header["Authorization:".Length..].Trim();
+                    }
                     if (Interlocked.Increment(ref _requests) == 1)
                     {
                         FirstStarted.TrySetResult();
                         await ReleaseFirst.Task.WaitAsync(_stop.Token);
                     }
-                    if (requestLine.Contains("api_key=fresh", StringComparison.Ordinal))
+                    if (requestLine.Contains("api_key=fresh", StringComparison.Ordinal)
+                        || string.Equals(authorization, "fresh-header-token", StringComparison.Ordinal))
                     {
                         await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n"), _stop.Token);
                         await stream.WriteAsync(new byte[] { 5, 6, 7, 8 }, _stop.Token);

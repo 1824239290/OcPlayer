@@ -122,7 +122,7 @@ internal sealed class CoreRuntime : IDisposable
             previous.ProfileChanged -= SaveProfile;
             if (!ReferenceEquals(previous, server)) ImageDiskCache.ClearOriginAuthorizations();
         }
-        Server = server; server.AuthenticationExpired += ExpireSession; server.ProfileChanged += SaveProfile;
+        Server = server; server.EnsureImageOrigins(); server.AuthenticationExpired += ExpireSession; server.ProfileChanged += SaveProfile;
     }
     private void SaveProfile(ServerProfile profile) => Servers.Save(profile);
     private void ExpireSession(MediaServer server)

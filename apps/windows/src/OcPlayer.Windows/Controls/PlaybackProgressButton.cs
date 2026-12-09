@@ -81,6 +81,7 @@ internal sealed class PlaybackProgressButton : Button
         Unloaded += (_, _) => UnregisterLive(this);
         ActualThemeChanged += (_, _) =>
         {
+            if (!IsLoaded) return;
             lock (PaletteGate)
             {
                 _paletteVersion++;

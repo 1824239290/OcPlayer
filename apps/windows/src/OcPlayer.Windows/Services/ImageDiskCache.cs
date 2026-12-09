@@ -19,12 +19,14 @@ internal static class ImageDiskCache
     private static readonly SemaphoreSlim Gate = new(6);
     private sealed class InflightEntry
     {
-        public InflightEntry(string requestUrl, Func<InflightEntry, Task<string?>> factory)
+        public InflightEntry(string requestUrl, string? authorization, Func<InflightEntry, Task<string?>> factory)
         {
             RequestUrl = requestUrl;
+            Authorization = authorization;
             LazyTask = new Lazy<Task<string?>>(() => factory(this));
         }
         public string RequestUrl { get; }
+        public string? Authorization { get; }
         public Lazy<Task<string?>> LazyTask { get; }
     }
     private static readonly Dictionary<string, InflightEntry> Inflight = [];
@@ -70,14 +72,15 @@ internal static class ImageDiskCache
             _originAuthVersion++;
         }
     }
-    private static string? AuthorizationFor(Uri uri)
+    private static string? AuthorizationForLocked(Uri uri)
     {
         var key = $"{uri.Scheme}://{uri.Authority}";
-        lock (Sync)
-        {
-            if (!OriginAuth.TryGetValue(key, out var entry)) return null;
-            return uri.AbsolutePath.StartsWith(entry.PathPrefix, StringComparison.OrdinalIgnoreCase) ? entry.Auth : null;
-        }
+        if (!OriginAuth.TryGetValue(key, out var entry)) return null;
+        return uri.AbsolutePath.StartsWith(entry.PathPrefix, StringComparison.OrdinalIgnoreCase) ? entry.Auth : null;
+    }
+    private static string? AuthorizationFor(Uri uri)
+    {
+        lock (Sync) return AuthorizationForLocked(uri);
     }
     public static string DirectoryPath => Path.Combine(AppPaths.DataDirectory, "Images");
     public static long UsedBytes => CacheFiles.UsedBytes(DirectoryPath, x => x.Extension == ".image");
@@ -100,13 +103,13 @@ internal static class ImageDiskCache
     public static async Task<string> Resolve(string url, CancellationToken token = default)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return url;
-        token.ThrowIfCancellationRequested();
         var directory = DirectoryPath;
         var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(CacheKeySource(uri))));
         var path = Path.Combine(directory, key + ".image");
         var requestUrl = uri.AbsoluteUri;
         for (var attempt = 0; attempt < 2; attempt++)
         {
+            token.ThrowIfCancellationRequested();
             InflightEntry entry;
             bool coalescedDifferentUrl;
             Task<string?> task;
@@ -121,9 +124,10 @@ internal static class ImageDiskCache
                 else
                 {
                     var generation = _generation;
+                    var authorization = AuthorizationForLocked(uri);
                     // Start the entire pipeline off the dispatcher, including cache
                     // maintenance and synchronous file metadata/rename operations.
-                    entry = new InflightEntry(requestUrl, self => Task.Run(() => ResolveOrDownload(uri, directory, path, generation, self)));
+                    entry = new InflightEntry(requestUrl, authorization, self => Task.Run(() => ResolveOrDownload(uri, directory, path, generation, self)));
                     Inflight.Add(path, entry);
                     coalescedDifferentUrl = false;
                 }
@@ -141,9 +145,12 @@ internal static class ImageDiskCache
             }
             if (resolved is not null) return resolved;
             // If we coalesced onto an in-flight download using a different request URL
-            // (for example, an older api_key token that failed with 401), retry once
-            // with our own URL instead of inheriting the failure or leaking its URL.
-            if (!coalescedDifferentUrl) return url;
+            // (for example, an older api_key token) or an outdated origin Authorization
+            // header (fnOS token refresh), retry once with current credentials instead
+            // of inheriting the failure or leaking another caller's URL.
+            var latestAuth = AuthorizationFor(uri);
+            var authUpdated = !string.IsNullOrEmpty(latestAuth) && !string.Equals(latestAuth, entry.Authorization, StringComparison.Ordinal);
+            if (!coalescedDifferentUrl && !authUpdated) return url;
         }
         return url;
     }
@@ -228,7 +235,11 @@ internal static class ImageDiskCache
             catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or TaskCanceledException) { return null; }
             finally
             {
-                try { if (File.Exists(temporary)) File.Delete(temporary); }
+                try
+                {
+                    try { if (File.Exists(temporary)) File.Delete(temporary); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                }
                 finally
                 {
                     Gate.Release();

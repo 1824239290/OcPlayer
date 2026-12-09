@@ -253,7 +253,7 @@ internal sealed partial class IntegrationPages
             if (page.Token.IsCancellationRequested || Interlocked.Exchange(ref historyQueued, 1) != 0) return;
             if (!page.Body.DispatcherQueue.TryEnqueue(() =>
             {
-                Volatile.Write(ref historyQueued, 0);
+                Interlocked.Exchange(ref historyQueued, 0);
                 try
                 {
                     if (!page.Token.IsCancellationRequested

@@ -90,7 +90,7 @@ internal sealed partial class ViewingIntegrations
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!); var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try { File.WriteAllText(temp, value); File.Move(temp, path, true); }
-        finally { try { if (File.Exists(temp)) File.Delete(temp); } catch (IOException) { } }
+        finally { try { if (File.Exists(temp)) File.Delete(temp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
     }
     private BangumiDomains? _cachedDomains;
     private Dictionary<string, string>? _mirrorAuthorityMap;
