@@ -78,8 +78,7 @@ public sealed partial class MainWindow : Window
         _ambient = new AmbientBackdropController(Ambience, _model);
         _transitions = new PageTransitionController(PageHost);
         _scrollEdgeFade = new Controls.ScrollEdgeFade(ScrollEdgeHost, _pageLayout);
-        _transitions.ContentChanged += page => _scrollEdgeFade.SetPage(page,
-            _model.Route != "detail" && page is not ServerConnectionView);
+        _transitions.ContentChanged += page => _scrollEdgeFade.SetPage(page, _model.Route != "detail");
         Activated += (_, args) => { _active = args.WindowActivationState != WindowActivationState.Deactivated; UpdateAmbientActivity(); };
         if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) _uiSettings.AnimationsEnabledChanged += AnimationsEnabledChanged;
         Avatar.Source = _avatarColor;

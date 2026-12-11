@@ -23,6 +23,7 @@ internal sealed class ScrollEdgeFade : IDisposable
     private readonly long _headerToken;
     private FrameworkElement? _page;
     private ScrollViewer? _scroll;
+    private readonly List<(UIElement Element, long Token)> _visibilityTokens = [];
     private bool _enabled;
     private CompositionBackdropBrush? _backdrop;
     private CompositionColorBrush? _tint;
@@ -45,13 +46,14 @@ internal sealed class ScrollEdgeFade : IDisposable
 
     public void SetPage(UIElement page, bool enabled)
     {
-        if (_page is not null) _page.Loaded -= OnPageLoaded;
+        DetachPage();
         DetachScroll();
         _page = page as FrameworkElement;
         _enabled = enabled;
         if (_page is not null)
         {
             _page.Loaded += OnPageLoaded;
+            _page.Unloaded += OnPageUnloaded;
             if (_page.IsLoaded) AttachScroll();
         }
         UpdateFade();
@@ -103,31 +105,69 @@ internal sealed class ScrollEdgeFade : IDisposable
     }
 
     private void OnPageLoaded(object sender, RoutedEventArgs args) => AttachScroll();
-    private void OnUnloaded(object sender, RoutedEventArgs args) { DetachScroll(); ReleaseVisuals(); }
+    private void OnPageUnloaded(object sender, RoutedEventArgs args)
+    {
+        StopWaitingForScroll();
+        DetachScroll();
+        UpdateFade();
+    }
+    private void OnUnloaded(object sender, RoutedEventArgs args)
+    {
+        StopWaitingForScroll();
+        DetachScroll();
+        ReleaseVisuals();
+    }
     private void OnSizeChanged(object sender, SizeChangedEventArgs args) => UpdateGeometry();
     private void OnThemeChanged(FrameworkElement sender, object args) => UpdateTheme();
     private void OnScrollSizeChanged(object sender, SizeChangedEventArgs args) => UpdateFade();
     private void OnViewChanged(object? sender, ScrollViewerViewChangedEventArgs args) => UpdateFade();
+    private void OnPageLayoutUpdated(object? sender, object args) => AttachScroll();
+    private void OnScrollUnloaded(object sender, RoutedEventArgs args)
+    {
+        DetachScroll();
+        UpdateFade();
+        WaitForScroll();
+    }
+    private void OnScrollVisibilityChanged(DependencyObject sender, DependencyProperty property)
+    {
+        // Collapsing a viewport or one of its containers does not unload it.
+        // Wait for layout so the newly visible sibling can become the source.
+        DetachScroll();
+        UpdateFade();
+        WaitForScroll();
+    }
 
     private void AttachScroll()
     {
         DetachScroll();
-        if (_enabled && _page is not null)
+        StopWaitingForScroll();
+        if (_enabled && _page is { IsLoaded: true } && _host.IsLoaded)
         {
             _scroll = FindVerticalScroll(_page);
             if (_scroll is not null)
             {
                 _scroll.ViewChanged += OnViewChanged;
                 _scroll.SizeChanged += OnScrollSizeChanged;
+                _scroll.Unloaded += OnScrollUnloaded;
+                for (DependencyObject? node = _scroll; node is not null; node = VisualTreeHelper.GetParent(node))
+                {
+                    if (node is UIElement element)
+                        _visibilityTokens.Add((element, element.RegisterPropertyChangedCallback(
+                            UIElement.VisibilityProperty, OnScrollVisibilityChanged)));
+                    if (ReferenceEquals(node, _page)) break;
+                }
             }
+            else WaitForScroll();
         }
         UpdateFade();
     }
 
     private static ScrollViewer? FindVerticalScroll(DependencyObject root)
     {
-        if (root is ScrollViewer scroll && scroll.VerticalScrollMode != ScrollMode.Disabled
-            && scroll.VerticalScrollBarVisibility != ScrollBarVisibility.Disabled) return scroll;
+        if (root is UIElement { Visibility: Visibility.Collapsed }) return null;
+        if (root is ScrollViewer scroll)
+            return scroll.VerticalScrollMode != ScrollMode.Disabled
+                && scroll.VerticalScrollBarVisibility != ScrollBarVisibility.Disabled ? scroll : null;
         // A horizontal rail is a separate scrolling surface, not the page viewport.
         if (root is ScrollView { ContentOrientation: ScrollingContentOrientation.Horizontal }) return null;
         for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
@@ -135,12 +175,38 @@ internal sealed class ScrollEdgeFade : IDisposable
         return null;
     }
 
+    private void WaitForScroll()
+    {
+        // Loading/results can replace the viewport without reloading the page.
+        // Search after layout only until the new viewport is attached.
+        if (!_enabled || _page is not { IsLoaded: true } || !_host.IsLoaded) return;
+        _page.LayoutUpdated -= OnPageLayoutUpdated;
+        _page.LayoutUpdated += OnPageLayoutUpdated;
+    }
+
+    private void StopWaitingForScroll()
+    {
+        if (_page is not null) _page.LayoutUpdated -= OnPageLayoutUpdated;
+    }
+
+    private void DetachPage()
+    {
+        StopWaitingForScroll();
+        if (_page is null) return;
+        _page.Loaded -= OnPageLoaded;
+        _page.Unloaded -= OnPageUnloaded;
+    }
+
     private void DetachScroll()
     {
+        foreach (var (element, token) in _visibilityTokens)
+            element.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, token);
+        _visibilityTokens.Clear();
         if (_scroll is not null)
         {
             _scroll.ViewChanged -= OnViewChanged;
             _scroll.SizeChanged -= OnScrollSizeChanged;
+            _scroll.Unloaded -= OnScrollUnloaded;
         }
         _scroll = null;
     }
@@ -171,8 +237,10 @@ internal sealed class ScrollEdgeFade : IDisposable
         // top inset. The fade reaches full strength after 24 DIP of scrolling.
         var strength = _enabled && _scroll is { ScrollableHeight: > 0 }
             ? Math.Clamp(_scroll.VerticalOffset / ActivationDistance, 0, 1) : 0;
-        _sprite.Opacity = (float)strength;
-        _sprite.IsVisible = strength > 0 && _host.ActualWidth > 0 && _host.ActualHeight > 0;
+        var opacity = (float)strength;
+        var visible = strength > 0 && _host.ActualWidth > 0 && _host.ActualHeight > 0;
+        if (_sprite.Opacity != opacity) _sprite.Opacity = opacity;
+        if (_sprite.IsVisible != visible) _sprite.IsVisible = visible;
     }
 
     private void ReleaseVisuals()
@@ -186,7 +254,7 @@ internal sealed class ScrollEdgeFade : IDisposable
 
     public void Dispose()
     {
-        if (_page is not null) _page.Loaded -= OnPageLoaded;
+        DetachPage();
         _host.Loaded -= OnLoaded;
         _host.Unloaded -= OnUnloaded;
         _host.SizeChanged -= OnSizeChanged;
