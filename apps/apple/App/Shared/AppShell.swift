@@ -424,10 +424,13 @@ struct AppShellView: View {
             switch app.selectedSection {
             case .home:
                 HomeView()
+                    .appScrollEdge()
             case .settings:
                 SettingsView()
+                    .appScrollEdge()
             case .my:
                 MyHomeView()
+                    .appScrollEdge()
             case .search:
                 // 仅 iOS 放大镜 Tab 使用；常规布局不会到达此分支。
                 EmptyView()
@@ -683,10 +686,10 @@ private struct RegularBackChrome: ViewModifier {
             }
         }
         #if os(macOS)
-        // push/呈现页的顶栏材质同样摘除（与分区根页 `appShellChrome`、详情页同一
-        // 套）：这些页在 macOS 上透的是整窗氛围层，默认材质会把条带洗白。所有
-        // 路由页都经 `appShellBackChrome` 落到这里，新增页不用记得补。
-        .toolbarBackground(.hidden, for: .windowToolbar)
+        // Each destination owns its edge state; returning to the root must not
+        // leave the destination's material over the previous page.
+        .appScrollEdge()
+        .toolbarBackgroundVisibility(.automatic, for: .windowToolbar)
         #endif
     }
 
