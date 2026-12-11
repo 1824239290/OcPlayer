@@ -259,8 +259,6 @@ struct DetailView: View {
         .navigationTabBarHidden(isPhoneDevice)
         .sensoryFeedback(.impact, trigger: isPlayableMarkedPlayed)
         .sensoryFeedback(.selection, trigger: model.selectedEpisodeID)
-        #elseif os(macOS)
-        .toolbarBackground(.hidden, for: .windowToolbar)
         #endif
         // 详情自己持有完整背景；声明 nil 清除整窗覆盖，避免两套图层同时换图。
         .pageAmbience(nil)
