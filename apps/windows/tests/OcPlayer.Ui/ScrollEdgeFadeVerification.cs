@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.Graphics.Canvas;
 using Microsoft.UI.Composition;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
@@ -48,6 +49,12 @@ public sealed partial class MainWindow
                 Check(!_transitions.IsTransitioning, route + " transition finishes before inspecting the edge");
                 PageHost.UpdateLayout(); await Task.Delay(150);
             }
+            async Task ShowContent(UIElement content)
+            {
+                _transitions.Show(content, PageTransitionKind.None);
+                PageHost.UpdateLayout(); await Task.Delay(150);
+            }
+            ScrollViewer LongPage() => _pageLayout.Scroll(new Border { Height = 4000 });
             // Capture this test window through the compositor, including the
             // backdrop effect that RenderTargetBitmap doesn't include.
             async Task Capture(string name)
@@ -139,6 +146,65 @@ public sealed partial class MainWindow
                 Check(!Sprite().IsVisible && ElementCompositionPreview.GetElementVisual(PageHost).Opacity == 1,
                     "returning to the top restores the complete first row");
 
+                var loadingPage = new Border { Child = new TextBlock { Text = "Loading…" } };
+                await ShowContent(loadingPage);
+                Check(!Sprite().IsVisible, "a loading state without a viewport has no edge material");
+                var delayedScroll = LongPage();
+                loadingPage.Child = delayedScroll;
+                PageHost.UpdateLayout(); await Task.Delay(150);
+                await Move(delayedScroll, 80);
+                Check(delayedScroll.VerticalOffset > 0 && Sprite().IsVisible,
+                    "a viewport inserted after the page loads acquires its scrolling edge");
+                var replacementScroll = LongPage();
+                loadingPage.Child = replacementScroll;
+                PageHost.UpdateLayout(); await Task.Delay(150);
+                Check(!Sprite().IsVisible, "replacing a scrolled viewport clears the outgoing edge state");
+                await Move(replacementScroll, 80);
+                Check(Sprite().IsVisible, "a replacement viewport drives the edge without navigating again");
+                loadingPage.Child = new TextBlock { Text = "No results" };
+                PageHost.UpdateLayout(); await Task.Delay(150);
+                Check(!Sprite().IsVisible, "an empty state detaches the removed scrolling viewport");
+
+                var nestedScroll = LongPage(); nestedScroll.Height = 300;
+                var horizontal = new ScrollViewer
+                {
+                    Content = nestedScroll, VerticalScrollMode = ScrollMode.Disabled,
+                    HorizontalScrollMode = ScrollMode.Enabled
+                };
+                await ShowContent(horizontal);
+                Check(!Sprite().IsVisible, "a horizontal viewport starts with a clear edge");
+                await Move(nestedScroll, 80);
+                Check(nestedScroll.VerticalOffset > 0 && !Sprite().IsVisible,
+                    "a nested viewport inside a horizontal surface cannot drive the page edge");
+                var collapsed = LongPage(); collapsed.Visibility = Visibility.Collapsed;
+                var visible = LongPage();
+                var visibleContainer = new Border { Child = visible };
+                await ShowContent(new Grid { Children = { collapsed, visibleContainer } });
+                await Move(visible, 80);
+                Check(Sprite().IsVisible, "collapsed viewports are skipped when locating the visible page scroller");
+                visibleContainer.Visibility = Visibility.Collapsed;
+                collapsed.Visibility = Visibility.Visible;
+                PageHost.UpdateLayout(); await Task.Delay(150);
+                Check(!Sprite().IsVisible, "switching visible viewports clears the hidden viewport's edge");
+                await Move(collapsed, 80);
+                Check(Sprite().IsVisible, "a viewport revealed in the same page drives its own scrolling edge");
+
+                var presenter = (OverlappedPresenter)AppWindow.Presenter;
+                presenter.Maximize();
+                await Task.Delay(200);
+                Check(Sprite().IsVisible && Math.Abs(Sprite().Size.X - PageHost.ActualWidth) < 1,
+                    "maximizing keeps the active edge aligned with the page viewport");
+                presenter.Restore();
+                await Task.Delay(200);
+                AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
+                await Task.Delay(200);
+                Check(Sprite().IsVisible && Math.Abs(Sprite().Size.X - PageHost.ActualWidth) < 1
+                    && Math.Abs(Sprite().Size.Y - _pageLayout.HeaderHeight - 48) < 1,
+                    "full screen retains the soft edge across the complete title bar width");
+                AppWindow.SetPresenter(presenter);
+                await Task.Delay(200);
+                Check(Sprite().IsVisible, "leaving full screen preserves the current scrolling edge");
+
                 _model.SelectedMedia = DemoCatalog.All[4];
                 await Show("detail");
                 Check(!Sprite().IsVisible, "the detail cover remains outside the scrolling fade");
@@ -165,9 +231,65 @@ public sealed partial class MainWindow
                 Check(ScrollEdgeHost.ActualTheme == ElementTheme.Light && Sprite().IsVisible,
                     "light appearance retains the active soft edge");
                 AppWindow.Resize(oldSize);
+                if (Environment.GetCommandLineArgs().Contains("--demo-verify-scroll-edge-core"))
+                {
+                    App.EnsureCore("OcPlayer.UiScrollEdgeTest." + Guid.NewGuid().ToString("N"));
+                    await Show("settings:连接服务器");
+                    // Demo routing normally substitutes a static settings page.
+                    // Use the real form through the shell's ContentChanged path.
+                    var connection = (FrameworkElement)ServerConnectionPage();
+                    await ShowContent(connection);
+                    Check(!Sprite().IsVisible, "the connection form starts with a clear edge");
+                    // The shell enforces a 640px window minimum. Constrain the
+                    // actual form viewport to exercise long-form scrolling.
+                    connection.Height = 380;
+                    connection.VerticalAlignment = VerticalAlignment.Top;
+                    PageHost.UpdateLayout();
+                    await Task.Delay(200);
+                    await Move(Scroll(), 80);
+                    await Capture("server-connection-soft-edge");
+                    Check(Scroll().ScrollableHeight > 0 && Scroll().VerticalOffset > 0,
+                        "the real connection form scrolls when its viewport is constrained");
+                    Check(Scroll().VerticalOffset > 0 && Sprite().IsVisible,
+                        "the server connection form shares the page edge while scrolling");
+                    await Move(Scroll(), 0);
+                    Check(!Sprite().IsVisible, "returning the connection form to the top clears its edge");
+                }
                 await Show("home");
                 Check(!Sprite().IsVisible && home.IsHitTestVisible,
                     "navigation finishes with clear interactive content");
+                _transitions.SetAnimationsEnabled(true);
+                await Show("settings");
+                await Move(Scroll(), 80);
+                Check(Sprite().IsVisible, "an animated destination attaches its scrolling edge");
+                await Show("home");
+                Check(!Sprite().IsVisible && _transitions.Content!.IsHitTestVisible,
+                    "animated navigation removes the outgoing edge and restores interactive content");
+                _transitions.SetAnimationsEnabled(false);
+                var shortPage = _pageLayout.Scroll(new TextBlock { Text = "Short page" });
+                await ShowContent(shortPage);
+                Check(shortPage.ScrollableHeight == 0 && !Sprite().IsVisible,
+                    "content shorter than the viewport keeps the entire first row clear");
+                _transitions.SetAnimationsEnabled(true);
+                var entering = LongPage();
+                _transitions.Show(entering, PageTransitionKind.Route);
+                await Task.Delay(100);
+                var refreshed = LongPage();
+                _transitions.Show(refreshed, PageTransitionKind.None);
+                for (var index = 0; index < 50 && _transitions.IsTransitioning; index++) await Task.Delay(50);
+                PageHost.UpdateLayout(); await Task.Delay(150);
+                Check(ReferenceEquals(_transitions.Content, refreshed) && !_transitions.IsTransitioning,
+                    "a refresh queued during navigation installs the final page");
+                await Move(refreshed, 80);
+                Check(Sprite().IsVisible, "the queued refresh viewport controls the edge after navigation completes");
+                PresentPlayer(DemoCatalog.All[4] with { Progress = 12 });
+                await Task.Delay(200);
+                Check(Root.Visibility == Visibility.Collapsed && PlayerHost.Visibility == Visibility.Visible,
+                    "playback covers the complete browsing layer including its active edge");
+                DismissPlayer();
+                await Task.Delay(200);
+                Check(Root.Visibility == Visibility.Visible && Sprite().IsVisible && refreshed.VerticalOffset > 70,
+                    "leaving playback restores the browsing position and its scrolling edge");
                 File.WriteAllText(output, JsonSerializer.Serialize(new { passed = true, assertions }, new JsonSerializerOptions { WriteIndented = true }));
             }
             catch (Exception error)
