@@ -26,6 +26,7 @@ internal sealed class PageTransitionController(Grid host) : IDisposable
     private UIElement? _pendingContent;
     private bool _animations = true;
     public UIElement? Content { get; private set; }
+    public event Action<UIElement>? ContentChanged;
     public bool IsTransitioning => _storyboard is not null;
 
     public void Show(UIElement content, PageTransitionKind kind)
@@ -47,6 +48,7 @@ internal sealed class PageTransitionController(Grid host) : IDisposable
             content.Opacity = 1;
             content.IsHitTestVisible = true;
             host.Children.Add(content);
+            ContentChanged?.Invoke(content);
             return;
         }
 
@@ -54,6 +56,7 @@ internal sealed class PageTransitionController(Grid host) : IDisposable
         content.IsHitTestVisible = false;
         outgoing.IsHitTestVisible = false;
         host.Children.Add(content);
+        ContentChanged?.Invoke(content);
         var storyboard = new Storyboard();
         var fade = kind == PageTransitionKind.Section ? PageMotion.Standard : PageMotion.RouteFade;
         var delay = kind switch
@@ -103,6 +106,7 @@ internal sealed class PageTransitionController(Grid host) : IDisposable
             _pendingContent = null;
             Content = pending;
             host.Children.Add(pending);
+            ContentChanged?.Invoke(pending);
         }
         foreach (var child in host.Children.ToArray())
         {

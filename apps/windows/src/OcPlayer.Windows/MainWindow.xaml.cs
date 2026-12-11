@@ -39,6 +39,7 @@ public sealed partial class MainWindow : Window
     private bool _localPlayerMode;
     private readonly AmbientBackdropController _ambient;
     private readonly PageTransitionController _transitions;
+    private readonly Controls.ScrollEdgeFade _scrollEdgeFade;
     private readonly global::Windows.UI.ViewManagement.UISettings _uiSettings = new();
     private bool _active = true;
     private string _searchSource = "library";
@@ -76,6 +77,8 @@ public sealed partial class MainWindow : Window
         RestoreWindowPlacement();
         _ambient = new AmbientBackdropController(Ambience, _model);
         _transitions = new PageTransitionController(PageHost);
+        _scrollEdgeFade = new Controls.ScrollEdgeFade(ScrollEdgeHost, _pageLayout);
+        _transitions.ContentChanged += page => _scrollEdgeFade.SetPage(page, _model.Route != "detail");
         Activated += (_, args) => { _active = args.WindowActivationState != WindowActivationState.Deactivated; UpdateAmbientActivity(); };
         if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) _uiSettings.AnimationsEnabledChanged += AnimationsEnabledChanged;
         Avatar.Source = _avatarColor;
@@ -105,6 +108,7 @@ public sealed partial class MainWindow : Window
             if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) _uiSettings.AnimationsEnabledChanged -= AnimationsEnabledChanged;
             _ambient.Dispose();
             _transitions.Dispose();
+            _scrollEdgeFade.Dispose();
         };
         AppWindow.Closing += async (_, args) =>
         {
@@ -137,6 +141,7 @@ public sealed partial class MainWindow : Window
         AttachPlayerVerification();
         AttachBrowsingVerification();
         AttachDetailTransitionVerification();
+        AttachScrollEdgeVerification();
 #endif
         if (!App.DemoMode)
         {

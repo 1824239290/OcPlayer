@@ -170,6 +170,10 @@ Debug 构建也支持 `--demo-verify-player=<绝对 JSON 输出路径>`，验证
 
 Debug 构建支持 `--demo-verify-transitions=<绝对 JSON 输出路径>`，在独立 WinUI 窗口中验证实际透明度插值、路由退场/入场、详情分阶段前景动画、快速导航取消、同路由服务器刷新以及关闭系统动画后的状态恢复。验证完成后自动关闭窗口，结果中的 `passed`、`assertions` 和 `samples` 可用于检查每个阶段；输出目录需要预先存在。测试源码位于 `tests/OcPlayer.Ui/PageTransitionVerification.cs`，仅编入 Debug，不加载 Core 或连接服务器。滚轮事件是否穿过原生滚动控件仍需在详情页面实机检查。
 
+Debug 构建支持 `--demo-verify-scroll-edge=<绝对 JSON 输出路径>`，通过实际 WinUI 滚动视口验证顶部渐隐的启停、渐变范围、页面缓存、视口异步插入/替换/移除、横向及折叠视口隔离、深浅色、调整尺寸、最大化、全屏和导航动画。测试源码为 `tests/OcPlayer.Ui/ScrollEdgeFadeVerification.cs`，默认使用离线 Demo；加 `--demo-verify-scroll-edge-core` 会使用真实 Core 打开连接服务器表单并约束视口高度验证滚动，无需连接服务器。加 `--demo-capture-scroll-edge` 可通过窗口捕获保存包含 Composition 模糊的 PNG。输出目录需预先创建，使用隔离的 `OCP_DATA_DIRECTORY`，并通过 `Scripts/start-windows.ps1 -PrepareOnly` 返回的暂存 EXE 启动；完成后自动关闭。
+
+2026-12-12：滚动边缘验证 51 项断言、页面转场验证 19 项断言全部通过，包含滚动区域容器折叠后切换到另一视口、动画中途刷新，以及进入/退出播放器后恢复原滚动状态。Debug / Release x64 构建均为 0 警告、0 错误；验证使用隔离数据目录和本仓库已有 native DLL，未连接外部服务器。
+
 命令行构建覆盖还原、编译和 XAML 生成。真正的播放验证需要带 GPU 和硬件解码器的 Windows 桌面，
 包括 HWND/DirectComposition 绑定和媒体键行为。Rust 核心的 `cargo test` 应在本地文件系统的 target
 目录运行，不要指向 NAS 挂载卷（不支持 Cargo 增量锁文件）。
