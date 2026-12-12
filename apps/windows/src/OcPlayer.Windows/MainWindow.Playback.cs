@@ -17,6 +17,7 @@ public sealed partial class MainWindow
     private Task<NextEpisodeResult>? _nextEpisode;
     private async Task PrepareServerPlayback(DemoMedia media, int episode, MediaServer server, bool retry = false, bool alternate = false)
     {
+        _afterPlayback?.Cancel();
         var resume = retry ? _player?.PositionSeconds ?? 0 : 0;
         _playPrepare?.Cancel(); _playPrepare?.Dispose(); _playPrepare = new CancellationTokenSource(); var token = _playPrepare.Token;
         if (!retry) { _sourceAttempt = 0; _nextEpisode = null; }

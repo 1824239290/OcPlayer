@@ -100,6 +100,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closing = true;
+            _afterPlayback?.Cancel();
             _windowSaveTimer.Stop();
             Root.ActualThemeChanged -= Root_ActualThemeChanged;
             if (_rootXamlRoot is not null) { _rootXamlRoot.Changed -= OnRootXamlChanged; _rootXamlRoot = null; }
@@ -344,6 +345,7 @@ public sealed partial class MainWindow : Window
 
     private void PresentPlayer(DemoMedia media, PlaybackSource? source = null)
     {
+        _afterPlayback?.Cancel();
         if (_player is not null && _playingSource?.FileLibrarySourceId is not null) DismissPlayer(false);
         _playingMedia = media; _playingEpisode = media.EpisodeNumber ?? _model.SelectedEpisode; _playingSource = source;
         if (_player is not null) { _player.SetMedia(media, source); return; }
@@ -373,6 +375,7 @@ public sealed partial class MainWindow : Window
 
     private void DismissPlayer(bool refresh = true)
     {
+        if (!refresh) _afterPlayback?.Cancel();
         _playPrepare?.Cancel(); _playPrepare?.Dispose(); _playPrepare = null;
         if (_player is not { } player) return;
         player.CloseRequested -= Player_CloseRequested;
@@ -420,37 +423,88 @@ public sealed partial class MainWindow : Window
         _sizeBeforePlayback = null;
     }
 
+    private CancellationTokenSource? _afterPlayback;
     private async void RefreshAfterPlayback()
     {
-        if (_closing || App.DemoMode) return;
-        App.Core?.RefreshProgress();
-        var route = _model.Route;
-        if (App.Core?.FileLibrary.ActiveId is not null) { await RefreshFilePlaybackPage(); return; }
-        RefreshPlaybackPage(route);
-        if (App.DemoMode || route is not ("detail" or "detail-info") || _model.SelectedMedia.SourceUri is not null
-            || App.Core is not { Server: { } server } core) return;
-        var media = _model.SelectedMedia;
-        var cacheRevision = server.CacheRevision;
-        var (token, generation) = BeginLoad();
-        var trace = new DetailLoadTrace(media.Id, "after-playback");
-        trace.Stage("start");
+        _afterPlayback?.Cancel(); _afterPlayback?.Dispose();
+        _afterPlayback = new CancellationTokenSource();
+        var token = _afterPlayback.Token;
+        if (_closing || App.DemoMode || App.Core is not { } core) return;
         try
         {
-            await core.FinishReports();
+            core.RefreshProgress();
+            if (core.FileLibrary.ActiveId is { } fileId)
+            {
+                await core.FinishReports().WaitAsync(token);
+                await core.FileLibrary.RefreshHome(fileId, token);
+                if (_closing || _player is not null || core.FileLibrary.ActiveId != fileId) return;
+                _cachedPages.Remove("library");
+                await RefreshFilePlaybackPage();
+                return;
+            }
+            if (core.Server is not { } server)
+            {
+                _model.SelectedMedia = core.LocalMedia.FirstOrDefault(x => x.Id == _model.SelectedMedia.Id) ?? _model.SelectedMedia;
+                RefreshPlaybackPage(_model.Route); return;
+            }
+            ApplyPlaybackProgress(server);
+            await core.FinishReports().WaitAsync(token);
+            var repairs = core.FinishReportRepairs();
+            var hasPendingRepairs = !repairs.IsCompleted;
+            await RefreshServerAfterPlayback(server, token);
+            if (hasPendingRepairs)
+            {
+                await repairs.WaitAsync(token);
+                AppDiagnostics.Write("info", "迟到播放上报已收尾，重新同步首页和详情。");
+                await RefreshServerAfterPlayback(server, token);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { if (!_closing && !token.IsCancellationRequested) Notify("无法刷新观看状态：" + ex.Message); }
+    }
+
+    private void ApplyPlaybackProgress(MediaServer server)
+    {
+        server.RefreshCachedProgress();
+        _model.SelectedMedia = server.ApplyProgress([_model.SelectedMedia])[0];
+        if (_model.ServerItems is { } items) _model.ServerItems = server.ApplyProgress(items);
+        if (_cachedPages.GetValueOrDefault("library") is DemoPages.LibraryPageView library) library.Refresh(_model);
+        if (_model.Route == "library") RenderLibrary();
+        else if (_model.Route is "home" or "detail" or "detail-info") RefreshPlaybackPage(_model.Route);
+    }
+
+    private async Task RefreshServerAfterPlayback(MediaServer server, CancellationToken token)
+    {
+        bool Current() => !_closing && !token.IsCancellationRequested && _player is null && ReferenceEquals(App.Core?.Server, server);
+        if (!Current()) return;
+        var media = _model.SelectedMedia;
+        var generation = _loadGeneration;
+        var detail = (_model.Route is "detail" or "detail-info") && media.SourceUri is null;
+        var cacheRevision = server.CacheRevision;
+        var trace = new DetailLoadTrace(media.Id, "after-playback");
+        trace.Stage("start");
+        async Task Home()
+        {
+            try { await server.Refresh(token); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { server.HomeRefreshFailed("刷新失败：" + ex.Message); AppDiagnostics.Write("warning", "播放后首页同步失败：" + ex.Message); }
+            if (!Current()) return;
+            ApplyPlaybackProgress(server);
+            trace.Stage("home-refreshed");
+        }
+        async Task Detail()
+        {
+            if (!detail) return;
             var refreshed = await server.Detail(media, token, media.SelectedSeasonId, cacheResult: false, includeSimilar: false);
-            if (generation != _loadGeneration || _closing || _player is not null) return;
+            if (!Current() || generation != _loadGeneration || _model.SelectedMedia.Id != media.Id) return;
             refreshed = refreshed with { Similar = media.Similar };
             UpdateDetail(refreshed);
             trace.Stage("visible-server");
             await server.CacheDetail(media, refreshed, cacheRevision, media.SelectedSeasonId).WaitAsync(token);
             await RefreshDetailExtras(server, media, refreshed, cacheRevision, token, generation, trace, media.SelectedSeasonId);
         }
-        catch (OperationCanceledException) { trace.Stage("cancelled"); }
-        catch (Exception ex)
-        {
-            trace.Stage("failed");
-            if (!_closing && generation == _loadGeneration) Notify("无法刷新观看状态：" + ex.Message);
-        }
+        await Task.WhenAll(Home(), Detail());
+        if (Current()) ApplyPlaybackProgress(server);
     }
     private void RefreshPlaybackPage(string route)
     {

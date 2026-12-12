@@ -89,7 +89,12 @@ public sealed class DemoViewModel : INotifyPropertyChanged
                 "电影" => Catalog.Where(x => x.Kind == "movie"),
                 _ => Catalog
             };
-            if (!DemoMode && (App.Core?.Server is not null || App.Core?.FileLibrary.ActiveId is not null)) return catalog;
+            if (!DemoMode && (App.Core?.Server is not null || App.Core?.FileLibrary.ActiveId is not null)) return LibrarySort.WatchState switch
+            {
+                "watched" => catalog.Where(x => x.IsPlayed),
+                "unwatched" => catalog.Where(x => !x.IsPlayed),
+                _ => catalog
+            };
             var items = catalog.Where(m =>
                 (string.IsNullOrWhiteSpace(Query) || m.Title.Contains(Query, StringComparison.OrdinalIgnoreCase)
                     || m.OriginalTitle.Contains(Query, StringComparison.OrdinalIgnoreCase))
