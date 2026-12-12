@@ -159,6 +159,7 @@ public sealed partial class MainWindow
     }
     private async Task PrepareFilePlayback(DemoMedia media, int episode, bool retry = false)
     {
+        _afterPlayback?.Cancel();
         var resume = retry ? _player?.PositionSeconds ?? 0 : 0;
         // A fresh native presenter lets us retire the old bridge only after destroy.
         DismissPlayer(false);

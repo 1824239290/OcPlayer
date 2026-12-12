@@ -25,7 +25,7 @@ internal class ServerConnectionException(string message) : InvalidOperationExcep
 internal sealed class ServerAuthenticationException(string message) : ServerConnectionException(message);
 internal sealed record EndpointStatus(string Address, long? LatencyMs, string? Error = null);
 
-internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
+internal sealed partial class MediaServer(OcpCoreClient core, ServerProfile profile)
 {
     internal static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     public ServerProfile Profile { get; private set; } = RegisterImageOrigins(profile);
@@ -199,7 +199,7 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         RegisterImageOrigins(Profile);
         if (await _cache.ReadAsync<HomeSnapshot>("home", token) is not { } cached) return false;
         token.ThrowIfCancellationRequested();
-        ApplyHome(cached.Value); HomeUpdatedAt = cached.SavedAt; HomeWarning = $"正在显示缓存内容 · 更新于 {cached.SavedAt.LocalDateTime:g}"; return true;
+        ApplyHome(cached.Value); RefreshCachedProgress(); HomeUpdatedAt = cached.SavedAt; HomeWarning = $"正在显示缓存内容 · 更新于 {cached.SavedAt.LocalDateTime:g}"; return true;
     }
     private sealed record HomeSnapshot(MediaLibrary[] Libraries, DemoMedia[] Latest, DemoMedia[] Resume, DemoMedia[] NextUp);
     private void ApplyHome(HomeSnapshot value)
@@ -270,6 +270,7 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
 
     public async Task<JsonElement> Request(string method, object? arguments = null, CancellationToken token = default)
     {
+        var started = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000d;
         if (Profile.PinnedAddress is null && Profile.AllAddresses.Length > 1 && DateTimeOffset.UtcNow - _lastEndpointCheck > TimeSpan.FromMinutes(1))
             await SelectEndpoint(token);
         var node = arguments is null
@@ -289,7 +290,11 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
             }
         }
         if (!response.Ok && response.Code == 2001 && !string.IsNullOrEmpty(Profile.Token)) AuthenticationExpired?.Invoke(this);
-        return Require(response, token);
+        var result = Require(response, token);
+        if ((method is "server.markPlayed" or "server.markUnplayed") && result.TryGetProperty("playState", out var state))
+            PlaybackSession.Require(await core.CallAsync("cache.updatePlayState", new { tenantId = ProgressTenant,
+                itemId = node["itemId"]!.GetValue<string>(), state, now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000d }, token));
+        return await ReconcileResponse(method, result, started, token);
     }
 
     private static JsonElement Require(OcpResponse response, CancellationToken token)
@@ -342,6 +347,7 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         if (!Failed("resume")) { Resume.Clear(); Resume.AddRange(resume); }
         if (!Failed("nextUp")) { NextUp.Clear(); NextUp.AddRange(next); }
         NextUp.RemoveAll(x => Resume.Any(y => y.Id == x.Id));
+        RefreshCachedProgress();
         HomeUpdatedAt = DateTimeOffset.UtcNow;
         await _cache.SaveAsync("home", new HomeSnapshot(Libraries.ToArray(), Latest.ToArray(), Resume.ToArray(), NextUp.ToArray()), cacheRevision);
         try { await RefreshAvatar(token); } catch (ServerConnectionException) { }
@@ -386,7 +392,9 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         return (await BrowsePage(libraryId, query, settings, 0, token)).Items;
     }
     private static string BrowseKey(string? libraryId, string query, LibrarySortSettings settings) => "browse:" + JsonSerializer.Serialize(new { libraryId, query, settings });
-    public Task<(BrowserPage Value, DateTimeOffset SavedAt)?> CachedBrowse(string? libraryId, string query, LibrarySortSettings settings, CancellationToken token = default) => _cache.ReadAsync<BrowserPage>(BrowseKey(libraryId, query, settings), token);
+    public async Task<(BrowserPage Value, DateTimeOffset SavedAt)?> CachedBrowse(string? libraryId, string query, LibrarySortSettings settings, CancellationToken token = default) =>
+        await _cache.ReadAsync<BrowserPage>(BrowseKey(libraryId, query, settings), token) is { } cached
+            ? (cached.Value with { Items = ApplyProgress(cached.Value.Items) }, cached.SavedAt) : null;
     public Task CacheBrowse(string? libraryId, string query, LibrarySortSettings settings, BrowserPage page, long? revision = null) => _cache.SaveAsync(BrowseKey(libraryId, query, settings), page, revision);
     public async Task<BrowserPage> BrowsePage(string? libraryId, string query, LibrarySortSettings settings, int start, CancellationToken token, bool collection = false)
     {
@@ -426,7 +434,8 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         return builder.Uri.AbsoluteUri;
     }
 
-    public async Task<DemoMedia?> CachedDetail(DemoMedia media, string? seasonId = null, CancellationToken token = default) => (await _cache.ReadAsync<DemoMedia>("detail:" + media.Id + ":" + seasonId, token))?.Value;
+    public async Task<DemoMedia?> CachedDetail(DemoMedia media, string? seasonId = null, CancellationToken token = default) =>
+        (await _cache.ReadAsync<DemoMedia>("detail:" + media.Id + ":" + seasonId, token))?.Value is { } cached ? ApplyProgress([cached])[0] : null;
     public Task CacheDetail(DemoMedia input, DemoMedia value, long revision, string? seasonId = null) =>
         _cache.SaveAsync("detail:" + input.Id + ":" + seasonId, value with { DetailWarning = null }, revision);
     public async Task<DemoMedia> Detail(DemoMedia media, CancellationToken token, string? seasonId = null, bool cacheResult = true, bool includeSimilar = true)
@@ -441,10 +450,10 @@ internal sealed class MediaServer(OcpCoreClient core, ServerProfile profile)
         }
         catch (ServerConnectionException ex) when (ex is not ServerAuthenticationException)
         {
-            if (await _cache.ReadAsync<DemoMedia>(key, token) is { } cached)
+            if (await CachedDetail(media, seasonId, token) is { } cached)
             {
-                AppDiagnostics.Write("debug", "详情缓存后台更新失败：" + ex.Message);
-                return cached.Value with { DetailWarning = null };
+                AppDiagnostics.Write("warning", "详情请求失败，沿用缓存并合并本地进度：" + ex.Message);
+                return cached with { DetailWarning = null };
             }
             throw;
         }

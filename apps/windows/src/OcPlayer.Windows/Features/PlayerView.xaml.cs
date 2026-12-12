@@ -159,6 +159,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 _session = session;
                 InitializeDanmaku();
                 session.Failed += ShowError; session.Failure += OnNativeFailure; session.Ended += OnNativeEnded; session.VideoDimensionsChanged += OnNativeDimensions;
+                session.ReportingFailed += LogReportingFailure;
                 surface = new SwapChainPanelHost(VideoPanel);
                 _surface = surface;
                 surface.CompositionScaleChanged += (_, _) => ResizeNative();
@@ -364,10 +365,21 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 {
                     // The bridge must outlive every native reader, including a failed/opening presenter.
                     _source?.ResourceLease?.Dispose();
-                    if (session is not null) App.Core?.TrackReports(session.ReportingCompleted);
+                    if (session is not null)
+                    {
+                        App.Core?.TrackReports(session.ReportingCompleted);
+                        App.Core?.TrackReportRepair(WaitForRepairs(session));
+                    }
                 }
             }
         }
+    }
+    private static void LogReportingFailure(string message) => AppDiagnostics.Write("warning", "播放上报：" + message);
+    private static async Task WaitForRepairs(PlaybackSession session)
+    {
+        await session.ReportingCompleted;
+        await session.ReportingRepairsCompleted;
+        session.ReportingFailed -= LogReportingFailure;
     }
     private void Run(Action action) { try { action(); } catch (Exception ex) { ShowError(ex.Message); } }
     private void ShowError(string message) { if (_closed) return; EndFastForward(); _playing = false; _preparing = false; SetLoadingVisible(false); _systemSession?.SetAwake(false); var failure = PlaybackFailure.Classify(message); PlaybackError.Title = failure.Title; PlaybackError.Message = message; PlaybackError.IsOpen = true; ShowHud(); UpdatePlaybackClock(); }
