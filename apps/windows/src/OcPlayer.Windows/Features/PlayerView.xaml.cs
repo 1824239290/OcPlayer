@@ -27,7 +27,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private SwapChainPanelHost? _surface;
     private bool _playing = true, _scrubbing, _updating, _closed, _attached;
     private double _rate = 1, _lastDemoTick, _lastHudUpdate, _lastDurationShown = -1, _activeRenderUntil;
-    private int _lastMenuTracksRevision = -1, _lastSurfaceRevision = -1;
+    private int _lastMenuTracksRevision = -1;
     private long _lastPositionSecond = long.MinValue;
     private uint _lastNativeWidth, _lastNativeHeight;
     private double _lastNativeScale = double.NaN;
@@ -167,7 +167,6 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 session.Attach(hwnd, width, height, scale);
                 _lastNativeWidth = width; _lastNativeHeight = height; _lastNativeScale = scale;
                 surface.Bind(session.GetSwapChain());
-                _lastSurfaceRevision = session.SurfaceRevision;
                 _attached = true; _attachedRoot = PlayerRoot.XamlRoot; _attachedRoot.Changed += RootChanged; OpenNative();
             }
             catch
@@ -213,7 +212,6 @@ public sealed partial class PlayerView : UserControl, IDisposable
             _session!.Resize(width, height, scale);
             _surface!.Bind(_session.GetSwapChain());
             _lastNativeWidth = width; _lastNativeHeight = height; _lastNativeScale = scale;
-            _lastSurfaceRevision = _session.SurfaceRevision;
             KeepRenderingActive();
         });
     }
@@ -231,7 +229,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (_closed) return;
         var minimized = IsWindowMinimized();
         var needsVsync = !minimized && (_playing || _preparing || _scrubbing || _rightDown
-            || _session?.Buffering == true || (!_demoMode && _session is { Ready: false })
+            || _session?.Buffering == true || (!_demoMode && _session?.IsOpening == true)
             || _time.Elapsed.TotalSeconds < _activeRenderUntil);
         if (!needsVsync)
         {
@@ -271,7 +269,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         if (_closed) return;
         var seconds = _time.Elapsed.TotalSeconds;
-        var updateHud = seconds - _lastHudUpdate >= .2;
+        var updateHud = seconds - _lastHudUpdate >= (_renderingSubscribed ? .2 : .18);
         if (updateHud) _lastHudUpdate = seconds;
         if (_demoMode)
         {
@@ -281,12 +279,13 @@ public sealed partial class PlayerView : UserControl, IDisposable
         else if (_attached)
         {
             _session!.Tick(seconds, presentationTimestamp);
-            if (_session.SurfaceRevision != _lastSurfaceRevision)
-            {
-                _lastSurfaceRevision = _session.SurfaceRevision;
-                try { _surface!.Bind(_session.GetSwapChain()); }
-                catch (Exception ex) { ShowError(ex.Message); }
-            }
+            // Erika can recreate the DirectComposition swap chain inside render_tick
+            // (for example when adopting the D3D11VA hardware decoder device on the
+            // first frame, switching HDR10 output, or recovering from device removal)
+            // without emitting a SurfaceReady/SurfaceLost event. SwapChainPanelHost.Bind
+            // fast-paths unchanged COM pointers.
+            try { _surface!.Bind(_session.HasSurface ? _session.GetSwapChain() : IntPtr.Zero); }
+            catch (Exception ex) { ShowError(ex.Message); }
             StartServerSubtitlesIfReady();
             if (updateHud)
             {
@@ -386,6 +385,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         SnapshotPointerScreen();
         _hudVisibility.Show();
         UpdatePointerVisibility();
+        TickSkipPrompt();
     }
     private void HideHud(bool userHidden)
     {
@@ -398,6 +398,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         SnapshotPointerScreen();
         _hudVisibility.Hide();
         UpdatePointerVisibility();
+        TickSkipPrompt();
     }
     private bool HasControlFocus()
     {
@@ -449,7 +450,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         var previous = PositionSeconds;
         seconds = Math.Clamp(seconds, 0, Math.Max(0, Timeline.Maximum - .5));
         LearnIntroFromSeek(previous, seconds);
-        _session?.Seek(seconds); _updating = true; Timeline.Value = seconds; _updating = false;
+        _session?.Seek(seconds); _systemSession?.InvalidateTimeline(); _updating = true; Timeline.Value = seconds; _updating = false;
         KeepRenderingActive();
     }
     private void CommitScrub() { if (!_scrubbing) return; _scrubbing = false; Run(() => SetPosition(Timeline.Value)); FinishInteraction(); }

@@ -78,9 +78,9 @@ public sealed partial class PlayerView
             _session?.ConfigureDanmaku((preferences with { Enabled = preferences.Enabled && _useKernelDanmaku }).Renderer);
             _danmakuEnabled = preferences.Enabled;
             if (needsRebuild) RebuildDanmakuOverlay();
-            else DrawDanmakuOverlay();
+            DrawDanmakuOverlay();
         }
-        catch (Exception ex) { ShowDanmakuError(ex.Message); }
+        catch (Exception ex) { _danmakuPreferences = previous; ShowDanmakuError(ex.Message); }
         if (previous is not null && (previous.AutoLoad != preferences.AutoLoad || previous.EffectiveUrl != preferences.EffectiveUrl || previous.EffectiveKey != preferences.EffectiveKey))
         {
             _danmakuSearch?.Cancel();

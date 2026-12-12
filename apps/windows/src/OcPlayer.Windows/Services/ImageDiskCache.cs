@@ -17,7 +17,19 @@ internal static class ImageDiskCache
     })
     { Timeout = TimeSpan.FromSeconds(20) };
     private static readonly SemaphoreSlim Gate = new(6);
-    private static readonly Dictionary<string, Lazy<Task<string>>> Inflight = [];
+    private sealed class InflightEntry
+    {
+        public InflightEntry(string requestUrl, string? authorization, Func<InflightEntry, Task<string?>> factory)
+        {
+            RequestUrl = requestUrl;
+            Authorization = authorization;
+            LazyTask = new Lazy<Task<string?>>(() => factory(this));
+        }
+        public string RequestUrl { get; }
+        public string? Authorization { get; }
+        public Lazy<Task<string?>> LazyTask { get; }
+    }
+    private static readonly Dictionary<string, InflightEntry> Inflight = [];
     private static readonly Dictionary<string, (string Auth, string PathPrefix)> OriginAuth = new(StringComparer.OrdinalIgnoreCase);
     private static readonly object Sync = new();
     private static bool _clearing;
@@ -26,7 +38,7 @@ internal static class ImageDiskCache
     private static int _pruneQueued;
     private static int _originAuthVersion;
     internal static int OriginAuthVersion => Volatile.Read(ref _originAuthVersion);
-    public static void RegisterOriginAuthorization(Uri origin, string? authorizationHeader, string? pathPrefix = null)
+    public static int RegisterOriginAuthorization(Uri origin, string? authorizationHeader, string? pathPrefix = null)
     {
         var key = $"{origin.Scheme}://{origin.Authority}";
         var normalizedPrefix = string.IsNullOrWhiteSpace(pathPrefix) ? "/" : pathPrefix.Trim();
@@ -34,23 +46,41 @@ internal static class ImageDiskCache
         if (!normalizedPrefix.EndsWith('/')) normalizedPrefix += "/";
         lock (Sync)
         {
-            if (string.IsNullOrWhiteSpace(authorizationHeader)) OriginAuth.Remove(key);
-            else OriginAuth[key] = (authorizationHeader, normalizedPrefix);
+            var changed = false;
+            if (string.IsNullOrWhiteSpace(authorizationHeader))
+            {
+                changed = OriginAuth.Remove(key);
+            }
+            else
+            {
+                var next = (authorizationHeader, normalizedPrefix);
+                if (!OriginAuth.TryGetValue(key, out var existing) || existing != next)
+                {
+                    OriginAuth[key] = next;
+                    changed = true;
+                }
+            }
+            if (changed) _originAuthVersion++;
+            return _originAuthVersion;
         }
     }
     public static void ClearOriginAuthorizations()
     {
-        lock (Sync) OriginAuth.Clear();
-        Interlocked.Increment(ref _originAuthVersion);
+        lock (Sync)
+        {
+            OriginAuth.Clear();
+            _originAuthVersion++;
+        }
+    }
+    private static string? AuthorizationForLocked(Uri uri)
+    {
+        var key = $"{uri.Scheme}://{uri.Authority}";
+        if (!OriginAuth.TryGetValue(key, out var entry)) return null;
+        return uri.AbsolutePath.StartsWith(entry.PathPrefix, StringComparison.OrdinalIgnoreCase) ? entry.Auth : null;
     }
     private static string? AuthorizationFor(Uri uri)
     {
-        var key = $"{uri.Scheme}://{uri.Authority}";
-        lock (Sync)
-        {
-            if (!OriginAuth.TryGetValue(key, out var entry)) return null;
-            return uri.AbsolutePath.StartsWith(entry.PathPrefix, StringComparison.OrdinalIgnoreCase) ? entry.Auth : null;
-        }
+        lock (Sync) return AuthorizationForLocked(uri);
     }
     public static string DirectoryPath => Path.Combine(AppPaths.DataDirectory, "Images");
     public static long UsedBytes => CacheFiles.UsedBytes(DirectoryPath, x => x.Extension == ".image");
@@ -73,28 +103,58 @@ internal static class ImageDiskCache
     public static async Task<string> Resolve(string url, CancellationToken token = default)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return url;
-        token.ThrowIfCancellationRequested();
         var directory = DirectoryPath;
         var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(CacheKeySource(uri))));
         var path = Path.Combine(directory, key + ".image");
-        Task<string> task;
-        lock (Sync)
+        var requestUrl = uri.AbsoluteUri;
+        for (var attempt = 0; attempt < 2; attempt++)
         {
-            if (_clearing) return url;
-            if (!Inflight.TryGetValue(path, out var pending))
+            token.ThrowIfCancellationRequested();
+            InflightEntry entry;
+            bool coalescedDifferentUrl;
+            Task<string?> task;
+            lock (Sync)
             {
-                var generation = _generation;
-                // Start the entire pipeline off the dispatcher, including cache
-                // maintenance and synchronous file metadata/rename operations.
-                pending = new Lazy<Task<string>>(() => Task.Run(() => ResolveOrDownload(uri, directory, path, generation)));
-                Inflight.Add(path, pending);
+                if (_clearing) return url;
+                if (Inflight.TryGetValue(path, out var existing))
+                {
+                    entry = existing;
+                    coalescedDifferentUrl = !string.Equals(existing.RequestUrl, requestUrl, StringComparison.Ordinal);
+                }
+                else
+                {
+                    var generation = _generation;
+                    var authorization = AuthorizationForLocked(uri);
+                    // Start the entire pipeline off the dispatcher, including cache
+                    // maintenance and synchronous file metadata/rename operations.
+                    entry = new InflightEntry(requestUrl, authorization, self => Task.Run(() => ResolveOrDownload(uri, directory, path, generation, self)));
+                    Inflight.Add(path, entry);
+                    coalescedDifferentUrl = false;
+                }
+                task = entry.LazyTask.Value;
             }
-            task = pending.Value;
+            string? resolved;
+            try { resolved = await task.WaitAsync(token); }
+            finally
+            {
+                lock (Sync)
+                {
+                    if (task.IsCompleted && Inflight.TryGetValue(path, out var current) && ReferenceEquals(current, entry))
+                        Inflight.Remove(path);
+                }
+            }
+            if (resolved is not null) return resolved;
+            // If we coalesced onto an in-flight download using a different request URL
+            // (for example, an older api_key token) or an outdated origin Authorization
+            // header (fnOS token refresh), retry once with current credentials instead
+            // of inheriting the failure or leaking another caller's URL.
+            var latestAuth = AuthorizationFor(uri);
+            var authUpdated = !string.IsNullOrEmpty(latestAuth) && !string.Equals(latestAuth, entry.Authorization, StringComparison.Ordinal);
+            if (!coalescedDifferentUrl && !authUpdated) return url;
         }
-        try { return await task.WaitAsync(token); }
-        finally { lock (Sync) if (task.IsCompleted && Inflight.TryGetValue(path, out var current) && current.IsValueCreated && ReferenceEquals(current.Value, task)) Inflight.Remove(path); }
+        return url;
     }
-    private static async Task<string> ResolveOrDownload(Uri uri, string directory, string path, long generation)
+    private static async Task<string?> ResolveOrDownload(Uri uri, string directory, string path, long generation, InflightEntry entry)
     {
         try
         {
@@ -117,12 +177,12 @@ internal static class ImageDiskCache
                     }
                     lock (Sync)
                     {
-                        if (generation != _generation) return uri.AbsoluteUri;
+                        if (generation != _generation) return null;
                     }
                     return path;
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return uri.AbsoluteUri; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
 
             await Gate.WaitAsync().ConfigureAwait(false);
             var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -133,7 +193,7 @@ internal static class ImageDiskCache
                 {
                     lock (Sync)
                     {
-                        if (generation != _generation) return uri.AbsoluteUri;
+                        if (generation != _generation) return null;
                     }
                     return path;
                 }
@@ -161,21 +221,25 @@ internal static class ImageDiskCache
                 finally { ArrayPool<byte>.Shared.Return(buffer); }
                 bool stale;
                 lock (Sync) stale = generation != _generation;
-                if (stale) return uri.AbsoluteUri;
+                if (stale) return null;
                 File.Move(temporary, path, true);
                 lock (Sync) stale = generation != _generation;
                 if (stale)
                 {
                     try { File.Delete(path); } catch { }
-                    return uri.AbsoluteUri;
+                    return null;
                 }
                 downloaded = true;
                 return path;
             }
-            catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or TaskCanceledException) { return uri.AbsoluteUri; }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or TaskCanceledException) { return null; }
             finally
             {
-                try { if (File.Exists(temporary)) File.Delete(temporary); }
+                try
+                {
+                    try { if (File.Exists(temporary)) File.Delete(temporary); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                }
                 finally
                 {
                     Gate.Release();
@@ -184,21 +248,28 @@ internal static class ImageDiskCache
                         _ = Task.Run(() =>
                         {
                             try { CacheFiles.Prune(directory, CapacityBytes, x => x.Extension == ".image", protect: path); }
-                            finally { Volatile.Write(ref _pruneQueued, 0); }
+                            finally { Interlocked.Exchange(ref _pruneQueued, 0); }
                         });
                     }
                 }
             }
         }
-        finally { lock (Sync) Inflight.Remove(path); }
+        finally
+        {
+            lock (Sync)
+            {
+                if (Inflight.TryGetValue(path, out var current) && ReferenceEquals(current, entry))
+                    Inflight.Remove(path);
+            }
+        }
     }
     public static async Task Clear()
     {
-        Task<string>[] pending; var directory = DirectoryPath;
+        Task<string?>[] pending; var directory = DirectoryPath;
         lock (Sync)
         {
             if (_clearing) throw new InvalidOperationException("图片缓存正在清理。");
-            _clearing = true; _generation++; _verifiedDirectory = null; pending = Inflight.Values.Select(x => x.Value).ToArray();
+            _clearing = true; _generation++; _verifiedDirectory = null; pending = Inflight.Values.Select(x => x.LazyTask.Value).ToArray();
         }
         try
         {

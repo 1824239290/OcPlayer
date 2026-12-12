@@ -16,6 +16,7 @@ internal sealed class EpisodePicker : StackPanel
             <StackPanel Orientation="Horizontal" />
         </ItemsPanelTemplate>
         """);
+    private readonly Grid _header = new() { ColumnSpacing = 6, Height = SelectorHeight };
     private readonly ListView _numbers = CreateList("集号");
     private readonly ListView _cards = CreateList("分集");
     private readonly StackPanel _captions = Row(0);
@@ -29,10 +30,9 @@ internal sealed class EpisodePicker : StackPanel
         bool expanded = false, bool featureFilm = false)
     {
         Spacing = expanded ? 16 : 10;
-        var header = new Grid { ColumnSpacing = 6, Height = SelectorHeight };
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        header.Children.Add(seasonSelector);
+        _header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _header.Children.Add(seasonSelector);
         _numbers.Height = SelectorHeight;
         _numbers.MinHeight = SelectorHeight;
         _numbers.VerticalAlignment = VerticalAlignment.Top;
@@ -40,8 +40,8 @@ internal sealed class EpisodePicker : StackPanel
         _numberRail.Height = SelectorHeight;
         _numberRail.VerticalAlignment = VerticalAlignment.Top;
         Grid.SetColumn(_numberRail, 1);
-        header.Children.Add(_numberRail);
-        Children.Add(header);
+        _header.Children.Add(_numberRail);
+        Children.Add(_header);
         if (featureFilm) AutomationProperties.SetName(_cards, "正片");
         _captions.HorizontalAlignment = HorizontalAlignment.Left;
         var cardRows = new Grid { RowSpacing = expanded ? 7 : 4 };
@@ -198,7 +198,8 @@ internal sealed class EpisodePicker : StackPanel
     }
     public void DetachSeasonSelector(UIElement selector)
     {
-        if (selector is FrameworkElement { Parent: Panel parent }) parent.Children.Remove(selector);
+        if (!_header.Children.Remove(selector) && selector is FrameworkElement { Parent: Panel parent })
+            parent.Children.Remove(selector);
     }
 
     private static ProgressBar Progress(double value, double width) => new()

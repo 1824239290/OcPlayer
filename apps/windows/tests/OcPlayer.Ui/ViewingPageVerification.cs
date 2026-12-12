@@ -33,6 +33,7 @@ internal sealed partial class ViewingPageVerification : Window
             var portProbe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0); portProbe.Start();
             var posterPort = ((System.Net.IPEndPoint)portProbe.LocalEndpoint).Port; portProbe.Stop();
             using var artworkServer = new System.Net.HttpListener(); artworkServer.Prefixes.Add($"http://localhost:{posterPort}/"); artworkServer.Start();
+            var playedSyncRequests = 0;
             var artworkTask = Task.Run(async () =>
             {
                 try
@@ -42,6 +43,19 @@ internal sealed partial class ViewingPageVerification : Window
                         var request = await artworkServer.GetContextAsync(); var fileName = Path.GetFileName(request.Request.Url!.AbsolutePath);
                         var file = Path.Combine(AppContext.BaseDirectory, "Assets", "Demo", fileName);
                         if (File.Exists(file) && fileName.EndsWith(".jpg")) { var bytes = await File.ReadAllBytesAsync(file); request.Response.ContentType = "image/jpeg"; request.Response.ContentLength64 = bytes.Length; await request.Response.OutputStream.WriteAsync(bytes); }
+                        else if (request.Request.Url.AbsolutePath.EndsWith("/Items", StringComparison.OrdinalIgnoreCase)
+                            || request.Request.Url.AbsolutePath.EndsWith("/Items/Resume", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (request.Request.Url.AbsolutePath.EndsWith("/Items", StringComparison.OrdinalIgnoreCase)
+                                && request.Request.Url.Query.Contains("isPlayed=true", StringComparison.OrdinalIgnoreCase))
+                                Interlocked.Increment(ref playedSyncRequests);
+                            var json = System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+                            {
+                                Items = new[] { new { Id = "sync-1", Name = "同步测试集", Type = "Episode", SeriesName = "凡人修仙传", Genres = new[] { "动画" }, RunTimeTicks = 14400000000L, UserData = new { Played = true, LastPlayedDate = DateTimeOffset.UtcNow } } },
+                                TotalRecordCount = 1
+                            }));
+                            request.Response.ContentType = "application/json"; request.Response.ContentLength64 = json.Length; await request.Response.OutputStream.WriteAsync(json);
+                        }
                         else request.Response.StatusCode = 404;
                         request.Response.Close();
                     }
@@ -314,6 +328,42 @@ internal sealed partial class ViewingPageVerification : Window
                 AppWindow.ResizeClient(new(650, 800)); await Task.Delay(200); root.UpdateLayout(); await Capture("detail-bangumi-compact");
                 if (inlineHost.ActualWidth > root.ActualWidth || !Descendants(root).OfType<OcPlayer.Windows.Controls.HorizontalMediaRail>().Any()) throw new Exception("Inline chapters overflow a narrow window");
                 assertions.Add("Inline Bangumi groups remain contained in horizontal rails in a narrow window");
+                // Verify repeated RenderHistory() with Bangumi enabled after server history synchronization
+                // and ViewingHistory.Changed does not fail reparenting bangumiCollectionsHost (0x800F1000).
+                AppWindow.ResizeClient(new(1130, 800)); root.RequestedTheme = ElementTheme.Dark; root.Background = new SolidColorBrush(Microsoft.UI.Colors.Black);
+                var core = App.Core!;
+                var syncProfile = new ServerProfile("ui-viewing-sync", "jellyfin", $"http://localhost:{posterPort}", "test-user", "fixture-only");
+                var syncServer = new MediaServer(core.Client, syncProfile);
+                core.SetServer(syncServer);
+                try
+                {
+                    var beforeSync = Volatile.Read(ref playedSyncRequests);
+                    for (var pass = 0; pass < 3; pass++)
+                    {
+                        root.Children.Clear(); root.Children.Add(pages.Dashboard());
+                        await Task.Delay(350); root.UpdateLayout();
+                        await pages.RefreshDashboard();
+                        core.ViewingHistory.SaveActual(new ViewingRecord("sync-actual-" + pass, ViewingHistory.Source(syncServer),
+                            movie with { Id = "sync-actual-" + pass, Title = "实播刷新 " + pass }, DateTimeOffset.Now, 180, true));
+                        await Task.Delay(200); root.UpdateLayout();
+                        var syncTexts = Descendants(root).OfType<TextBlock>().Select(x => x.Text).ToArray();
+                        if (syncTexts.Any(x => x.Contains("本次同步失败") || x.Contains("片单加载失败")))
+                            throw new Exception("Dashboard history sync failed with Bangumi enabled: " + string.Join(" | ", syncTexts));
+                        var buttonNames = Descendants(root).OfType<Button>().Select(AutomationProperties.GetName).ToArray();
+                        if (!buttonNames.Any(x => x.StartsWith("待看 ") && !x.EndsWith("尚未加载"))
+                            || !buttonNames.Any(x => x.StartsWith("在看 ") && !x.EndsWith("尚未加载")))
+                            throw new Exception("Bangumi collection cards disappeared after repeated history synchronization: " + string.Join(", ", buttonNames));
+                    }
+                    if (Volatile.Read(ref playedSyncRequests) - beforeSync < 6
+                        || core.ViewingHistory.Read(ViewingHistory.Source(syncServer)).SyncedAt is null)
+                        throw new Exception("Server history synchronization did not execute during dashboard regression verification");
+                    assertions.Add("Repeated dashboard mounts and server history synchronizations keep Bangumi collections intact without reparenting errors");
+                }
+                finally
+                {
+                    core.DisconnectServer();
+                    core.Servers.Delete(syncProfile.Id);
+                }
                 service.Enable("bangumi", false); service.Enable("moviepilot", false);
                 root.Children.Clear(); root.Children.Add(pages.Dashboard()); await Task.Delay(300);
                 var disabled = Descendants(root).OfType<TextBlock>().Select(x => x.Text).ToArray();

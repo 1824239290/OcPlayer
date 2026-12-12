@@ -30,7 +30,6 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
     private (string Method, object Arguments)? _pendingProgressSave;
     private bool _progressSaveRunning;
     private Task _progressSaveCompleted = Task.CompletedTask;
-    public int SurfaceRevision { get; private set; }
     public double PositionSeconds { get; private set; }
     /// Continuous position for app-layer animation, bounded by native feedback.
     public double RenderPositionSeconds => RenderPositionAt(ClockSeconds);
@@ -38,6 +37,7 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
     public double DurationSeconds { get; private set; }
     public bool Playing { get; private set; }
     public bool Ready => _ready;
+    public bool IsOpening => !_ready && !_failed && _source is not null;
     public JsonElement Stats
     {
         get
@@ -81,14 +81,12 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         try { core.AttachSurface(hwnd, width, height, scale); }
         catch { _presenter.Detach(); throw; }
         _attached = HasSurface = true;
-        SurfaceRevision++;
     }
 
     public void Resize(uint width, uint height, double scale)
     {
         _presenter.Resize(width, height, scale);
         core.ResizeSurface(width, height, scale);
-        SurfaceRevision++;
     }
 
     public IntPtr GetSwapChain() => _presenter.GetSwapChain();
@@ -102,8 +100,6 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         _lastFirstFrameCheck = -1;
         _hasVideoTrackKnown = false;
         _hasVideoTrack = true;
-        var counters = _presenter.Invoke("getPresenterStats");
-        _openedRenderedFrames = counters.TryGetProperty("renderedVideoFrames", out var rendered) ? rendered.GetDouble() : 0;
         _ready = _ended = _failed = false;
         Playing = false;
         PositionSeconds = DurationSeconds = _lastSave = 0;
@@ -117,16 +113,18 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         _stats = default;
         _statsDirty = false;
         _resume = source.ResumeSeconds;
-        if (source.FileLibrarySourceId is null)
-        {
-            var saved = Require(core.Call("progress.get", new { tenantId = source.TenantId, itemId = source.Id }));
-            if (_resume <= 0 && saved.GetProperty("progress") is { ValueKind: JsonValueKind.Object } progress &&
-                !progress.GetProperty("completed").GetBoolean())
-                _resume = progress.GetProperty("positionSeconds").GetDouble();
-        }
-        Require(core.Call("playback.open", new { source = source.Uri }));
         try
         {
+            var counters = _presenter.Invoke("getPresenterStats");
+            _openedRenderedFrames = counters.TryGetProperty("renderedVideoFrames", out var rendered) ? rendered.GetDouble() : 0;
+            if (source.FileLibrarySourceId is null)
+            {
+                var saved = Require(core.Call("progress.get", new { tenantId = source.TenantId, itemId = source.Id }));
+                if (_resume <= 0 && saved.GetProperty("progress") is { ValueKind: JsonValueKind.Object } progress &&
+                    !progress.GetProperty("completed").GetBoolean())
+                    _resume = progress.GetProperty("positionSeconds").GetDouble();
+            }
+            Require(core.Call("playback.open", new { source = source.Uri }));
             // A presenter is reused across episodes. Neither tracks nor a manual time correction may leak into the next one.
             ClearDanmaku();
             SetDanmakuOffset(0);
@@ -151,7 +149,7 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         {
             if (_presenter.TryRenderTickFast(seconds, presentationTimestamp)) _statsDirty = true;
             else { _stats = _presenter.RenderTick(seconds, presentationTimestamp); _statsDirty = false; }
-            if (!HasFirstFrame && _ready && (!_hasVideoTrackKnown || _hasVideoTrack)
+            if (!HasFirstFrame && _ready && (!_hasVideoTrackKnown || _hasVideoTrack || VideoWidth > 0)
                 && (_lastFirstFrameCheck < 0 || seconds - _lastFirstFrameCheck >= 0.1))
             {
                 _lastFirstFrameCheck = seconds;
@@ -229,8 +227,8 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
                 if (video.TryGetProperty("dolbyVisionProfile", out var profile) && profile.ValueKind == JsonValueKind.Number && profile.TryGetInt32(out var dv) && dv > 0) DolbyVisionProfile = dv;
                 VideoDimensionsChanged?.Invoke(VideoWidth, VideoHeight);
                 break;
-            case 7: HasSurface = true; SurfaceRevision++; break;
-            case 8: HasSurface = false; SurfaceRevision++; break;
+            case 7: HasSurface = true; break;
+            case 8: HasSurface = false; break;
             case 11:
                 DecoderInfo = value.TryGetProperty("decoder", out var decoder) ? decoder.Clone() : default;
                 if (DecoderInfo.ValueKind == JsonValueKind.Object && DecoderInfo.TryGetProperty("dolbyVisionProfile", out var dovi) && dovi.ValueKind == JsonValueKind.Number && dovi.TryGetInt32(out var decodedProfile) && decodedProfile > 0)
@@ -250,7 +248,8 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
     {
         if (Tracks.ValueKind != JsonValueKind.Array) return;
         _hasVideoTrackKnown = true;
-        _hasVideoTrack = false;
+        _hasVideoTrack = VideoWidth > 0;
+        if (_hasVideoTrack) return;
         foreach (var track in Tracks.EnumerateArray())
         {
             if (track.TryGetProperty("kind", out var k) && k.TryGetInt32(out var kind) && kind == 0)
@@ -384,9 +383,8 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         }
     }
 
-    public void SaveProgress()
+    private void DrainPendingProgressSave()
     {
-        if (_source is null || !_ready || _failed) return;
         Task pending;
         lock (_progressGate)
         {
@@ -397,7 +395,15 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         {
             try { pending.Wait(1000); }
             catch { }
+            if (!pending.IsCompleted)
+                ReportingCompleted = Task.WhenAll(ReportingCompleted, pending);
         }
+    }
+
+    public void SaveProgress()
+    {
+        if (_source is null || !_ready || _failed) return;
+        DrainPendingProgressSave();
         Require(core.Call(_source.FileLibrarySourceId is null ? "progress.save" : "library.progress.record", ProgressArguments(_source)));
         if (!_ended) QueueReport("report.progress");
     }
@@ -420,8 +426,13 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
 
     public void Stop()
     {
-        if (_source is null) return;
-        SaveProgress();
+        if (_source is null)
+        {
+            DrainPendingProgressSave();
+            return;
+        }
+        if (_ready && !_failed) SaveProgress();
+        else DrainPendingProgressSave();
         if (_ready && !_ended) QueueReport("report.stopped");
         try { _presenter.Invoke("stop"); }
         catch (InvalidOperationException) when (!_ready || _failed) { /* Failed opens have no native media to stop. */ }

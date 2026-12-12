@@ -117,6 +117,7 @@ internal sealed class MediaLibraryGrid : GridView
         foreach (var child in panel.Children)
         {
             if (child is GridViewItem { Content: DemoMedia item } container
+                && IndexFromContainer(container) >= 0
                 && FindImage(container) is { Source: null } image)
             {
                 StartImageLoad(image, item);
@@ -245,7 +246,7 @@ internal sealed class MediaLibraryGrid : GridView
                 if (!token.IsCancellationRequested && ReferenceEquals(image.Tag, state) && Uri.TryCreate(path, UriKind.Absolute, out var resolvedUri))
                 {
                     var bitmap = CreatePosterBitmap(resolvedUri);
-                    bitmap.ImageFailed += (_, _) => { if (ReferenceEquals(image.Tag, state)) { state.Completed = false; image.Tag = null; } };
+                    bitmap.ImageFailed += (_, _) => { if (ReferenceEquals(image.Tag, state)) { state.Completed = false; image.Tag = null; image.Source = null; } };
                     state.Completed = true;
                     image.Source = bitmap;
                 }
@@ -256,14 +257,14 @@ internal sealed class MediaLibraryGrid : GridView
                 if (!token.IsCancellationRequested && ReferenceEquals(image.Tag, state) && Uri.TryCreate(item.PosterPath, UriKind.Absolute, out var fallbackUri))
                 {
                     var bitmap = CreatePosterBitmap(fallbackUri);
-                    bitmap.ImageFailed += (_, _) => { if (ReferenceEquals(image.Tag, state)) { state.Completed = false; image.Tag = null; } };
+                    bitmap.ImageFailed += (_, _) => { if (ReferenceEquals(image.Tag, state)) { state.Completed = false; image.Tag = null; image.Source = null; } };
                     state.Completed = true;
                     image.Source = bitmap;
                 }
             }
             finally
             {
-                _trackedImages.Remove(image);
+                if (ReferenceEquals(image.Tag, state)) _trackedImages.Remove(image);
                 state.DisposeCancellation();
                 if (!state.Completed && ReferenceEquals(image.Tag, state)) image.Tag = null;
             }

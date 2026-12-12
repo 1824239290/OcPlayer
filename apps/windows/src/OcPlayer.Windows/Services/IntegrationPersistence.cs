@@ -72,8 +72,8 @@ internal sealed partial class ViewingIntegrations
         lock (_preferencesGate)
         {
             foreach (var (key, value) in preferences) _preferences[key] = value;
-            AtomicWrite(Path.Combine(_store, "preferences.json"), JsonSerializer.Serialize(_preferences));
             InvalidateMirrorCacheLocked();
+            AtomicWrite(Path.Combine(_store, "preferences.json"), JsonSerializer.Serialize(_preferences));
         }
         ConfigureMirror(MirrorEnabled, MirrorRoot); Enable("bangumi", IsEnabled("bangumi")); Enable("moviepilot", IsEnabled("moviepilot"));
     }
@@ -82,44 +82,43 @@ internal sealed partial class ViewingIntegrations
         lock (_preferencesGate)
         {
             _preferences[key] = value;
-            AtomicWrite(Path.Combine(_store, "preferences.json"), JsonSerializer.Serialize(_preferences));
             if (key.StartsWith("bangumi.mirror.", StringComparison.Ordinal)) InvalidateMirrorCacheLocked();
+            AtomicWrite(Path.Combine(_store, "preferences.json"), JsonSerializer.Serialize(_preferences));
         }
     }
     private static void AtomicWrite(string path, string value)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!); var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        File.WriteAllText(temp, value); File.Move(temp, path, true);
+        try { File.WriteAllText(temp, value); File.Move(temp, path, true); }
+        finally { try { if (File.Exists(temp)) File.Delete(temp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
     }
     private BangumiDomains? _cachedDomains;
     private Dictionary<string, string>? _mirrorAuthorityMap;
     private void InvalidateMirrorCacheLocked() { _cachedDomains = null; _mirrorAuthorityMap = null; }
+    private string[] MirrorRootsLocked()
+    {
+        try { return JsonSerializer.Deserialize<string[]>(_preferences.GetValueOrDefault("bangumi.mirror.previousRoots", "[]")) ?? []; }
+        catch (JsonException) { return []; }
+    }
+    private BangumiDomains GetDomainsLocked()
+    {
+        if (_cachedDomains is { } cached) return cached;
+        var enabled = _preferences.GetValueOrDefault("bangumi.mirror.enabled", "") == "true";
+        var root = _preferences.GetValueOrDefault("bangumi.mirror.root", "");
+        return _cachedDomains = enabled ? BangumiDomains.Parse(root) : BangumiDomains.Official;
+    }
     public bool IsEnabled(string key) => Preference(key + ".enabled", (key == "bangumi" ? Bangumi : MoviePilot)?.Enabled == false ? "false" : "true") != "false";
     public bool MirrorEnabled => Preference("bangumi.mirror.enabled") == "true";
     public string MirrorRoot => Preference("bangumi.mirror.root");
-    public BangumiDomains Domains
-    {
-        get
-        {
-            lock (_preferencesGate)
-            {
-                if (_cachedDomains is { } cached) return cached;
-                var enabled = _preferences.GetValueOrDefault("bangumi.mirror.enabled", "") == "true";
-                var root = _preferences.GetValueOrDefault("bangumi.mirror.root", "");
-                return _cachedDomains = enabled ? BangumiDomains.Parse(root) : BangumiDomains.Official;
-            }
-        }
-    }
-    private Dictionary<string, string> GetMirrorAuthorityMap(BangumiDomains current)
+    public BangumiDomains Domains { get { lock (_preferencesGate) return GetDomainsLocked(); } }
+    private (BangumiDomains Domains, Dictionary<string, string> MirrorMap) GetMirrorRouting()
     {
         lock (_preferencesGate)
         {
-            if (_mirrorAuthorityMap is { } cached) return cached;
+            var current = GetDomainsLocked();
+            if (_mirrorAuthorityMap is { } cached) return (current, cached);
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var rawPrevious = _preferences.GetValueOrDefault("bangumi.mirror.previousRoots", "[]");
-            string[] priorRoots;
-            try { priorRoots = JsonSerializer.Deserialize<string[]>(rawPrevious) ?? []; }
-            catch (JsonException) { priorRoots = []; }
+            var priorRoots = MirrorRootsLocked();
             var currentRoot = _preferences.GetValueOrDefault("bangumi.mirror.root", "");
             foreach (var prior in priorRoots.Append(currentRoot))
             {
@@ -131,20 +130,20 @@ internal sealed partial class ViewingIntegrations
                 map.TryAdd(new Uri(old.Next).Authority, current.Next);
                 map.TryAdd(new Uri(old.Main).Authority, current.Main);
             }
-            return _mirrorAuthorityMap = map;
+            return (current, _mirrorAuthorityMap = map);
         }
     }
     public void ConfigureMirror(bool enabled, string root, bool clear = false)
     {
         var domains = enabled ? BangumiDomains.Parse(root) : BangumiDomains.Official;
-        var roots = MirrorRoots().Append(MirrorRoot).Append(root).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         lock (_preferencesGate)
         {
+            var roots = MirrorRootsLocked().Append(_preferences.GetValueOrDefault("bangumi.mirror.root", "")).Append(root).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             _preferences["bangumi.mirror.previousRoots"] = JsonSerializer.Serialize(roots);
             _preferences["bangumi.mirror.root"] = clear ? "" : root.Trim();
             _preferences["bangumi.mirror.enabled"] = enabled ? "true" : "false";
-            AtomicWrite(Path.Combine(_store, "preferences.json"), JsonSerializer.Serialize(_preferences));
             InvalidateMirrorCacheLocked();
+            AtomicWrite(Path.Combine(_store, "preferences.json"), JsonSerializer.Serialize(_preferences));
         }
         lock (_bangumiGate) { BeginBangumiOperation(); if (Bangumi is { } account) Save("bangumi", account with { BaseUrl = domains.Api }); }
         Changed?.Invoke();
@@ -152,16 +151,11 @@ internal sealed partial class ViewingIntegrations
     public string RewriteBangumiUrl(string source)
     {
         if (!Uri.TryCreate(source, UriKind.Absolute, out var uri)) return source;
-        var current = Domains;
+        var (current, map) = GetMirrorRouting();
         var root = uri.Host switch { "api.bgm.tv" => current.Api, "lain.bgm.tv" => current.Images, "next.bgm.tv" => current.Next, "bgm.tv" or "bangumi.tv" or "chii.in" => current.Main, _ => null };
-        if (root is null)
-        {
-            var map = GetMirrorAuthorityMap(current);
-            if (map.Count > 0) map.TryGetValue(uri.Authority, out root);
-        }
+        if (root is null && map.Count > 0) map.TryGetValue(uri.Authority, out root);
         return root is null ? source : new Uri(new Uri(root), uri.PathAndQuery).AbsoluteUri;
     }
-    private string[] MirrorRoots() { try { return JsonSerializer.Deserialize<string[]>(Preference("bangumi.mirror.previousRoots", "[]")) ?? []; } catch (JsonException) { return []; } }
     public void RememberMoviePilotPassword(bool remember)
     {
         SetPreference("moviepilot.rememberPassword", remember ? "true" : "false");

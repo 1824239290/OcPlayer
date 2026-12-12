@@ -76,8 +76,8 @@ internal static class DemoUi
         void AttachBitmap(Uri source)
         {
             var bitmap = CreateBitmap(source);
-            bitmap.ImageFailed += (_, _) => loaded = false;
-            loaded = true;
+            bitmap.ImageOpened += (_, _) => { if (ReferenceEquals(image.Source, bitmap)) loaded = true; };
+            bitmap.ImageFailed += (_, _) => { if (ReferenceEquals(image.Source, bitmap)) { loaded = false; image.Source = null; } };
             image.Source = bitmap;
         }
         image.Loaded += async (_, _) =>
@@ -87,12 +87,12 @@ internal static class DemoUi
             try
             {
                 var cached = await Services.ImageDiskCache.Resolve(path, token);
-                if (!token.IsCancellationRequested) AttachBitmap(new Uri(cached));
+                if (!token.IsCancellationRequested && image.IsLoaded) AttachBitmap(new Uri(cached));
             }
             catch (OperationCanceledException) { }
             catch (Exception)
             {
-                if (!token.IsCancellationRequested) AttachBitmap(uri);
+                if (!token.IsCancellationRequested && image.IsLoaded) AttachBitmap(uri);
             }
         };
         image.Unloaded += (_, _) => { load?.Cancel(); load?.Dispose(); load = null; };

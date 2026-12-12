@@ -50,7 +50,21 @@ internal sealed partial class IntegrationPages
         identity.Children.Add(name); page.Body.Children.Add(identity);
 
         var calendar = Stack(10); var statistics = Stack(14); var recent = Stack(10); var counters = Stack(10); var resume = Stack(10);
-        var bangumiCollectionsHost = Stack(0);
+        StackPanel? bangumiCollectionsHost = null;
+        var historyQueued = 0;
+        var historyDirty = 0;
+        var initialHistoryRendered = false;
+        void SetStatisticsError(string tag, string? message)
+        {
+            foreach (var old in statistics.Children.OfType<TextBlock>().Where(x => Equals(x.Tag, tag)).ToArray())
+                statistics.Children.Remove(old);
+            if (message is { Length: > 0 })
+            {
+                var error = DashboardMuted(message, 11);
+                error.Tag = tag;
+                statistics.Children.Add(error);
+            }
+        }
         var subscriptions = Stack(10); var downloads = Stack(10);
         if (hasBangumi) page.Body.Children.Add(DashboardSection("番剧放送", DashboardLink("完整日历", () => navigate("viewing:calendar")), calendar));
         page.Body.Children.Add(DashboardSection("观看记录", DashboardMuted(core.FileLibrary.ActiveSource?.DisplayName ?? server?.Profile.DisplayKind ?? "本地播放", 11), statistics));
@@ -73,14 +87,16 @@ internal sealed partial class IntegrationPages
         }
         void RenderBangumiCollections()
         {
-            if (!hasBangumi) return;
+            if (!hasBangumi || bangumiCollectionsHost is null) return;
             bangumiCollectionsHost.Children.Clear();
             bangumiCollectionsHost.Children.Add(DashboardPair(DashboardCollection("待看", 1, wishes, wishesCount), DashboardCollection("在看", 3, watching), 0));
         }
         void RenderHistory()
         {
+            Volatile.Write(ref historyDirty, 0);
             var records = core.ViewingHistory.Entries(source); var archive = core.ViewingHistory.Read(source);
-            statistics.Children.Clear(); BuildDashboardStatistics(statistics, records, archive, hasBangumi, bangumiCollectionsHost, selection);
+            bangumiCollectionsHost = hasBangumi ? Stack(0) : null;
+            statistics.Children.Clear(); BuildDashboardStatistics(statistics, records, archive, bangumiCollectionsHost, selection);
             RenderBangumiCollections();
             recent.Children.Clear();
             var list = Stack(2); list.Children.Add(DashboardHeading("最近观看", DashboardLink($"全部 {records.Length} 条", () => navigate("viewing:history"))));
@@ -109,7 +125,7 @@ internal sealed partial class IntegrationPages
                 var error = DashboardMuted(ex.Message, 12); error.Tag = "dashboard-error"; target.Children.Add(error);
             }
         }
-        async Task History()
+        async Task History(bool force = false)
         {
             if (server is not null || core.FileLibrary.ActiveId is not null)
             {
@@ -120,8 +136,13 @@ internal sealed partial class IntegrationPages
                     page.Token.ThrowIfCancellationRequested(); RenderHistory();
                 }
                 catch (OperationCanceledException) { }
-                catch (Exception ex) { if (!page.Token.IsCancellationRequested) statistics.Children.Add(DashboardMuted("本次同步失败，保留已有记录：" + ex.Message, 11)); }
+                catch (Exception ex) { if (!page.Token.IsCancellationRequested) SetStatisticsError("history-error", "本次同步失败，保留已有记录：" + ex.Message); }
             }
+            else if (force || !initialHistoryRendered)
+            {
+                RenderHistory();
+            }
+            initialHistoryRendered = false;
         }
         Task Resume() => Module(resume, async content =>
         {
@@ -141,10 +162,11 @@ internal sealed partial class IntegrationPages
                 await Task.WhenAll(wishTask, watchingTask, watchedTask); page.Token.ThrowIfCancellationRequested();
                 var wishPage = await wishTask; wishes = Json.Items(wishPage); wishesCount = Json.Number(wishPage, "total", wishes.Length);
                 watching = await watchingTask; watchedCount = (int)Math.Round(await watchedTask);
+                SetStatisticsError("bangumi-error", null);
                 RenderBangumiCollections(); RenderCounters();
             }
             catch (OperationCanceledException) { }
-            catch (Exception ex) { if (!page.Token.IsCancellationRequested) statistics.Children.Add(DashboardMuted("片单加载失败：" + ex.Message, 11)); }
+            catch (Exception ex) { if (!page.Token.IsCancellationRequested) SetStatisticsError("bangumi-error", "片单加载失败：" + ex.Message); }
         }
         Task CalendarLoad(Task<JsonElement[]> watchingTask, bool force) => Module(calendar, async content =>
         {
@@ -204,7 +226,7 @@ internal sealed partial class IntegrationPages
         async Task Refresh(bool force = false)
         {
             var watch = System.Diagnostics.Stopwatch.StartNew(); lastRefresh = DateTimeOffset.UtcNow;
-            var tasks = new List<Task> { History(), Resume() };
+            var tasks = new List<Task> { History(force), Resume() };
             if (server is not null)
             {
                 async Task RefreshAvatar()
@@ -220,16 +242,33 @@ internal sealed partial class IntegrationPages
             await Task.WhenAll(tasks);
             AppDiagnostics.Write("debug", $"观影页刷新完成：{watch.ElapsedMilliseconds} ms（Bangumi={hasBangumi}，媒体库={server is not null}）");
         }
-        RenderHistory(); RenderCounters();
+        RenderHistory(); initialHistoryRendered = true; RenderCounters();
         Func<Task> refresh = () => page.Run(() => Refresh(true)); _dashboardRefresh = refresh;
         page.Body.Unloaded += (_, _) => { if (_dashboardRefresh == refresh) _dashboardRefresh = null; };
         page.Poll(TimeSpan.FromSeconds(15), async () => { if (hasMoviePilot) await DownloadsLoad(); });
-        page.Poll(TimeSpan.FromMinutes(15), History);
-        var historyQueued = false;
+        page.Poll(TimeSpan.FromMinutes(15), () => History(true));
         void Changed()
         {
-            if (historyQueued || page.Token.IsCancellationRequested) return; historyQueued = true;
-            page.Body.DispatcherQueue.TryEnqueue(() => { try { if (IsVisible(page.Body) && IsForeground()) RenderHistory(); } finally { historyQueued = false; } });
+            Volatile.Write(ref historyDirty, 1);
+            if (page.Token.IsCancellationRequested || Interlocked.Exchange(ref historyQueued, 1) != 0) return;
+            if (!page.Body.DispatcherQueue.TryEnqueue(() =>
+            {
+                Interlocked.Exchange(ref historyQueued, 0);
+                try
+                {
+                    if (!page.Token.IsCancellationRequested
+                        && Volatile.Read(ref historyDirty) != 0
+                        && IsVisible(page.Body) && IsForeground())
+                        RenderHistory();
+                }
+                catch (Exception ex)
+                {
+                    AppDiagnostics.Write("error", "观影统计刷新失败：" + ex);
+                }
+            }))
+            {
+                Volatile.Write(ref historyQueued, 0);
+            }
         }
         core.ViewingHistory.Changed += Changed; page.Body.Unloaded += (_, _) => core.ViewingHistory.Changed -= Changed;
         var active = IsForeground(); var activation = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };

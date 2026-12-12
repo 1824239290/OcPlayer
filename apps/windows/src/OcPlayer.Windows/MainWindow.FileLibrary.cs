@@ -55,15 +55,18 @@ public sealed partial class MainWindow
     private async Task ActivateFileSource(string id)
     {
         var core = App.EnsureCore(); await core.FileLibrary.Setup();
-        _switchServer?.Cancel(); _load?.Cancel(); ++_loadGeneration; DismissPlayer(false);
+        _switchServer?.Cancel(); _networkDebounce?.Cancel(); _load?.Cancel(); ++_loadGeneration; DismissPlayer(false);
         _fileOnline?.Cancel(); _fileOnline?.Dispose(); _fileOnline = new CancellationTokenSource();
         var onlineToken = _fileOnline.Token;
         await core.FinishReports();
         onlineToken.ThrowIfCancellationRequested(); if (_closing) return;
+        core.FileLibrary.Changed -= FileLibraryChanged; core.FileLibrary.Changed += FileLibraryChanged;
+        _fileSnapshot = null; Title = "OcPlayer";
         core.FileLibrary.Select(id); core.DisconnectServer(); App.LeaveDemo();
         _model.LibraryId = null; _model.LibraryName = "全部媒体库"; _model.ServerItems = [];
         _model.Query = ""; GlobalSearch.Text = ""; _model.Watched.Clear(); _model.SeasonSelection.Clear();
         _cachedPages.Clear(); ClearDetailPages(); _libraryQueryKey = null;
+        if (!_coreEvents.IsEnabled && _player is null) _coreEvents.Start();
         UpdateServerLabel(); Navigate("home"); await LoadFileHome();
         if (_closing || onlineToken.IsCancellationRequested) return;
         try { await core.FileLibrary.ResumeOnlineWork(id, onlineToken); }

@@ -46,7 +46,7 @@ internal sealed class AmbientBackdropController : IDisposable
         {
             _poolLoad?.Cancel(); _poolLoad?.Dispose(); _poolLoad = null;
             _displayLoad?.Cancel(); _displayLoad?.Dispose(); _displayLoad = null;
-            _timer.Stop(); _pool = []; _index = 0; ++_generation;
+            _timer.Stop(); _pool = []; _index = 0; _poolIncomplete = false; ++_generation;
             _view.Hide(true);
             _server = server; _fileSource = fileSource; _demo = _model.DemoMode; _hasSession = true;
         }
@@ -94,7 +94,8 @@ internal sealed class AmbientBackdropController : IDisposable
             Random.Shared.Shuffle(picked);
             var sources = picked.Take(8).Select(x => MediaServer.AmbientImage(DemoMedia.AssetPath(x.BackdropArtwork))).Distinct().ToArray();
             var ready = new List<string>();
-            _poolIncomplete = false;
+            var wasIncomplete = _poolIncomplete;
+            var stoppedForReducedMotion = false;
             foreach (var source in sources)
             {
                 if (!await _view.WarmAsync(source, token)) continue;
@@ -102,12 +103,32 @@ internal sealed class AmbientBackdropController : IDisposable
                 if (ready.Count == 1)
                 {
                     _pool = ready.ToArray();
+                    _index = 0;
                     if (!_inDetail) await _view.ShowAsync(source, false, token);
-                    if (!_animations && sources.Length > 1) { _poolIncomplete = true; break; }
+                    if (!_animations && sources.Length > 1) { stoppedForReducedMotion = true; break; }
                 }
             }
             token.ThrowIfCancellationRequested();
-            _pool = ready.ToArray();
+            if (ready.Count > 1 || (ready.Count == 1 && !stoppedForReducedMotion && sources.Length <= 1))
+            {
+                _pool = ready.ToArray();
+                if (_index >= _pool.Length) _index = 0;
+                _poolIncomplete = false;
+            }
+            else if (ready.Count == 1)
+            {
+                _pool = ready.ToArray();
+                _index = 0;
+                _poolIncomplete = stoppedForReducedMotion || wasIncomplete;
+            }
+            else if (_pool.Length > 0)
+            {
+                _poolIncomplete = true;
+            }
+            else
+            {
+                _poolIncomplete = false;
+            }
             ResumeTimer();
         }
         catch (OperationCanceledException) { }

@@ -129,10 +129,11 @@ internal sealed class TmdbService
         try { load(path); }
         catch (Exception ex) when (ex is JsonException or IOException) { /* Leave invalid data untouched; re-fetch when requested. */ }
     }
-    private void RememberCache(string cacheKey, Cached entry)
+    private void RememberCache(string cacheKey, Cached entry, long? expectedGeneration = null)
     {
         lock (_cacheGate)
         {
+            if (expectedGeneration is { } expected && Volatile.Read(ref _clearGeneration) != expected) return;
             if (!_cache.ContainsKey(cacheKey))
             {
                 if (_cache.Count >= 256 && _cacheOrder.TryDequeue(out var evicted))
@@ -144,15 +145,16 @@ internal sealed class TmdbService
     }
     public string Image(string path, string size = "w780") => string.IsNullOrEmpty(path) ? "" : Settings.Current.ImageBase + "/" + size + "/" + path.TrimStart('/');
     private static string Hash(string text) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)));
-    private void Write(string name, object value)
+    private void Write(string name, object value, long? expectedGeneration = null)
     {
         var path = Path.Combine(_directory, name);
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         var payload = JsonSerializer.Serialize(value);
         lock (_fileIoGate)
         {
+            if (expectedGeneration is { } expected && Volatile.Read(ref _clearGeneration) != expected) return;
             try { File.WriteAllText(temporary, payload); File.Move(temporary, path, true); }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            finally { try { if (File.Exists(temporary)) File.Delete(temporary); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
         }
     }
     private SemaphoreSlim AcquireEntityLock(string cacheKey)
@@ -223,7 +225,7 @@ internal sealed class TmdbService
             }, token).ConfigureAwait(false);
             if (diskCached is not null)
             {
-                if (Volatile.Read(ref _clearGeneration) == generation) RememberCache(cacheKey, diskCached);
+                RememberCache(cacheKey, diskCached, generation);
                 return diskCached.Data;
             }
         }
@@ -283,21 +285,17 @@ internal sealed class TmdbService
                 if (Volatile.Read(ref _clearGeneration) == generation)
                 {
                     var fresh = new Cached(cacheKey, DateTimeOffset.UtcNow, data);
-                    RememberCache(cacheKey, fresh);
-                    await Task.Run(() =>
-                    {
-                        if (Volatile.Read(ref _clearGeneration) == generation) Write(name, fresh);
-                    }).ConfigureAwait(false);
+                    RememberCache(cacheKey, fresh, generation);
+                    await Task.Run(() => Write(name, fresh, generation)).ConfigureAwait(false);
                     if (Interlocked.CompareExchange(ref _pruneQueued, 1, 0) == 0)
                     {
                         _ = Task.Run(() =>
                         {
                             try
                             {
-                                lock (_fileIoGate)
-                                    CacheFiles.Prune(_directory, CapacityBytes, CacheFiles.HashedJson, TimeSpan.FromDays(30), filePath);
+                                CacheFiles.Prune(_directory, CapacityBytes, CacheFiles.HashedJson, TimeSpan.FromDays(30), filePath);
                             }
-                            finally { Volatile.Write(ref _pruneQueued, 0); }
+                            finally { Interlocked.Exchange(ref _pruneQueued, 0); }
                         });
                     }
                 }
@@ -362,7 +360,7 @@ internal sealed class TmdbService
             {
                 lock (_linksGate)
                 {
-                    if (Volatile.Read(ref _clearGeneration) == generation) Write("links.json", _links);
+                    if (Volatile.Read(ref _clearGeneration) == generation) Write("links.json", _links, generation);
                 }
             }).ConfigureAwait(false);
         }
@@ -465,6 +463,7 @@ internal sealed class TmdbService
             lock (_linksGate)
             lock (_cacheGate)
             lock (_fileIoGate)
+            lock (CacheFiles.For(_directory).Gate)
             {
                 Interlocked.Increment(ref _clearGeneration);
                 foreach (var path in Directory.EnumerateFiles(_directory, "*.json")) File.Delete(path);

@@ -36,25 +36,31 @@ internal sealed partial class RuntimeSettingsPages
         page.Unloaded += (_, _) => { cacheUnloaded = true; cacheGeneration++; };
         async Task RefreshCacheAsync()
         {
+            if (cacheUnloaded) return;
             var generation = ++cacheGeneration;
+            static string Measure(Func<long> used, long capacity)
+            {
+                try { return $"{Bytes(used())} / {Bytes(capacity)}"; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return "不可用：" + ex.Message; }
+            }
             var snapshot = await Task.Run(() =>
             {
-                var imageBytes = ImageDiskCache.UsedBytes;
-                var browserBytes = BrowserCache.UsedBytes;
-                var subtitleBytes = ServerSubtitleService.UsedBytes;
-                var danmakuBytes = core.Danmaku.UsedBytes;
-                var tmdbBytes = core.Tmdb.UsedBytes;
+                var imageText = Measure(() => ImageDiskCache.UsedBytes, ImageDiskCache.CapacityBytes);
+                var browserText = Measure(() => BrowserCache.UsedBytes, BrowserCache.CapacityBytes);
+                var subtitleText = Measure(() => ServerSubtitleService.UsedBytes, ServerSubtitleService.CapacityBytes);
+                var danmakuText = Measure(() => core.Danmaku.UsedBytes, DanmakuService.CapacityBytes);
+                var tmdbText = Measure(() => core.Tmdb.UsedBytes, TmdbService.CapacityBytes);
                 string metadataText;
                 try { var result = PlaybackSession.Require(core.Client.Call("metadataDatabase.size", new { directory = core.DataDirectory })); metadataText = Bytes(result.GetInt64()); }
                 catch (Exception ex) { metadataText = "不可用：" + ex.Message; }
-                return (imageBytes, browserBytes, subtitleBytes, danmakuBytes, tmdbBytes, metadataText);
+                return (imageText, browserText, subtitleText, danmakuText, tmdbText, metadataText);
             });
             if (cacheUnloaded || generation != cacheGeneration) return;
-            images.Text = $"{Bytes(snapshot.imageBytes)} / {Bytes(ImageDiskCache.CapacityBytes)}";
-            browser.Text = $"{Bytes(snapshot.browserBytes)} / {Bytes(BrowserCache.CapacityBytes)}";
-            subtitles.Text = $"{Bytes(snapshot.subtitleBytes)} / {Bytes(ServerSubtitleService.CapacityBytes)}";
-            danmaku.Text = $"{Bytes(snapshot.danmakuBytes)} / {Bytes(DanmakuService.CapacityBytes)}";
-            tmdb.Text = $"{Bytes(snapshot.tmdbBytes)} / {Bytes(TmdbService.CapacityBytes)}";
+            images.Text = snapshot.imageText;
+            browser.Text = snapshot.browserText;
+            subtitles.Text = snapshot.subtitleText;
+            danmaku.Text = snapshot.danmakuText;
+            tmdb.Text = snapshot.tmdbText;
             metadata.Text = snapshot.metadataText;
         }
         page.Loaded += async (_, _) => { cacheUnloaded = false; try { await RefreshCacheAsync(); } catch { } };
@@ -103,10 +109,16 @@ internal sealed partial class RuntimeSettingsPages
         path.Click += (_, _) => { expandedPath = !expandedPath; pathText.Text = "日志文件：" + (expandedPath ? AppDiagnostics.FilePath : Path.GetFileName(AppDiagnostics.FilePath)); }; Add(logs, path);
         var summary = Note("正在读取日志…");
         var records = new StackPanel { Spacing = 12 };
+        var logGeneration = 0;
+        var logUnloaded = false;
+        page.Unloaded += (_, _) => { logUnloaded = true; logGeneration++; };
         async Task RefreshLogs()
         {
+            if (logUnloaded) return;
+            var generation = ++logGeneration;
             var log = await AppDiagnostics.Read();
             var nativeBytes = await Task.Run(() => AppDiagnostics.NativeTraceBytes);
+            if (logUnloaded || generation != logGeneration) return;
             summary.Text = $"{log.Count} 条 · {Bytes(log.Bytes)} · 内核 trace {Bytes(nativeBytes)}"; records.Children.Clear();
             if (log.Recent.Length == 0) records.Children.Add(Note("尚无日志记录。"));
             foreach (var record in log.Recent.Reverse())
@@ -116,7 +128,7 @@ internal sealed partial class RuntimeSettingsPages
                 row.Children.Add(Action("复制消息", () => { var data = new global::Windows.ApplicationModel.DataTransfer.DataPackage(); data.SetText(record.Message); global::Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data); })); records.Children.Add(row);
             }
         }
-        page.Loaded += async (_, _) => { try { await RefreshLogs(); } catch (Exception ex) { summary.Text = ex.Message; } };
+        page.Loaded += async (_, _) => { logUnloaded = false; try { await RefreshLogs(); } catch (Exception ex) { if (!logUnloaded) summary.Text = ex.Message; } };
         Add(logs, AsyncAction("刷新日志", RefreshLogs));
         Add(logs, AsyncAction("导出诊断包…", async () =>
         {
