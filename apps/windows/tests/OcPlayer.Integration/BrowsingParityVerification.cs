@@ -130,6 +130,14 @@ internal static partial class Program
         private readonly CancellationTokenSource _stop = new();
         public string Url { get; }
         public bool FailNext, FailPlayback, FailDetail;
+        public double EpisodePosition;
+        public bool EpisodePlayed;
+        private TaskCompletionSource? _episodeGate;
+        private TaskCompletionSource _episodesStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task EpisodesStarted => _episodesStarted.Task;
+        public void PauseEpisodes()
+        { _episodesStarted = new(TaskCreationOptions.RunContinuationsAsynchronously); _episodeGate = new(TaskCreationOptions.RunContinuationsAsynchronously); }
+        public void ReleaseEpisodes() => _episodeGate?.TrySetResult();
         public string DetailName = "series";
         private TaskCompletionSource? _similarGate;
         private TaskCompletionSource _similarStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -144,12 +152,13 @@ internal static partial class Program
             try { while (!_stop.IsCancellationRequested) { var client = await _listener.AcceptTcpClientAsync(_stop.Token); _ = Respond(client); } }
             catch (Exception ex) when (ex is OperationCanceledException or SocketException or ObjectDisposedException) { }
         }
-        private static object Item(string id, string type = "Movie", string? season = null, int? number = null, bool played = false) => new
+        private static object Item(string id, string type = "Movie", string? season = null, int? number = null, bool played = false, double position = 0) => new
         {
             Id = id, Name = id, Type = type, Overview = "episode overview", OfficialRating = "TV-14", CommunityRating = 8.5,
             ImageTags = new { Primary = "poster" }, SeasonId = season, SeriesId = type == "Episode" ? "series" : null,
             ParentIndexNumber = type == "Episode" ? 1 : (int?)null, IndexNumber = type is "Episode" or "Season" ? number : (int?)null,
-            UserData = new { Played = played }, People = new[] { new { Id = "actor", Name = "Actor", Type = "Actor", Role = "Role" } }
+            RunTimeTicks = 100L * 10_000_000,
+            UserData = new { Played = played, PlayedPercentage = position, PlaybackPositionTicks = (long)(position * 10_000_000) }, People = new[] { new { Id = "actor", Name = "Actor", Type = "Actor", Role = "Role" } }
         };
         private async Task Respond(TcpClient client)
         {
@@ -172,7 +181,13 @@ internal static partial class Program
                 else if (path.EndsWith("/Latest")) body = new[] { Item("latest") };
                 else if (path.EndsWith("/NextUp")) { status = FailNext ? 503 : 200; body = new { Items = new[] { Item("resume"), Item("next") } }; }
                 else if (path.EndsWith("/Seasons") || query.TryGetValue("includeitemtypes", out var kinds) && kinds == "Season") body = new { Items = new[] { Item("sp", "Season", number: 0), Item("s1", "Season", number: 1) } };
-                else if (path.EndsWith("/Episodes")) body = new { Items = new[] { Item("e1", "Episode", "s1", 1, true), Item("e2", "Episode", "s1", 2) } };
+                else if (path.EndsWith("/Episodes"))
+                {
+                    body = new { Items = new[] { Item("e1", "Episode", "s1", 1, true), Item("e2", "Episode", "s1", 2, EpisodePlayed, EpisodePosition) } };
+                    _episodesStarted.TrySetResult();
+                    if (_episodeGate is { } gate) await gate.Task.WaitAsync(_stop.Token);
+                }
+                else if (path.EndsWith("/Items/e2")) body = Item("e2", "Episode", "s1", 2, EpisodePlayed, EpisodePosition);
                 else if (path.EndsWith("/Similar"))
                 {
                     _similarStarted.TrySetResult();

@@ -323,6 +323,24 @@ public sealed partial class MainWindow
                 "post-playback enrichment preserves the detail foreground and selected episode");
             core.Tmdb.Settings.Save(new TmdbPreferences());
 
+            var retainedDetail = _model.SelectedMedia;
+            _model.ServerItems = [new DemoMedia("e2", "Episode card", "", "", "", "", "", DurationSeconds: 1200)];
+            Navigate("library");
+            var retainedLibrary = _transitions.Content;
+            _model.SelectedMedia = retainedDetail; Navigate("detail");
+            var homeRequests = fixture.HomeRequests;
+            CoreAdapter.PlaybackSession.Require(core.Client.Call("cache.recordPlaybackProgress", new {
+                tenantId = server.ProgressTenant, item = new { id = "e2", name = "Episode 2", kind = "episode" },
+                positionSeconds = 600, durationSeconds = 1200, now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000d }));
+            RefreshAfterPlayback();
+            await WaitFor(() => fixture.HomeRequests > homeRequests && _model.SelectedMedia.Episodes?.Single(x => x.MediaId == "e2").Progress == 50);
+            check(_model.ServerItems?.Single().Progress == 50 && _model.SelectedEpisode == 1,
+                "playback return synchronizes retained library and episode data while preserving selection");
+            Navigate("library");
+            check(ReferenceEquals(retainedLibrary, _transitions.Content),
+                "updated library return reuses the retained viewport instead of discarding its scroll position");
+            _afterPlayback?.Cancel();
+
             fixture.FailDetail = false; fixture.FailSimilar = false; fixture.PauseDetails();
             OpenDetail(input); await fixture.DetailStarted.WaitAsync(TimeSpan.FromSeconds(5));
             Navigate("settings"); fixture.ReleaseDetails(); await Task.Delay(200);
@@ -474,6 +492,7 @@ public sealed partial class MainWindow
         public string DetailName = "Cached series";
         public string EpisodeSuffix = "";
         public bool FailDetail, FailSimilar;
+        public int HomeRequests;
         public Task DetailStarted => _detailStarted.Task;
         public Task TmdbStarted => _tmdbStarted.Task;
         public Task SimilarStarted => _similarStarted.Task;
@@ -527,6 +546,7 @@ public sealed partial class MainWindow
                 }
                 else if (path.EndsWith("/Seasons") || Uri.UnescapeDataString(uri.Query).Contains("includeItemTypes=Season", StringComparison.OrdinalIgnoreCase))
                     body = new { Items = new[] { new { Id = "s1", Name = "第 1 季", Type = "Season", IndexNumber = 1 } } };
+                else if (path.EndsWith("/Resume")) { Interlocked.Increment(ref HomeRequests); body = new { Items = Array.Empty<object>() }; }
                 else if (path.EndsWith("/Episodes")) body = new { Items = Enumerable.Range(1, 2).Select(n => new { Id = "e" + n, Name = "Episode " + n + EpisodeSuffix,
                     Type = "Episode", SeriesId = "series", SeasonId = "s1", IndexNumber = n, ParentIndexNumber = 1, RunTimeTicks = 12000000000L,
                     ImageTags = new { Thumb = "episode-thumb" }, UserData = new { Played = n == 1 } }).ToArray() };

@@ -22,6 +22,7 @@ internal sealed class CoreRuntime : IDisposable
     private readonly string _recentPath;
     private readonly string _credentialResource;
     private readonly List<Task> _reports = [];
+    private readonly List<Task> _reportRepairs = [];
     public CoreRuntime(string credentialResource = "OcPlayer.Windows")
     {
         _credentialResource = credentialResource;
@@ -140,6 +141,8 @@ internal sealed class CoreRuntime : IDisposable
     }
 
     public void TrackReports(Task task) { _reports.RemoveAll(x => x.IsCompleted); _reports.Add(task); }
+    public void TrackReportRepair(Task task) { _reportRepairs.RemoveAll(x => x.IsCompleted); _reportRepairs.Add(task); }
+    public Task FinishReportRepairs() => Task.WhenAll(_reportRepairs.ToArray());
     public async Task FinishReports()
     {
         if (_reports.Count == 0) return;

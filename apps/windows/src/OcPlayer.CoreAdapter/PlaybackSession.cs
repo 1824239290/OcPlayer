@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Runtime.CompilerServices;
 
 namespace OcPlayer.CoreAdapter;
 
@@ -15,6 +16,7 @@ public sealed record PlaybackMetadata(string? FileName, long? FileSize, double? 
 /// Commands and render ticks are serialized by the window's UI dispatcher.
 public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
 {
+    private static readonly ConditionalWeakTable<OcpCoreClient, PlaybackReportQueue> ReportQueues = [];
     private readonly ErikaPresenter _presenter = new();
     private readonly PlaybackRenderClock _renderClock = new();
     private static double ClockSeconds => (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency;
@@ -30,6 +32,10 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
     private (string Method, object Arguments)? _pendingProgressSave;
     private bool _progressSaveRunning;
     private Task _progressSaveCompleted = Task.CompletedTask;
+    private PlaybackReportQueue? _reports;
+    private Action<string>? _reportFailureHandler;
+    public Task ReportingRepairsCompleted => _reports?.RepairsCompleted ?? Task.CompletedTask;
+    public event Action<string>? ReportingFailed;
     public double PositionSeconds { get; private set; }
     /// Continuous position for app-layer animation, bounded by native feedback.
     public double RenderPositionSeconds => RenderPositionAt(ClockSeconds);
@@ -95,6 +101,13 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
     {
         if (_source is not null) Stop();
         _source = source;
+        _reports ??= GetReportQueue(core);
+        if (_reportFailureHandler is null)
+        {
+            _reportFailureHandler = message => { ReportingError = message; ReportingFailed?.Invoke(message); };
+            _reports.Failed += _reportFailureHandler;
+        }
+        _reports.Begin(source.TenantId + ":" + source.Id);
         _openStarted = DateTime.UtcNow;
         HasFirstFrame = false;
         _lastFirstFrameCheck = -1;
@@ -350,7 +363,7 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
     {
         if (_source is not { } source || !_ready || _failed) return;
         var arguments = ProgressArguments(source);
-        var method = source.FileLibrarySourceId is null ? "progress.save" : "library.progress.record";
+        var method = ProgressMethod(source);
         lock (_progressGate)
         {
             _pendingProgressSave = (method, arguments);
@@ -404,11 +417,13 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
     {
         if (_source is null || !_ready || _failed) return;
         DrainPendingProgressSave();
-        Require(core.Call(_source.FileLibrarySourceId is null ? "progress.save" : "library.progress.record", ProgressArguments(_source)));
+        Require(core.Call(ProgressMethod(_source), ProgressArguments(_source)));
         if (!_ended) QueueReport("report.progress");
     }
 
     private double _lastProgressTimestamp;
+    private static string ProgressMethod(PlaybackSource source) => source.FileLibrarySourceId is not null
+        ? "library.progress.record" : source.Report is not null ? "cache.recordPlaybackProgress" : "progress.save";
     private object ProgressArguments(PlaybackSource source)
     {
         if (source.FileLibrarySourceId is { } sourceId)
@@ -418,10 +433,15 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
                 durationSeconds = DurationSeconds > 0 ? (double?)DurationSeconds : null,
                 completed = _ended, played = _ended, recordedAt = _lastProgressTimestamp };
         }
+        if (source.Report is not null)
+            return new { tenantId = source.TenantId, item = new { id = source.Id, name = source.Title,
+                    kind = source.Metadata?.IsMovie == true ? "movie" : "episode" },
+                positionSeconds = PositionSeconds, durationSeconds = DurationSeconds > 0 ? (double?)DurationSeconds : null,
+                now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000d };
         return new { tenantId = source.TenantId, itemId = source.Id,
             positionSeconds = PositionSeconds, durationSeconds = DurationSeconds > 0 ? (double?)DurationSeconds : null,
             completed = _ended, played = _ended,
-            item = new { id = source.Id, title = source.Title } };
+            item = new { id = source.Id, name = source.Title, kind = source.Metadata?.IsMovie == true ? "movie" : "episode" } };
     }
 
     public void Stop()
@@ -468,12 +488,13 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         var arguments = new { profile = report.Profile, itemId = report.ItemId, mediaSourceId = report.MediaSourceId,
             playSessionId = report.PlaySessionId, positionSeconds = PositionSeconds, paused = !Playing, playMethod = "DirectPlay" };
         // Preserve start/progress/stop ordering without blocking the render thread.
-        ReportingCompleted = ReportingCompleted.ContinueWith(async _ =>
-        {
-            try { Require(await core.CallAsync(method, arguments).ConfigureAwait(false)); }
-            catch (Exception ex) { ReportingError = ex.Message; }
-        }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
+        _reports!.Enqueue(method, arguments);
+        ReportingCompleted = Task.WhenAll(ReportingCompleted, _reports.Completed);
     }
+
+    internal static PlaybackReportQueue GetReportQueue(OcpCoreClient client) => ReportQueues.GetValue(client,
+        value => new PlaybackReportQueue(async (method, arguments) =>
+            Require(await value.CallAsync(method, arguments).ConfigureAwait(false))));
 
     public void Dispose()
     {
@@ -481,6 +502,11 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         try { Stop(); }
         finally
         {
+            if (_reports is not null && _reportFailureHandler is not null)
+            {
+                _reports.Failed -= _reportFailureHandler;
+                _reportFailureHandler = null;
+            }
             try { if (_attached) { core.DetachSurface(); _presenter.Detach(); } }
             finally { _presenter.Dispose(); _disposed = true; }
         }
