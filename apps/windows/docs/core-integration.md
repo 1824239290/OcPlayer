@@ -15,8 +15,8 @@ OcPlayer/core/
 OcPlayer/apps/windows/
 ```
 
-内核版本固定在 `Config/Kernel.version.json`：自有 fork `1824239290/Erika` 的 **v0.3.8**，
-提交 `ca9732f746d85d9820cce7a79d829396c627ef75`（基于上游 `AimesSoft/liberika` `main`，含短帧音频泵送修复 #276）。准备 Windows LGPL 原生依赖：
+内核版本固定在 `Config/Kernel.version.json`：上游 `AimesSoft/liberika` 的 **v0.3.9**，
+提交 `ef9916e9b9e8c3cd1df00d83ec0dd5a796d9ec20`（短帧音频泵送修复 `AimesSoft/liberika#277` 已合入上游，不再经自有 fork 承载）。准备 Windows LGPL 原生依赖：
 
 ```powershell
 .\Scripts\prepare-kernel.ps1 `
@@ -24,13 +24,13 @@ OcPlayer/apps/windows/
   -NativeArchiveCache 'D:\path\to\native-archive-cache'
 
 .\Scripts\build-windows.ps1 `
-  -KernelRoot '.\artifacts\liberika-v0.3.8' `
+  -KernelRoot '.\artifacts\liberika-v0.3.9' `
   -LibClangPath 'D:\path\to\llvm\bin' -Configuration Release
 ```
 
 准备需要 Visual Studio C++ 工具、Git Bash 或 MSYS2、GNU make、nasm、CMake，以及可运行
 `venv` 的 Python；meson/ninja 可由上游 xtask 自动安装。`-NativeArchiveCache` 可省略。
-准备脚本拉取固定提交并应用本仓库的 `liberika-v0.3.8-windows.patch`，再使用上游 xtask
+准备脚本拉取固定提交并应用本仓库的 `liberika-v0.3.9-windows.patch`，再使用上游 xtask
 构建 FFmpeg 8.1.2（包含 dav1d）、libass 0.17.5 和字体依赖。Windows 构建脚本使用
 `--locked`，生成独立的 `artifacts/core-target`、`artifacts/kernel-target`，将两枚 DLL
 放入 `native/OcPlayerCore/x64`，然后编译前端。`-CoreRoot`、`-Configuration Release`、

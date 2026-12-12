@@ -10,6 +10,7 @@
 # 切版本或切换内核仓库时**必须**同时在 Scripts/erika-<tag>.sha256 存入该 release 的 sha256：
 # fetch-erika.sh 在 pin 缺失时默认直接失败（见该脚本的 ERIKA_ALLOW_UNPINNED），
 # 不再静默退化成「HTTPS + 是个合法 zip」。
-# 当前使用自有 fork（1824239290/Erika）的 v0.3.8（commit ca9732f，含音频泵送修复 #276）。
-ERIKA_REPO=1824239290/Erika
-ERIKA_VERSION=v0.3.8
+# 当前使用上游 AimesSoft/liberika 的 v0.3.9（commit ef9916e9）。短帧音频泵送修复
+# （AimesSoft/liberika#277）已合入上游，不再需要自有 fork 承载。
+ERIKA_REPO=AimesSoft/liberika
+ERIKA_VERSION=v0.3.9

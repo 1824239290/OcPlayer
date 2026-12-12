@@ -6,6 +6,8 @@
 
 ### 改动
 
+- **升级 liberika 内核至上游 v0.3.9，并切回上游官方发布**（2026-12-12）。`Config/Erika.version` 的 `ERIKA_REPO` 由自有 fork `1824239290/Erika` 改为 `AimesSoft/liberika`，`ERIKA_VERSION=v0.3.9`（commit `ef9916e9`）：此前由 fork 承载的短帧音频泵送修复已作为上游 `AimesSoft/liberika#277` 合入，不再需要 fork。macOS / iOS 资产 SHA-256 固定在新增的 `Scripts/erika-v0.3.9.sha256`（iOS 与 macOS arm64 / x64 / universal 四个包，均与上游 `SHA256SUMS` 及 GitHub 资产摘要一致，iOS 与 macOS arm64 另经实际下载复核）；官方 C 头与生成的 Swift 版本常量同步更新，随包许可证文本与 `THIRD_PARTY_NOTICES.md` 同 v0.3.8。相对 v0.3.8，C ABI 与头文件只有新增（`erika_graphics_adapters_json`、`erika_set_preferred_adapter_luid`、`erika_cold_open_cancellation_interrupt`、`erika_presenter_open_json_cancellable`），现有绑定无需改动，新接口暂未接入。上游本版影响播放的行为变化：HTTP 播放的音频提前量由 1.5 s 改为与本地文件相同的 120 ms；对拒绝大偏移有界 Range 的服务器，超过 2 GiB 的读取改用开放式 Range；HDR 母版显示峰值低于 1 nit 时不再关闭色调映射；Metal 截图改经 SDR 目标并修正 alpha 打包。Windows 同步固定上游 v0.3.9（`Config/Kernel.version.json`），仍为源码构建：原 fork v0.3.8 的 Windows 补丁迁移为 `Scripts/patches/liberika-v0.3.9-windows.patch`，增删行不变，仅按新基线重生成行号与索引。回归入口：`ErikaKitTests`、`scripts/tests/test_migration_gates.py`。
+
 - **修复电影播完返回详情页后进度回退**（2026-12-05）。上报超过界面等待时限后继续接收服务端响应，不以客户端取消作为请求结束。迟到的上报结束后补报最终 `Stopped` 并刷新详情；快速重播同一影片时，旧补报交由新会话收尾，不阻塞新会话上报。回归入口：`PlaybackReportingCoordinatorTests`、`StoppedProgressRegressionTests`。
 
 - **补全 iOS 配置导入的文件提供器交付阶段**（2026-12-01）。配置选择器显式使用 `asCopy: true`，先取得应用可读的副本再校验恢复，不再为一次性读取请求原地打开云端文件。补上选择器导入模式回归，记录选择器显示、文件交付和读取校验阶段，便于区分「选择器尚未交付文件」与「文件内容校验失败」；日志不记录配置正文或凭据。

@@ -1,8 +1,8 @@
 name: 'Set up Erika kernel'
-description: 'Resolve Erika fork version, restore binaries from cache, fetch if missing.'
+description: 'Resolve liberika version, restore binaries from cache, fetch if missing.'
 inputs:
   erika-version:
-    description: 'Erika fork tag, e.g. v0.1.9+dolby.1'
+    description: 'liberika release tag, e.g. v0.3.9'
     required: true
 outputs:
   version:
