@@ -39,6 +39,7 @@ struct DanmakuSelectionSheet: View {
                 searchHeader
             }
 
+            // 不设底部操作栏：选中集数即加载并关闭弹窗，关闭走顶栏按钮（macOS 也可按 Esc），列表直接铺到底边。
             ZStack {
                 if let anime = selectedAnime {
                     episodeSubmenuView(for: anime)
@@ -56,15 +57,6 @@ struct DanmakuSelectionSheet: View {
             }
             .clipped()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            AppSheetDivider()
-            AppSheetFooter {
-                Text(selectedAnime == nil ? "选择作品后查看集数" : "点击对应集数即可加载弹幕")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } actions: {
-                Button("完成") { dismiss() }
-                    .buttonStyle(AppSheetButtonStyle())
-            }
         }
         .appSheetSurface()
         .onAppear {
@@ -460,6 +452,8 @@ private struct DanmakuEpisodeRow: View {
         #endif
         .accessibilityLabel(episode.episodeTitle ?? "Episode \(episode.episodeId)")
         .accessibilityValue(isCurrentMatch ? "当前匹配" : "")
+        // 底部操作栏已移除，原先那句「点击对应集数即可加载弹幕」改由读屏提示承载。
+        .accessibilityHint("加载这一集的弹幕")
     }
 }
 
