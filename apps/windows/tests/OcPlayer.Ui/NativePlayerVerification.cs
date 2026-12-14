@@ -81,7 +81,19 @@ internal sealed class NativePlayerVerification : Window
                 failedToggle.IsOn = false;
                 Check(failedToggle.IsOn && failedSettings.Current.UseKernelRenderer && failedStatus == "fixture save failure",
                     "failed automatic save restores the renderer switch and reports the storage error");
-                await Wait(() => Field<PlaybackSession>("_session") is { Ready: true, HasFirstFrame: true });
+                var loadingLayer = Field<Border>("_loadingLayer");
+                Check(Field<PlaybackSession?>("_session") is null && loadingLayer.Visibility == Visibility.Visible,
+                    "player shows its preparation layer before creating the native playback session");
+                var loadingRenderedBeforeAttach = false;
+                void ObserveRendered(object? sender, RenderedEventArgs args)
+                {
+                    if (Field<PlaybackSession?>("_session") is null && loadingLayer.Visibility == Visibility.Visible)
+                        loadingRenderedBeforeAttach = true;
+                }
+                CompositionTarget.Rendered += ObserveRendered;
+                try { await Wait(() => Field<PlaybackSession>("_session") is { Ready: true, HasFirstFrame: true }); }
+                finally { CompositionTarget.Rendered -= ObserveRendered; }
+                Check(loadingRenderedBeforeAttach, "preparation layer renders before native surface attachment");
                 var session = Field<PlaybackSession>("_session");
                 var surface = Field<OcPlayer.Windows.Controls.SwapChainPanelHost>("_surface");
                 bool SwapChainMatchesCurrent()

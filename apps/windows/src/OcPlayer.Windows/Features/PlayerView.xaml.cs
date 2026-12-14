@@ -25,7 +25,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private readonly Stopwatch _time = Stopwatch.StartNew();
     private PlaybackSession? _session;
     private SwapChainPanelHost? _surface;
-    private bool _playing = true, _scrubbing, _updating, _closed, _attached;
+    private bool _playing = true, _scrubbing, _updating, _closed, _attached, _attachPending;
+    private EventHandler<object>? _attachRenderHandler;
+    private EventHandler<RenderedEventArgs>? _attachRenderedHandler;
     private double _rate = 1, _lastDemoTick, _lastHudUpdate, _lastDurationShown = -1, _activeRenderUntil;
     private int _lastMenuTracksRevision = -1;
     private long _lastPositionSecond = long.MinValue;
@@ -71,7 +73,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             if (_hudVisibility.IsVisible) HideHud(userHidden: true);
             else ShowHud();
         };
-        PlayerRoot.Loaded += (_, _) => { UpdateWindowChrome(); AttachNative(); UpdatePlaybackClock(); Focus(FocusState.Programmatic); };
+        PlayerRoot.Loaded += (_, _) => { UpdateWindowChrome(); UpdatePlaybackClock(); Focus(FocusState.Programmatic); QueueNativeAttach(); };
         PlayerRoot.SizeChanged += (_, _) => { UpdateWindowChrome(); ResizeNative(); };
         _window.AppWindow.Changed += WindowChanged;
         Unloaded += (_, _) => Dispose();
@@ -140,6 +142,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             DurationLabel.Text = "--:--"; _playing = false;
             ShowPreparation(media.Title);
             if (_attached) Run(OpenNative);
+            else QueueNativeAttach();
         }
         PositionLabel.Text = TimeLabel(Timeline.Value);
         _updating = false; UpdatePlayIcon(); ShowHud();
@@ -251,6 +254,33 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
     }
 
+    private void QueueNativeAttach()
+    {
+        if (_demoMode || _attached || _closed || _attachPending || !PlayerRoot.IsLoaded || App.Core is null
+            || (_source is null && _media.SourceUri is null)) return;
+
+        _attachPending = true;
+        _attachRenderHandler = AttachAfterFirstRender;
+        CompositionTarget.Rendering += _attachRenderHandler;
+    }
+
+    private void AttachAfterFirstRender(object? sender, object args)
+    {
+        CompositionTarget.Rendering -= AttachAfterFirstRender;
+        _attachRenderHandler = null;
+        _attachRenderedHandler = AttachAfterPreparationRender;
+        CompositionTarget.Rendered += _attachRenderedHandler;
+    }
+
+    private void AttachAfterPreparationRender(object? sender, RenderedEventArgs args)
+    {
+        CompositionTarget.Rendered -= AttachAfterPreparationRender;
+        _attachRenderedHandler = null;
+        _attachPending = false;
+        if (_closed || !PlayerRoot.IsLoaded || _attached || (_source is null && _media.SourceUri is null)) return;
+        AttachNative();
+    }
+
     private void OnRendering(object? sender, object args)
     {
         if (_closed || !_renderingSubscribed) return;
@@ -340,6 +370,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
             try { RestoreWindowChrome(); } catch { }
             try { DisposeRuntime(); } catch { }
             try { _backgroundClock.Stop(); } catch { }
+            if (_attachRenderHandler is not null) { try { CompositionTarget.Rendering -= _attachRenderHandler; } catch { } }
+            _attachRenderHandler = null;
+            if (_attachRenderedHandler is not null) { try { CompositionTarget.Rendered -= _attachRenderedHandler; } catch { } }
+            _attachRenderedHandler = null;
+            _attachPending = false;
             if (_renderingSubscribed) { try { CompositionTarget.Rendering -= OnRendering; } catch { } }
             _renderingSubscribed = false;
             try { DisposeDanmaku(); } catch { }
