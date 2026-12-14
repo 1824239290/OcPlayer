@@ -130,7 +130,7 @@ public sealed partial class MainWindow : Window
         };
         var route = Environment.GetCommandLineArgs().FirstOrDefault(x => x.StartsWith("--demo-route="))?.Split('=', 2)[1] ?? "home";
         Navigate(route == "player" ? "home" : route);
-        if (route == "player") Root.Loaded += (_, _) => PresentPlayer(DemoCatalog.All[4] with { Progress = 12 });
+        if (route == "player") Root.Loaded += (_, _) => PresentPlayer(DemoCatalog.All[4] with { Progress = 10 });
         Root.ActualThemeChanged += Root_ActualThemeChanged;
         TitleBar.SizeChanged += (_, _) => ScheduleTitleBarRegionsUpdate();
         BackButton.SizeChanged += (_, _) => ScheduleTitleBarRegionsUpdate();

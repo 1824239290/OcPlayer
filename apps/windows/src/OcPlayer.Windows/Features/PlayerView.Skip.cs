@@ -25,7 +25,7 @@ public sealed partial class PlayerView
     private bool? _lastSkipHudVisible;
     private void InitializeSkipPrompts()
     {
-        _skipButton = new Button { Content = "跳过片头", HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(24, 24, 28, 200), Visibility = Visibility.Collapsed };
+        _skipButton = new Button { Style = (Style)PlayerRoot.Resources["SkipHudButton"], Content = "跳过片头", HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(24, 24, 28, 200), Visibility = Visibility.Collapsed };
         _skipButton.Click += (_, _) => PerformSkip();
         PlayerRoot.Children.Add(_skipButton);
     }

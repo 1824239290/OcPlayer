@@ -27,6 +27,16 @@
                 <Setter Property="CornerRadius" Value="4" />
                 <Setter Property="BorderThickness" Value="0" />
             </Style>
+            <Style x:Key="SkipHudButton" TargetType="Button" BasedOn="{StaticResource HudCapsuleButton}">
+                <Setter Property="Width" Value="Auto" />
+                <Setter Property="Padding" Value="12,0" />
+                <Setter Property="Background" Value="#6B181C22" />
+                <Setter Property="BorderBrush" Value="#24FFFFFF" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Foreground" Value="White" />
+                <Setter Property="FontSize" Value="14" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+            </Style>
             <Style x:Key="HudSlider" TargetType="Slider" BasedOn="{StaticResource DefaultSliderStyle}">
                 <Setter Property="Foreground" Value="White" />
             </Style>
