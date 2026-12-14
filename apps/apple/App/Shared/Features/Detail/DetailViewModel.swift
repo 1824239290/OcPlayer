@@ -603,6 +603,18 @@ final class DetailViewModel {
             isLoading = false
             scheduleDetailReloadAfterCancellation()
             return
+        } catch where MediaFailure.isNotFound(error) {
+            // 条目已在服务端删除：清空旧缓存展示，给出明确提示并同步首页。
+            detail = nil
+            seasons = []
+            episodes = []
+            episodesBySeason = [:]
+            cachedContentFetchedAt = nil
+            staleNotice = nil
+            loadError = "该内容在服务器上已不存在或已被删除。"
+            isLoading = false
+            Task { await app.loadHome() }
+            return
         } catch let e as JellyfinError {
             failure = e
             if cached == nil { loadError = e.errorDescription }

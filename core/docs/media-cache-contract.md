@@ -26,6 +26,8 @@ existing integer-second representation. Payload version remains 1.
 | `cache.posterCandidates` | `limit` | cached movie/series rows with primary image tags |
 | `cache.updatePlayState` | `itemId`, `state`, optional fallback `item`, `now` | `{state,newerRecord}` |
 | `cache.recordPlaybackProgress` | `item`, `positionSeconds`, optional `durationSeconds`, `now` | `{state,newerRecord}` |
+| `cache.confirmProgress` | `itemId`, optional `recordedAt`, `now` | boolean; confirms an unconfirmed local progress record |
+| `cache.removeItem` | `itemId` | null; removes item, progress, file info, TMDB link and rail/page entries for the tenant |
 | `cache.saveLibraries` | `libraries`, `now` | null; atomically replaces the tenant's complete library list |
 | `cache.libraries` | — | cached library rows in stored position order |
 | `cache.saveRail` | `rail`, `items`, `now` | null |

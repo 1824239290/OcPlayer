@@ -258,7 +258,15 @@ extension MediaRepository {
         case "commitPage":
             pages[try R.required(args.descriptor)] = .init(value: try R.required(args.pageContent), fetchedAt: now())
         case "fetchItem":
-            return try R.flowJSON(try await server.item(R.required(args.itemID)))
+            let itemID = try R.required(args.itemID)
+            do {
+                return try R.flowJSON(try await server.item(itemID))
+            } catch {
+                if MediaFailure.isNotFound(error) {
+                    await removeItem(itemID: itemID)
+                }
+                throw error
+            }
         case "rememberItem":
             rememberItems(try R.required(args.items))
         case "commitItemDetail", "commitEpisodeDetail":

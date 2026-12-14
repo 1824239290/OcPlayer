@@ -8,6 +8,7 @@ namespace OcPlayer.Windows.Services;
 internal sealed partial class MediaServer
 {
     internal string ProgressTenant => Profile.Id + ":" + Profile.UserId;
+    public string[] LastSupplementedResumeIds { get; private set; } = [];
 
     // Use the same SQLite reconciliation as MetadataKit: late replies remain
     // protected until a later request confirms the final local position.
@@ -15,17 +16,34 @@ internal sealed partial class MediaServer
     {
         async Task<JsonElement> Merge(JsonElement[] items, string? rail = null) => PlaybackSession.Require(
             await core.CallAsync("cache.saveItems", new { tenantId = ProgressTenant, items, rail, requestStartedAt = started,
-                now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000d }, token));
+                now = (DateTimeOffset.UtcNow - DateTimeOffset.UnixEpoch).TotalSeconds }, token));
+        void TrackSupplemented(JsonElement[] incoming, JsonElement merged)
+        {
+            var incomingIds = incoming.Select(x => String(x, "id")).Where(id => id.Length > 0).ToHashSet(StringComparer.Ordinal);
+            LastSupplementedResumeIds = merged.ValueKind == JsonValueKind.Array
+                ? merged.EnumerateArray().Select(x => String(x, "id")).Where(id => id.Length > 0 && !incomingIds.Contains(id)).Distinct(StringComparer.Ordinal).ToArray()
+                : [];
+        }
         if (method == "browse.detail") return (await Merge([data]))[0].Clone();
         if (method is "browse.episodes" or "browse.seasons" or "browse.latest" or "browse.resume" or "browse.nextUp" or "browse.random")
-            return await Merge(data.EnumerateArray().ToArray(), method is "browse.resume" ? "resume" : null);
+        {
+            var raw = data.EnumerateArray().ToArray();
+            var merged = await Merge(raw, method is "browse.resume" ? "resume" : null);
+            if (method == "browse.resume") TrackSupplemented(raw, merged);
+            return merged;
+        }
         if (method == "browse.home")
         {
             var node = JsonNode.Parse(data.GetRawText())!.AsObject();
             foreach (var rail in new[] { "latest", "resume", "nextUp" })
                 if (!(data.TryGetProperty("failures", out var failures) && failures.ValueKind == JsonValueKind.Object && failures.TryGetProperty(rail, out _))
                     && data.TryGetProperty(rail, out var items) && items.ValueKind == JsonValueKind.Array)
-                    node[rail] = JsonNode.Parse((await Merge(items.EnumerateArray().ToArray(), rail)).GetRawText());
+                {
+                    var raw = items.EnumerateArray().ToArray();
+                    var merged = await Merge(raw, rail);
+                    if (rail == "resume") TrackSupplemented(raw, merged);
+                    node[rail] = JsonNode.Parse(merged.GetRawText());
+                }
             return JsonSerializer.SerializeToElement(node);
         }
         if ((method is "browse.library" or "browse.similar") && data.TryGetProperty("items", out var rows))
@@ -91,5 +109,48 @@ internal sealed partial class MediaServer
             return record.ValueKind == JsonValueKind.Object && record.GetProperty("completed").GetBoolean();
         });
         NextUp.RemoveAll(x => Resume.Any(y => y.Id == x.Id));
+    }
+
+    public async Task PurgeDeletedItem(string itemId, CancellationToken token = default)
+    {
+        if (string.IsNullOrWhiteSpace(itemId)) return;
+        PlaybackSession.Require(await core.CallAsync("cache.removeItem", new { tenantId = ProgressTenant, itemId }, token));
+        Resume.RemoveAll(x => x.Id == itemId);
+        NextUp.RemoveAll(x => x.Id == itemId);
+        Latest.RemoveAll(x => x.Id == itemId);
+        _cache.Delete("detail:" + itemId + ":");
+        if (HomeUpdatedAt is not null)
+            await _cache.SaveAsync("home", new HomeSnapshot(Libraries.ToArray(), Latest.ToArray(), Resume.ToArray(), NextUp.ToArray()), CacheRevision);
+    }
+
+    public async Task<string[]> VerifySupplementedResume(CancellationToken token = default)
+    {
+        var ids = LastSupplementedResumeIds.Take(16).ToArray();
+        LastSupplementedResumeIds = [];
+        if (ids.Length == 0) return [];
+        using var slots = new SemaphoreSlim(2);
+        var notFound = new System.Collections.Concurrent.ConcurrentBag<string>();
+        await Task.WhenAll(ids.Select(async id =>
+        {
+            await slots.WaitAsync(token);
+            try
+            {
+                _ = await Request("browse.detail", new { itemId = id }, token);
+            }
+            catch (ServerNotFoundException)
+            {
+                notFound.Add(id);
+            }
+            catch (ServerConnectionException) { /* Offline or transient error: keep local record until next refresh. */ }
+            finally { slots.Release(); }
+        }));
+        var removed = notFound.Distinct(StringComparer.Ordinal).ToArray();
+        foreach (var id in removed)
+        {
+            await PurgeDeletedItem(id, token);
+            AppDiagnostics.Write("info", "继续观看条目在服务端已不存在（404），已自动移除：" + id);
+        }
+        if (removed.Length > 0) RefreshCachedProgress();
+        return removed;
     }
 }

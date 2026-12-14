@@ -957,7 +957,8 @@ extension AppModel {
             context: context,
             requestID: request.id,
             resumeSeconds: resumeSeconds,
-            profileID: server.profile.id
+            profileID: server.profile.id,
+            onStoppedConfirmed: metadata.makePlaybackProgressConfirmer()
         ) { [weak self] event in
             guard let self, self.activePlaybackIdentity == identity,
                   event.requestID == identity.requestID else { return }

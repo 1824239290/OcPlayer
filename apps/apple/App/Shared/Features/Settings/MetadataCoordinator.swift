@@ -132,6 +132,10 @@ final class MetadataCoordinator {
         await currentRepository()?.refreshHome()
     }
 
+    func verifySupplementedResume() async -> [MediaItem.ID] {
+        await currentRepository()?.verifySupplementedResume() ?? []
+    }
+
     func cachedItem(itemID: MediaItem.ID) async -> MediaSnapshot<MediaItem>? {
         await currentRepository()?.cachedItem(itemID: itemID)
     }
@@ -228,6 +232,21 @@ final class MetadataCoordinator {
         }
         pendingPlaybackProgressWrite = write
         return write
+    }
+
+    /// 捕获当前播放所属的服务器与仓储；当远端 `Stopped` 上报确认 2xx 后，
+    /// 排在末次本地写回之后确认该条目的本地进度保护。
+    func makePlaybackProgressConfirmer() -> (@MainActor @Sendable (MediaItem.ID) async -> Void)? {
+        guard let server = activeServer else { return nil }
+        let originRepository = repository
+        let readiness = setupTask
+        return { [weak self] itemID in
+            guard let self else { return }
+            await self.pendingPlaybackProgressWrite?.value
+            await readiness?.value
+            let origin = originRepository ?? MediaRepository(server: server, store: self.store)
+            await origin.confirmPlaybackProgress(itemID: itemID)
+        }
     }
 
     @discardableResult

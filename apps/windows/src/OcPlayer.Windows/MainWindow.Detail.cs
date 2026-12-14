@@ -61,6 +61,21 @@ public sealed partial class MainWindow
                 await RefreshDetailExtras(server, input, media, revision, token, generation, trace);
             }
             catch (OperationCanceledException) { trace.Stage("cancelled"); }
+            catch (ServerNotFoundException ex)
+            {
+                if (generation != _loadGeneration || _closing) return;
+                trace.Stage("not-found");
+                Notify(ex.Message);
+                if (cached is not null)
+                {
+                    ClearDetailPages();
+                    Navigate(_detailOrigin);
+                }
+                else if (_model.Route == "home")
+                {
+                    RefreshHomePage();
+                }
+            }
             catch (Exception ex)
             {
                 if (generation != _loadGeneration || _closing) return;

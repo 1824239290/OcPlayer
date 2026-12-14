@@ -67,6 +67,16 @@ extension JellyfinServer {
         context: PlaybackSessionContext,
         positionSeconds: Double
     ) async {
+        _ = await reportPlaybackStoppedWithConfirmation(
+            context: context,
+            positionSeconds: positionSeconds
+        )
+    }
+
+    public func reportPlaybackStoppedWithConfirmation(
+        context: PlaybackSessionContext,
+        positionSeconds: Double
+    ) async -> Bool {
         let body = PlaybackStopInfo(
             itemID: context.itemID,
             mediaSourceID: context.mediaSourceID,
@@ -75,8 +85,10 @@ extension JellyfinServer {
         )
         do {
             _ = try await client.send(Paths.reportPlaybackStopped(body))
+            return true
         } catch {
             NetworkLog.reportFailed("PlaybackStopped item=\(context.itemID)", error: error)
+            return false
         }
     }
 }

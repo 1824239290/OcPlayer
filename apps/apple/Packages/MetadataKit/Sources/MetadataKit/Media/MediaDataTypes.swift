@@ -56,6 +56,17 @@ public struct MediaFailure: Sendable, Equatable {
             isConnectivity = false
         }
     }
+
+    /// HTTP 404（含 Rust Core 映射码 2004）：说明该条目在服务端已不存在或已被删除。
+    public static func isNotFound(_ error: any Error) -> Bool {
+        if let jellyfin = error as? JellyfinError, case .http(404) = jellyfin.kind {
+            return true
+        }
+        if let rust = error as? RustCoreMediaServerError, rust.code == 2004 {
+            return true
+        }
+        return false
+    }
 }
 
 public struct MediaLoadPart<Value: Sendable>: Sendable {

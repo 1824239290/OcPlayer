@@ -130,6 +130,7 @@ internal static partial class Program
         private readonly CancellationTokenSource _stop = new();
         public string Url { get; }
         public bool FailNext, FailPlayback, FailDetail;
+        public HashSet<string> DeletedIds { get; } = new(StringComparer.Ordinal);
         public double EpisodePosition;
         public bool EpisodePlayed;
         private TaskCompletionSource? _episodeGate;
@@ -187,7 +188,16 @@ internal static partial class Program
                     _episodesStarted.TrySetResult();
                     if (_episodeGate is { } gate) await gate.Task.WaitAsync(_stop.Token);
                 }
-                else if (path.EndsWith("/Items/e2")) body = Item("e2", "Episode", "s1", 2, EpisodePlayed, EpisodePosition);
+                else if (path.EndsWith("/Items/e2"))
+                {
+                    if (DeletedIds.Contains("e2")) { status = 404; body = new { error = "not found" }; }
+                    else body = Item("e2", "Episode", "s1", 2, EpisodePlayed, EpisodePosition);
+                }
+                else if (path.Contains("/Items/") && DeletedIds.Any(id => path.EndsWith("/Items/" + id, StringComparison.Ordinal)))
+                {
+                    status = 404;
+                    body = new { error = "not found" };
+                }
                 else if (path.EndsWith("/Similar"))
                 {
                     _similarStarted.TrySetResult();

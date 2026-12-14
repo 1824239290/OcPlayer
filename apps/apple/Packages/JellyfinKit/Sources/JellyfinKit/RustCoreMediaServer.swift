@@ -189,18 +189,25 @@ public final class RustCoreMediaServer: MediaServer, @unchecked Sendable {
     }
 
     public func reportPlaybackStopped(context: PlaybackSessionContext, positionSeconds: Double) async {
+        _ = await report("report.stopped", context: context, positionSeconds: positionSeconds, isPaused: false)
+    }
+
+    public func reportPlaybackStoppedWithConfirmation(context: PlaybackSessionContext, positionSeconds: Double) async -> Bool {
         await report("report.stopped", context: context, positionSeconds: positionSeconds, isPaused: false)
     }
 
-    private func report(_ method: String, context: PlaybackSessionContext, positionSeconds: Double, isPaused: Bool) async {
+    @discardableResult
+    private func report(_ method: String, context: PlaybackSessionContext, positionSeconds: Double, isPaused: Bool) async -> Bool {
         var args: [String: Any] = ["itemId": context.itemID, "positionSeconds": positionSeconds, "paused": isPaused]
         if let mediaSourceID = context.mediaSourceID { args["mediaSourceId"] = mediaSourceID }
         if let playSessionID = context.playSessionID { args["playSessionId"] = playSessionID }
         do {
             _ = try await responseAsync(method, args)
+            return true
         } catch {
             // Reporting has a nonthrowing host API; do not replay a possibly accepted POST.
             NSLog("Rust Core playback report failed (%@)", method)
+            return false
         }
     }
 

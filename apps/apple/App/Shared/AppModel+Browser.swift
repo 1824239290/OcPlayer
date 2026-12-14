@@ -226,6 +226,15 @@ extension AppModel {
             homeInitialLoadDone = true
         }
 
+        Task { [weak self] in
+            guard let self else { return }
+            let purged = await self.metadata.verifySupplementedResume()
+            guard !purged.isEmpty,
+                  self.sessionIsCurrent(generation, server: server),
+                  let cached = await self.metadata.cachedHome() else { return }
+            self.applyHomeContent(cached.value)
+        }
+
         let refreshedLibraries = refreshed.snapshot.value.libraries
         if refreshedLibraries.contains(where: { $0.primaryImageTag == nil }) {
             Task { [weak self] in

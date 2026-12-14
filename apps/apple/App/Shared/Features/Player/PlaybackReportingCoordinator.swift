@@ -64,7 +64,21 @@ final class PlaybackReportingCoordinator {
         let requestID: PlaybackRequest.ID
         let startTask: Task<Void, Never>
         let lateLifecycleReports: LateLifecycleReports
+        let onStoppedConfirmed: (@MainActor @Sendable (String) async -> Void)?
         let onTerminal: @MainActor @Sendable (TerminalEvent) -> Void
+    }
+
+    private final class ConfirmationBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+
+        func set(_ confirmed: Bool) {
+            lock.withLock { value = confirmed }
+        }
+
+        var confirmed: Bool {
+            lock.withLock { value }
+        }
     }
 
     private final class LateLifecycleReports: @unchecked Sendable {
@@ -236,6 +250,7 @@ final class PlaybackReportingCoordinator {
         requestID: PlaybackRequest.ID,
         resumeSeconds: Double?,
         profileID: String? = nil,
+        onStoppedConfirmed: (@MainActor @Sendable (String) async -> Void)? = nil,
         onTerminal: @escaping @MainActor @Sendable (TerminalEvent) -> Void
     ) {
         // Keep the coordinator correct even when a caller starts a new request
@@ -264,6 +279,7 @@ final class PlaybackReportingCoordinator {
             requestID: requestID,
             startTask: startTask,
             lateLifecycleReports: lateLifecycleReports,
+            onStoppedConfirmed: onStoppedConfirmed,
             onTerminal: onTerminal
         )
         session = activeSession
@@ -437,11 +453,13 @@ final class PlaybackReportingCoordinator {
             await session.startTask.value
             await precedingLifecycle?.value
             let lateLifecycleReports = session.lateLifecycleReports.snapshot()
+            let stopConfirmation = ConfirmationBox()
             let lateStop = await Self.performWithTimeout {
-                await session.reporter.reportPlaybackStopped(
+                let confirmed = await session.reporter.reportPlaybackStoppedWithConfirmation(
                     context: session.context,
                     positionSeconds: positionSeconds
                 )
+                stopConfirmation.set(confirmed)
             }
             guard let self else { return }
             if !lateLifecycleReports.isEmpty || lateStop != nil {
@@ -451,13 +469,24 @@ final class PlaybackReportingCoordinator {
                     }
                     await lateStop?.value
                     guard self?.pendingLateReportRepairs[reportKey]?.generation == session.generation else { return }
+                    let confirmed: Bool
                     if !lateLifecycleReports.isEmpty {
-                        await session.reporter.reportPlaybackStopped(context: session.context, positionSeconds: positionSeconds)
+                        confirmed = await session.reporter.reportPlaybackStoppedWithConfirmation(
+                            context: session.context,
+                            positionSeconds: positionSeconds
+                        )
+                    } else {
+                        confirmed = stopConfirmation.confirmed
                     }
                     guard let self, self.pendingLateReportRepairs[reportKey]?.generation == session.generation else { return }
                     self.pendingLateReportRepairs[reportKey] = nil
+                    if confirmed {
+                        await session.onStoppedConfirmed?(session.context.itemID)
+                    }
                 }
                 self.pendingLateReportRepairs[reportKey] = (session.generation, repair)
+            } else if stopConfirmation.confirmed {
+                await session.onStoppedConfirmed?(session.context.itemID)
             }
             guard self.stoppedReportGeneration == stopGeneration else { return }
             self.lastCompletedStoppedRequestID = session.requestID
