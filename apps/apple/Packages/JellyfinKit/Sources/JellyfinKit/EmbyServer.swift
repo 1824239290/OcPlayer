@@ -699,24 +699,31 @@ public struct EmbyServer: CoreTransportServer {
     }
 
     public func reportPlaybackStopped(context: PlaybackSessionContext, positionSeconds: Double) async {
+        _ = await reportPlaybackStoppedWithConfirmation(context: context, positionSeconds: positionSeconds)
+    }
+
+    public func reportPlaybackStoppedWithConfirmation(context: PlaybackSessionContext, positionSeconds: Double) async -> Bool {
         let body = EmbyPlaybackStopBody(
             itemID: context.itemID,
             mediaSourceID: context.mediaSourceID,
             playSessionID: resolvedPlaySessionID(context),
             positionTicks: Self.ticks(positionSeconds)
         )
-        await report(path: "/Sessions/Playing/Stopped", body: body, what: "PlaybackStopped item=\(context.itemID)")
+        return await report(path: "/Sessions/Playing/Stopped", body: body, what: "PlaybackStopped item=\(context.itemID)")
     }
 
     /// 上报是尽力而为：失败不影响播放（本地文件 / 离线时静默跳过），只留一条 warning。
     ///
     /// 刻意**不解析响应体**：这几个端点有的回 204 无 body，去解一个空 body 会把
     /// 一次成功的上报报成失败。
-    private func report(path: String, body: any Encodable, what: String) async {
+    @discardableResult
+    private func report(path: String, body: any Encodable, what: String) async -> Bool {
         do {
             _ = try await session.requestData(path, method: "POST", body: body)
+            return true
         } catch {
             NetworkLog.reportFailed(what, error: error)
+            return false
         }
     }
 

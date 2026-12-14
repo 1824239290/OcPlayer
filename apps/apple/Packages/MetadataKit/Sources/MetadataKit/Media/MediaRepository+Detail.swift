@@ -41,7 +41,15 @@ extension MediaRepository {
                 kind: "item", now: now(), itemID: itemID))
         }
         let requestStartedAt = now()
-        let remote = try await server.item(itemID)
+        let remote: MediaItem
+        do {
+            remote = try await server.item(itemID)
+        } catch {
+            if MediaFailure.isNotFound(error) {
+                await removeItem(itemID: itemID)
+            }
+            throw error
+        }
         let item = await saveIncomingItems([remote], requestStartedAt: requestStartedAt)[0]
         rememberItems([item])
         if var detail = details[itemID]?.value {

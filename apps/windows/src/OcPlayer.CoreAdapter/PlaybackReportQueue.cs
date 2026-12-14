@@ -31,7 +31,7 @@ public sealed class PlaybackReportQueue(Func<string, object, Task> send, TimeSpa
         }
     }
 
-    public void Enqueue(string method, object arguments)
+    public void Enqueue(string method, object arguments, Func<Task>? onConfirmed = null)
     {
         var preceding = Completed;
         var key = _key;
@@ -41,9 +41,12 @@ public sealed class PlaybackReportQueue(Func<string, object, Task> send, TimeSpa
         {
             await preceding.ConfigureAwait(false);
             var work = Send(method, arguments, key, generation);
-            try { await work.WaitAsync(_timeout).ConfigureAwait(false); }
+            var timedOut = false;
+            var succeeded = false;
+            try { succeeded = await work.WaitAsync(_timeout).ConfigureAwait(false); }
             catch (TimeoutException)
             {
+                timedOut = true;
                 lock (_late)
                 {
                     if (!_late.TryGetValue(key, out var reports)) _late[key] = reports = [];
@@ -54,7 +57,12 @@ public sealed class PlaybackReportQueue(Func<string, object, Task> send, TimeSpa
             if (method != "report.stopped") return;
             Task[] pending;
             lock (_late) pending = _late.GetValueOrDefault(key)?.ToArray() ?? [];
-            if (pending.Length == 0) return;
+            if (pending.Length == 0)
+            {
+                if (!timedOut && succeeded && onConfirmed is not null)
+                    await onConfirmed().ConfigureAwait(false);
+                return;
+            }
             var previousRepair = RepairsCompleted;
             var repair = Repair();
             lock (_late) _repairs[key] = repair;
@@ -64,14 +72,20 @@ public sealed class PlaybackReportQueue(Func<string, object, Task> send, TimeSpa
                 await Task.WhenAll(pending).ConfigureAwait(false);
                 lock (_generations)
                     if (_generations.GetValueOrDefault(key) != generation) return;
-                await Send("report.stopped", arguments, key, generation).ConfigureAwait(false);
+                var repaired = await Send("report.stopped", arguments, key, generation).ConfigureAwait(false);
                 lock (_late)
                     if (_late.TryGetValue(key, out var reports)) reports.RemoveAll(pending.Contains);
+                if (repaired && onConfirmed is not null)
+                {
+                    lock (_generations)
+                        if (_generations.GetValueOrDefault(key) != generation) return;
+                    await onConfirmed().ConfigureAwait(false);
+                }
             }
         }
     }
 
-    private async Task Send(string method, object arguments, string key, long generation)
+    private async Task<bool> Send(string method, object arguments, string key, long generation)
     {
         try
         {
@@ -79,7 +93,8 @@ public sealed class PlaybackReportQueue(Func<string, object, Task> send, TimeSpa
             if (method is "report.start" or "report.stopped")
                 lock (_generations)
                     if (_generations.GetValueOrDefault(key) < generation) _generations[key] = generation;
+            return true;
         }
-        catch (Exception ex) { Failed?.Invoke(method + " 失败：" + ex.Message); }
+        catch (Exception ex) { Failed?.Invoke(method + " 失败：" + ex.Message); return false; }
     }
 }

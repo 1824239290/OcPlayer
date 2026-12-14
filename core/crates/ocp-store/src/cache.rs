@@ -173,6 +173,11 @@ fn save_local(
         params![tenant,id,record.recorded,record.confirmed,record.completed,serde_json::to_vec(&record.item)?])?;
     Ok(())
 }
+fn is_valid_resume_item(item: &Value) -> bool {
+    item["id"].as_str().is_some_and(|s| !s.is_empty())
+        && item["name"].as_str().is_some_and(|s| !s.is_empty())
+        && item["kind"].as_str().is_some_and(|s| !s.is_empty())
+}
 fn reconcile(
     db: &Connection,
     tenant: &str,
@@ -238,6 +243,7 @@ fn reconcile(
             .filter(|r| {
                 !r.completed
                     && r.protects(started)
+                    && is_valid_resume_item(&r.item)
                     && (r.item["playState"]["played"] == false || r.confirmed.is_none())
                     && r.item["playState"]["positionSeconds"]
                         .as_f64()
@@ -311,6 +317,7 @@ fn snapshot(db: &Connection, tenant: &str, name: &str) -> Result<Option<Value>, 
             .as_mut()
             .and_then(|r| r["payload"]["items"].as_array_mut())
         {
+            items.retain(is_valid_resume_item);
             filter_completed_resume(db, tenant, items)?;
         }
     }
@@ -407,11 +414,94 @@ fn dispatch(db: &Connection, method: &str, args: &Value) -> Result<Value, StoreE
         "cache.hasContent" => Ok(json!(db.query_row("SELECT 1 FROM item WHERE tenant_id=?1 LIMIT 1",[tenant],|r|r.get::<_,i64>(0)).optional()?.is_some())),
         "cache.saveItems" => {
             let items=array_arg(args,"items")?; let rail=args["rail"].as_str(); let time=now()?;
+            let server_ids: HashSet<String> = items.iter().filter_map(|i| i["id"].as_str().map(str::to_owned)).collect();
             let mut merged=reconcile(db,tenant,items,rail,time_arg(args,"requestStartedAt")?,time)?;
-            for item in &merged { upsert_item(db,tenant,item,time as i64,args["progressFresh"].as_bool().unwrap_or(true))?; }
+            for item in &merged {
+                if item["id"].as_str().is_some_and(|id| server_ids.contains(id)) {
+                    upsert_item(db,tenant,item,time as i64,args["progressFresh"].as_bool().unwrap_or(true))?;
+                }
+            }
             if rail==Some("resume") { filter_completed_resume(db,tenant,&mut merged)?; }
             if let Some(name)=rail { save_rail(db,tenant,name,&merged,time as i64)?; }
             Ok(json!(merged))
+        }
+        "cache.confirmProgress" => {
+            let id = str_arg(args, "itemId")?;
+            let time = now()?;
+            let recorded_bound = if args["recordedAt"].is_null() {
+                None
+            } else {
+                Some(time_arg(args, "recordedAt")?)
+            };
+            let existing: Option<(f64, Option<f64>)> = db
+                .query_row(
+                    "SELECT recorded_at,confirmed_at FROM local_progress WHERE tenant_id=?1 AND item_id=?2",
+                    params![tenant, id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let confirmed = match existing {
+                Some((recorded, None))
+                    if recorded_bound.is_none_or(|bound| recorded <= bound + 1e-6) =>
+                {
+                    db.execute(
+                        "UPDATE local_progress SET confirmed_at=?3 WHERE tenant_id=?1 AND item_id=?2 AND confirmed_at IS NULL",
+                        params![tenant, id, time],
+                    )? > 0
+                }
+                _ => false,
+            };
+            Ok(json!(confirmed))
+        }
+        "cache.removeItem" => {
+            let id = str_arg(args, "itemId")?;
+            for table in ["local_progress", "item", "media_file_info", "tmdb_link"] {
+                db.execute(
+                    &format!("DELETE FROM {table} WHERE tenant_id=?1 AND item_id=?2"),
+                    params![tenant, id],
+                )?;
+            }
+            let mut rail_stmt = db.prepare("SELECT rail,payload_version,payload FROM rail WHERE tenant_id=?1")?;
+            let rail_rows: Vec<(String, Value)> = rail_stmt
+                .query_map([tenant], |r| Ok(payload(r, 1, 2)?.map(|p| (r.get::<_, String>(0).unwrap_or_default(), p))))?
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .flatten()
+                .collect();
+            drop(rail_stmt);
+            for (rail_name, mut p) in rail_rows {
+                if let Some(items) = p["items"].as_array_mut() {
+                    let before = items.len();
+                    items.retain(|i| i["id"].as_str() != Some(id));
+                    if items.len() != before {
+                        db.execute(
+                            "UPDATE rail SET payload=?3 WHERE tenant_id=?1 AND rail=?2",
+                            params![tenant, rail_name, serde_json::to_vec(&p)?],
+                        )?;
+                    }
+                }
+            }
+            let mut page_stmt = db.prepare("SELECT rowid,payload_version,payload FROM page WHERE tenant_id=?1")?;
+            let page_rows: Vec<(i64, Value)> = page_stmt
+                .query_map([tenant], |r| Ok(payload(r, 1, 2)?.map(|p| (r.get::<_, i64>(0).unwrap_or_default(), p))))?
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .flatten()
+                .collect();
+            drop(page_stmt);
+            for (rowid, mut p) in page_rows {
+                if let Some(items) = p["items"].as_array_mut() {
+                    let before = items.len();
+                    items.retain(|i| i["id"].as_str() != Some(id));
+                    if items.len() != before {
+                        db.execute(
+                            "UPDATE page SET payload=?2 WHERE rowid=?1",
+                            params![rowid, serde_json::to_vec(&p)?],
+                        )?;
+                    }
+                }
+            }
+            Ok(Value::Null)
         }
         "cache.item" => Ok(load_item(db,tenant,str_arg(args,"itemId")?)?.unwrap_or(Value::Null)),
         "cache.items" => {
@@ -662,5 +752,134 @@ mod tests {
             store.cache_call("cache.item", &json!({"itemId":"one"})),
             Err(StoreError::InvalidRequest(_))
         ));
+    }
+
+    #[test]
+    fn legacy_incomplete_progress_never_pollutes_resume_or_item_table() {
+        let store = Store::open(":memory:").unwrap();
+        let legacy = json!({"id":"deleted-legacy","title":"Old Movie","runtimeSeconds":3000.0,"playState":{"played":false,"percentage":0.5,"positionSeconds":1500.0}});
+        store
+            .connection
+            .execute(
+                "INSERT INTO local_progress(tenant_id,item_id,recorded_at,confirmed_at,completed,payload_version,payload) VALUES('t','deleted-legacy',10.0,NULL,0,1,?1)",
+                [serde_json::to_vec(&legacy).unwrap()],
+            )
+            .unwrap();
+        let resumed = store
+            .cache_call(
+                "cache.saveItems",
+                &json!({"tenantId":"t","items":[],"rail":"resume","now":20.0,"requestStartedAt":15.0}),
+            )
+            .unwrap();
+        assert_eq!(resumed.as_array().unwrap().len(), 0);
+        assert_eq!(
+            store
+                .cache_call("cache.item", &json!({"tenantId":"t","itemId":"deleted-legacy"}))
+                .unwrap(),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn confirm_progress_and_remove_item_clean_up_stale_and_deleted_resume_entries() {
+        let store = Store::open(":memory:").unwrap();
+        let item = json!({"id":"short-watch","name":"Movie","kind":"movie","runtimeSeconds":5000.0,"playState":{"played":false,"percentage":0.0,"positionSeconds":0.0}});
+        store
+            .cache_call(
+                "cache.recordPlaybackProgress",
+                &json!({"tenantId":"t","item":item,"positionSeconds":10.0,"durationSeconds":5000.0,"now":10.0}),
+            )
+            .unwrap();
+        // Before confirmation, empty server resume supplements the local playback.
+        let before = store
+            .cache_call(
+                "cache.saveItems",
+                &json!({"tenantId":"t","items":[],"rail":"resume","now":15.0,"requestStartedAt":12.0}),
+            )
+            .unwrap();
+        assert_eq!(before.as_array().unwrap().len(), 1);
+        // An older recordedAt bound must not confirm a newer record.
+        assert_eq!(
+            store
+                .cache_call(
+                    "cache.confirmProgress",
+                    &json!({"tenantId":"t","itemId":"short-watch","recordedAt":5.0,"now":16.0}),
+                )
+                .unwrap(),
+            json!(false)
+        );
+        // Matching recordedAt confirms server receipt; a later empty resume no longer resurrects it.
+        assert_eq!(
+            store
+                .cache_call(
+                    "cache.confirmProgress",
+                    &json!({"tenantId":"t","itemId":"short-watch","recordedAt":10.0,"now":16.0}),
+                )
+                .unwrap(),
+            json!(true)
+        );
+        let after = store
+            .cache_call(
+                "cache.saveItems",
+                &json!({"tenantId":"t","items":[],"rail":"resume","now":25.0,"requestStartedAt":20.0}),
+            )
+            .unwrap();
+        assert!(after.as_array().unwrap().is_empty());
+
+        // Now test removeItem across item, local_progress, rail, page, file info, and tenant isolation.
+        let doomed = json!({"id":"doomed","name":"Deleted","kind":"movie","playState":{"played":false,"percentage":0.4,"positionSeconds":40.0}});
+        let keeper = json!({"id":"keeper","name":"Kept","kind":"movie","playState":{"played":false,"percentage":0.2,"positionSeconds":20.0}});
+        store
+            .cache_call(
+                "cache.saveItems",
+                &json!({"tenantId":"t","items":[doomed.clone(), keeper.clone()],"rail":"resume","now":30.0,"requestStartedAt":29.0}),
+            )
+            .unwrap();
+        store
+            .cache_call(
+                "cache.saveItems",
+                &json!({"tenantId":"other","items":[doomed.clone()],"rail":"resume","now":30.0,"requestStartedAt":29.0}),
+            )
+            .unwrap();
+        store
+            .cache_call(
+                "cache.recordPlaybackProgress",
+                &json!({"tenantId":"t","item":doomed,"positionSeconds":45.0,"durationSeconds":100.0,"now":31.0}),
+            )
+            .unwrap();
+        store
+            .cache_call(
+                "cache.savePage",
+                &json!({"tenantId":"t","key":{"parentID":"lib","kinds":"","sortKey":"","watchState":"","searchTerm":"","startIndex":0,"limit":50},"payload":{"items":[doomed, keeper],"totalRecordCount":2},"now":31.0}),
+            )
+            .unwrap();
+        store
+            .cache_call("cache.removeItem", &json!({"tenantId":"t","itemId":"doomed"}))
+            .unwrap();
+        assert!(store.progress("t", "doomed").unwrap().is_none());
+        assert_eq!(
+            store
+                .cache_call("cache.item", &json!({"tenantId":"t","itemId":"doomed"}))
+                .unwrap(),
+            Value::Null
+        );
+        let rail = store
+            .cache_call("cache.rail", &json!({"tenantId":"t","rail":"resume"}))
+            .unwrap();
+        assert_eq!(rail["payload"]["items"].as_array().unwrap().len(), 1);
+        assert_eq!(rail["payload"]["items"][0]["id"], "keeper");
+        let page = store
+            .cache_call(
+                "cache.page",
+                &json!({"tenantId":"t","key":{"parentID":"lib","kinds":"","sortKey":"","watchState":"","searchTerm":"","startIndex":0,"limit":50}}),
+            )
+            .unwrap();
+        assert_eq!(page["payload"]["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["payload"]["items"][0]["id"], "keeper");
+        // Other tenant remains untouched.
+        assert!(store
+            .cache_call("cache.item", &json!({"tenantId":"other","itemId":"doomed"}))
+            .unwrap()
+            .is_object());
     }
 }

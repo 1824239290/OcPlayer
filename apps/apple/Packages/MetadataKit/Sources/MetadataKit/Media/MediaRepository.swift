@@ -42,6 +42,7 @@ public actor MediaRepository {
     let now: @Sendable () -> Date
 
     var localProgress: [MediaItem.ID: LocalPlaybackProgress] = [:]
+    var lastSupplementedResumeIDs: [MediaItem.ID] = []
     private var nativeShutdown = false
     var isShutdown: Bool { rust?.shutdownState ?? nativeShutdown }
     let rust: RustMediaRepository?

@@ -75,6 +75,21 @@ public protocol PlaybackReporting: Sendable {
         isPaused: Bool
     ) async
     func reportPlaybackStopped(context: PlaybackSessionContext, positionSeconds: Double) async
+    func reportPlaybackStoppedWithConfirmation(
+        context: PlaybackSessionContext,
+        positionSeconds: Double
+    ) async -> Bool
+}
+
+public extension PlaybackReporting {
+    /// 默认不自动声明确认，避免未区分成功/失败的旧测试替身或自定义实现误确认本地进度。
+    func reportPlaybackStoppedWithConfirmation(
+        context: PlaybackSessionContext,
+        positionSeconds: Double
+    ) async -> Bool {
+        await reportPlaybackStopped(context: context, positionSeconds: positionSeconds)
+        return false
+    }
 }
 
 /// 一台已登录媒体服务器的能力面：浏览、详情、图片、播放协商与进度上报。

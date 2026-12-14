@@ -58,8 +58,82 @@ internal static partial class Program
         Assert(ReferenceEquals(PlaybackSession.GetReportQueue(core), PlaybackSession.GetReportQueue(core)),
             "recreated player sessions share one ordered report queue for the same Core client");
         await VerifyPlaybackReportQueue();
+        await VerifyDeletedAndConfirmedResume(core, fixture, server, profile);
         VerifyNativeServerProgress(core, server, profile);
         Evidence.Add(new { stage = "playback-progress", cacheAliases = 2, sharedReconciliation = true });
+    }
+
+    private static async Task VerifyDeletedAndConfirmedResume(OcpCoreClient core, BrowsingFixture fixture, MediaServer server, ServerProfile profile)
+    {
+        // 1. Legacy progress.save payloads without name/kind must never appear as ghost cards in Resume.
+        PlaybackSession.Require(core.Call("progress.save", new
+        {
+            tenantId = server.ProgressTenant,
+            itemId = "legacy-deleted",
+            positionSeconds = 1200d,
+            durationSeconds = 3000d,
+            completed = false,
+            played = false,
+            item = new { id = "legacy-deleted", title = "Legacy Deleted Movie" }
+        }));
+        await server.Refresh(default);
+        Assert(server.Resume.All(x => x.Id != "legacy-deleted"),
+            "legacy incomplete local_progress records must not be resurrected into continue-watching");
+
+        // 2. Deleted items with valid local_progress are auto-purged by VerifySupplementedResume when server returns 404.
+        var deletedMovie = new DemoMedia("deleted-movie", "Deleted Movie", "", "", "", "", "", Kind: "movie", DurationSeconds: 100);
+        await server.CacheDetail(deletedMovie, deletedMovie, server.CacheRevision);
+        PlaybackSession.Require(core.Call("cache.recordPlaybackProgress", new
+        {
+            tenantId = server.ProgressTenant,
+            item = new { id = "deleted-movie", name = "Deleted Movie", kind = "movie" },
+            positionSeconds = 45d,
+            durationSeconds = 100d,
+            now = (DateTimeOffset.UtcNow - DateTimeOffset.UnixEpoch).TotalSeconds
+        }));
+        fixture.DeletedIds.Add("deleted-movie");
+        await server.Refresh(default);
+        Assert(server.LastSupplementedResumeIds.Contains("deleted-movie"),
+            "refresh tracks locally supplemented resume items missing from server response");
+        var purged = await server.VerifySupplementedResume(default);
+        Assert(purged.Contains("deleted-movie") && server.Resume.All(x => x.Id != "deleted-movie"),
+            "404 verification purges deleted items from continue-watching and SQLite");
+        Assert(await server.CachedDetail(deletedMovie) is null,
+            "404 purge also removes stale detail cache");
+
+        // 3. Clicking a cached deleted item throws ServerNotFoundException instead of silently returning stale cache.
+        await server.CacheDetail(deletedMovie, deletedMovie, server.CacheRevision);
+        var threwNotFound = false;
+        try { _ = await server.Detail(deletedMovie, default); }
+        catch (ServerNotFoundException) { threwNotFound = true; }
+        Assert(threwNotFound && await server.CachedDetail(deletedMovie) is null,
+            "404 on detail throws ServerNotFoundException and clears stale detail cache instead of falling back");
+
+        // 4. Confirming playback report releases protection for short watches omitted by server resume.
+        var shortRecordedAt = (DateTimeOffset.UtcNow - DateTimeOffset.UnixEpoch).TotalSeconds;
+        PlaybackSession.Require(core.Call("cache.recordPlaybackProgress", new
+        {
+            tenantId = server.ProgressTenant,
+            item = new { id = "short-watch", name = "Short Watch", kind = "movie" },
+            positionSeconds = 10d,
+            durationSeconds = 5000d,
+            now = shortRecordedAt
+        }));
+        await server.Refresh(default);
+        Assert(server.Resume.Any(x => x.Id == "short-watch"),
+            "unconfirmed short watch is supplemented before server stop confirmation");
+        PlaybackSession.Require(core.Call("cache.confirmProgress", new
+        {
+            tenantId = server.ProgressTenant,
+            itemId = "short-watch",
+            recordedAt = shortRecordedAt,
+            now = shortRecordedAt + 0.0001
+        }));
+        await Task.Delay(5);
+        await server.Refresh(default);
+        Assert(server.Resume.All(x => x.Id != "short-watch"),
+            "confirmed short watch is not resurrected when server omits it from resume");
+        fixture.DeletedIds.Remove("deleted-movie");
     }
 
     private static void VerifyNativeServerProgress(OcpCoreClient core, MediaServer server, ServerProfile profile)
@@ -107,17 +181,25 @@ internal static partial class Program
             if (method == "report.stopped") Interlocked.Increment(ref stops);
         }, TimeSpan.FromMilliseconds(30));
         queue.Failed += message => { lock (errors) errors.Add(message); };
+        var confirmations = 0;
         queue.Begin("server:user:movie");
         queue.Enqueue("report.start", 0);
         queue.Enqueue("report.progress", 12);
-        queue.Enqueue("report.stopped", 95);
+        queue.Enqueue("report.stopped", 95, () => { Interlocked.Increment(ref confirmations); return Task.CompletedTask; });
         await queue.Completed.WaitAsync(TimeSpan.FromSeconds(3));
-        Assert(position == 95 && stops == 1 && errors.Count == 1,
-            "a noncooperative progress report times out without blocking final stopped reporting");
+        Assert(position == 95 && stops == 1 && errors.Count == 1 && confirmations == 0,
+            "a noncooperative progress report times out without blocking final stopped reporting or confirming early");
         release.SetResult();
         await queue.RepairsCompleted.WaitAsync(TimeSpan.FromSeconds(3));
-        Assert(position == 95 && stops == 2,
-            "late progress is repaired by another stopped report at the final position");
+        Assert(position == 95 && stops == 2 && confirmations == 1,
+            "late progress is repaired by another stopped report at the final position and then confirmed");
+
+        var failedConfirmations = 0;
+        var failingQueue = new PlaybackReportQueue((_, _) => throw new InvalidOperationException("offline"), TimeSpan.FromMilliseconds(30));
+        failingQueue.Begin("offline-item");
+        failingQueue.Enqueue("report.stopped", 42, () => { Interlocked.Increment(ref failedConfirmations); return Task.CompletedTask; });
+        await failingQueue.Completed.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert(failedConfirmations == 0, "failed stop reporting must not confirm local progress");
 
         var failedOpenReport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         stops = 0;

@@ -178,6 +178,115 @@ extension MediaRepository {
         }
     }
 
+    /// 服务端明确接收停止上报（HTTP 2xx）后，解除本地进度未确认锁。
+    /// 与 `recordFinalPlaybackProgress` 一致，允许在原会话 shutdown 后完成对原租户的确认。
+    public func confirmPlaybackProgress(
+        itemID: MediaItem.ID,
+        recordedAt: Date? = nil
+    ) async {
+        let timestamp = now()
+        if let rust {
+            do {
+                let _: RustMediaRepository.Confirmed = try rust.progress(
+                    "confirm",
+                    RustMediaRepository.Confirm(itemID: itemID, recordedAt: recordedAt, now: timestamp))
+            } catch {
+                RustMediaRepository.report(error)
+            }
+        } else if var current = localProgress[itemID], current.confirmedAt == nil {
+            if recordedAt == nil || current.recordedAt.timeIntervalSince1970 <= (recordedAt?.timeIntervalSince1970 ?? 0) + 1e-6 {
+                current.confirmedAt = timestamp
+                localProgress[itemID] = current
+            }
+        }
+        if let store {
+            do {
+                _ = try await store.confirmProgress(
+                    itemID: itemID, tenant: tenant, recordedAt: recordedAt, now: timestamp)
+            } catch {
+                MetadataLog.logger.warning("播放进度确认写入失败", fields: ["error": .string("\(error)")])
+            }
+        }
+    }
+
+    /// 服务端明确返回 404（条目已删除）时，同步清理内存投影、磁盘缓存与本地进度保护。
+    public func removeItem(itemID: MediaItem.ID) async {
+        lastSupplementedResumeIDs.removeAll { $0 == itemID }
+        if let rust {
+            do {
+                let _: RustMediaRepository.Removed = try rust.progress(
+                    "removeItem",
+                    RustMediaRepository.RemoveItem(itemID: itemID))
+            } catch {
+                RustMediaRepository.report(error)
+            }
+        } else {
+            localProgress.removeValue(forKey: itemID)
+            items[itemID] = nil
+            details[itemID] = nil
+            for (key, entry) in details.allValues {
+                var content = entry.value
+                let before = content.episodes.count
+                content.episodes.removeAll { $0.id == itemID }
+                if content.episodes.count != before {
+                    details[key] = MemoryEntry(value: content, fetchedAt: entry.fetchedAt)
+                }
+            }
+            for (key, entry) in episodeLists.allValues {
+                var episodes = entry.value
+                let before = episodes.count
+                episodes.removeAll { $0.id == itemID }
+                if episodes.count != before {
+                    episodeLists[key] = MemoryEntry(value: episodes, fetchedAt: entry.fetchedAt)
+                }
+            }
+            for (descriptor, entry) in pages.allValues {
+                var content = entry.value
+                let before = content.items.count
+                content.items.removeAll { $0.id == itemID }
+                if content.items.count != before {
+                    pages[descriptor] = MemoryEntry(value: content, fetchedAt: entry.fetchedAt)
+                }
+            }
+            if let entry = homeEntry {
+                var content = entry.value
+                let resumeBefore = content.resume.count
+                let nextUpBefore = content.nextUp.count
+                let latestBefore = content.latest.count
+                content.resume.removeAll { $0.id == itemID }
+                content.nextUp.removeAll { $0.id == itemID }
+                content.latest.removeAll { $0.id == itemID }
+                if content.resume.count != resumeBefore
+                    || content.nextUp.count != nextUpBefore
+                    || content.latest.count != latestBefore {
+                    homeEntry = MemoryEntry(value: content, fetchedAt: entry.fetchedAt)
+                }
+            }
+        }
+        await persist { try await $0.removeItem(itemID, tenant: tenant) }
+    }
+
+    /// 校验上次首页刷新中仅由本地补回的继续观看条目：
+    /// 若服务端返回 404，自动从本地缓存与进度保护中清理并返回已移除 ID。
+    public func verifySupplementedResume() async -> [MediaItem.ID] {
+        guard !isShutdown else { return [] }
+        let ids = Array(lastSupplementedResumeIDs.prefix(16))
+        lastSupplementedResumeIDs = []
+        guard !ids.isEmpty else { return [] }
+        var purged: [MediaItem.ID] = []
+        for id in ids {
+            guard !isShutdown, !Task.isCancelled else { break }
+            do {
+                _ = try await refreshItem(itemID: id)
+            } catch where MediaFailure.isNotFound(error) {
+                purged.append(id)
+            } catch {
+                // 离线或瞬态错误保留本地记录，下次刷新再校验。
+            }
+        }
+        return purged
+    }
+
     static func updating(
         _ items: [MediaItem],
         itemID: MediaItem.ID,

@@ -47,6 +47,21 @@ internal sealed class BrowserCache(ServerProfile profile)
     public void Save<T>(string key, T value, long? revision = null)
         => SaveCore(key, value, revision);
 
+    public void Delete(string key)
+    {
+        var path = FileName(key);
+        try
+        {
+            var state = CacheFiles.For(ServerDirectory);
+            lock (state.Gate)
+            {
+                AppPaths.RejectReparsePoints(path, DirectoryPath);
+                if (File.Exists(path)) File.Delete(path);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { System.Diagnostics.Debug.WriteLine(ex.Message); }
+    }
+
     private void SaveCore<T>(string key, T value, long? revision, long? sequence = null)
     {
         var path = FileName(key);

@@ -95,11 +95,12 @@ public actor MetadataStore {
 
         guard !items.isEmpty || rail != nil else { return items }
         let timestamp = Int64(now.timeIntervalSince1970)
+        let incomingIDs = Set(items.map(\.id))
         return try database.write { db in
             var merged = try Self.reconcileIncomingItems(
                 db, items: items, rail: rail, tenant: tenant,
                 requestStartedAt: requestStartedAt, now: now)
-            for item in merged {
+            for item in merged where incomingIDs.contains(item.id) {
                 guard let payload = PayloadCodec.encode(item) else { continue }
                 try Self.upsertItem(db, item: item, payload: payload, tenant: tenant,
                                     timestamp: timestamp, progressFresh: progressFresh)
@@ -838,6 +839,86 @@ public actor MetadataStore {
                 arguments: [excess])
             try Self.compactEvictedProgress(db)
             return excess
+        }
+    }
+
+    /// 服务端明确接收停止上报后，解除未确认的本地进度锁，保留确认边界。
+    @discardableResult
+    public func confirmProgress(
+        itemID: MediaItem.ID,
+        tenant: TenantID,
+        recordedAt: Date? = nil,
+        now: Date = Date()
+    ) throws -> Bool {
+        if let rust {
+            return try rust.confirmProgress(itemID: itemID, tenant: tenant, recordedAt: recordedAt, now: now)
+        }
+        return try database.write { db in
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT recorded_at, confirmed_at FROM local_progress
+                WHERE tenant_id = ? AND item_id = ?
+                """, arguments: [tenant.rawValue, itemID]),
+                  (row["confirmed_at"] as Double?) == nil else {
+                return false
+            }
+            let storedRecorded = row["recorded_at"] as Double
+            if let recordedAt, storedRecorded > recordedAt.timeIntervalSince1970 + 1e-6 {
+                return false
+            }
+            try db.execute(sql: """
+                UPDATE local_progress SET confirmed_at = ?
+                WHERE tenant_id = ? AND item_id = ? AND confirmed_at IS NULL
+                """, arguments: [now.timeIntervalSince1970, tenant.rawValue, itemID])
+            return db.changesCount > 0
+        }
+    }
+
+    /// 条目在服务端确认不存在（404）时，从本地缓存与进度保护中彻底移除。
+    public func removeItem(_ itemID: MediaItem.ID, tenant: TenantID) throws {
+        if let rust {
+            try rust.write("removeItem", ["tenantId": tenant.rawValue, "itemId": itemID])
+            return
+        }
+        try database.write { db in
+            for table in ["local_progress", "item", "media_file_info", "tmdb_link"] {
+                try db.execute(
+                    sql: "DELETE FROM \(table) WHERE tenant_id = ? AND item_id = ?",
+                    arguments: [tenant.rawValue, itemID])
+            }
+            let railRows = try Row.fetchAll(db, sql: """
+                SELECT rail, payload_version, payload FROM rail WHERE tenant_id = ?
+                """, arguments: [tenant.rawValue])
+            for row in railRows {
+                guard let railName = row["rail"] as String?,
+                      let data = row["payload"] as Data?,
+                      var snapshot = PayloadCodec.decode(
+                        RailSnapshot.self, from: data, storedVersion: row["payload_version"])
+                else { continue }
+                let before = snapshot.items.count
+                snapshot.items.removeAll { $0.id == itemID }
+                if snapshot.items.count != before, let encoded = PayloadCodec.encode(snapshot) {
+                    try db.execute(
+                        sql: "UPDATE rail SET payload = ? WHERE tenant_id = ? AND rail = ?",
+                        arguments: [encoded, tenant.rawValue, railName])
+                }
+            }
+            let pageRows = try Row.fetchAll(db, sql: """
+                SELECT rowid, payload_version, payload FROM page WHERE tenant_id = ?
+                """, arguments: [tenant.rawValue])
+            for row in pageRows {
+                guard let rowid = row["rowid"] as Int64?,
+                      let data = row["payload"] as Data?,
+                      var snapshot = PayloadCodec.decode(
+                        PageSnapshot.self, from: data, storedVersion: row["payload_version"])
+                else { continue }
+                let before = snapshot.items.count
+                snapshot.items.removeAll { $0.id == itemID }
+                if snapshot.items.count != before, let encoded = PayloadCodec.encode(snapshot) {
+                    try db.execute(
+                        sql: "UPDATE page SET payload = ? WHERE rowid = ?",
+                        arguments: [encoded, rowid])
+                }
+            }
         }
     }
 

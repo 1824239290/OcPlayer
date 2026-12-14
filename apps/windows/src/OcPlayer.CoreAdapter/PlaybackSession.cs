@@ -115,7 +115,7 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         _hasVideoTrack = true;
         _ready = _ended = _failed = false;
         Playing = false;
-        PositionSeconds = DurationSeconds = _lastSave = 0;
+        PositionSeconds = DurationSeconds = _lastSave = _lastRecordedAt = 0;
         _renderClock.SetRunning(false, ClockSeconds);
         _renderClock.Reset(0, ClockSeconds);
         Tracks = default;
@@ -422,22 +422,28 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
     }
 
     private double _lastProgressTimestamp;
+    private double _lastRecordedAt;
+    private static double UnixSecondsNow() => (DateTimeOffset.UtcNow - DateTimeOffset.UnixEpoch).TotalSeconds;
     private static string ProgressMethod(PlaybackSource source) => source.FileLibrarySourceId is not null
         ? "library.progress.record" : source.Report is not null ? "cache.recordPlaybackProgress" : "progress.save";
     private object ProgressArguments(PlaybackSource source)
     {
         if (source.FileLibrarySourceId is { } sourceId)
         {
-            _lastProgressTimestamp = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000d, _lastProgressTimestamp + .000001);
+            _lastProgressTimestamp = Math.Max(UnixSecondsNow(), _lastProgressTimestamp + .000001);
             return new { sourceId, itemId = source.Id, positionSeconds = PositionSeconds,
                 durationSeconds = DurationSeconds > 0 ? (double?)DurationSeconds : null,
                 completed = _ended, played = _ended, recordedAt = _lastProgressTimestamp };
         }
         if (source.Report is not null)
+        {
+            _lastProgressTimestamp = Math.Max(UnixSecondsNow(), _lastProgressTimestamp + .000001);
+            _lastRecordedAt = _lastProgressTimestamp;
             return new { tenantId = source.TenantId, item = new { id = source.Id, name = source.Title,
                     kind = source.Metadata?.IsMovie == true ? "movie" : "episode" },
                 positionSeconds = PositionSeconds, durationSeconds = DurationSeconds > 0 ? (double?)DurationSeconds : null,
-                now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000d };
+                now = _lastRecordedAt };
+        }
         return new { tenantId = source.TenantId, itemId = source.Id,
             positionSeconds = PositionSeconds, durationSeconds = DurationSeconds > 0 ? (double?)DurationSeconds : null,
             completed = _ended, played = _ended,
@@ -484,12 +490,31 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
 
     private void QueueReport(string method)
     {
-        if (_source?.Report is not { } report) return;
+        if (_source is not { Report: { } report } source) return;
         var arguments = new { profile = report.Profile, itemId = report.ItemId, mediaSourceId = report.MediaSourceId,
             playSessionId = report.PlaySessionId, positionSeconds = PositionSeconds, paused = !Playing, playMethod = "DirectPlay" };
+        var tenantId = source.TenantId;
+        var itemId = report.ItemId;
+        var recordedAt = _lastRecordedAt;
+        Func<Task>? onConfirmed = method == "report.stopped"
+            ? () => ConfirmStoppedProgress(core, tenantId, itemId, recordedAt)
+            : null;
         // Preserve start/progress/stop ordering without blocking the render thread.
-        _reports!.Enqueue(method, arguments);
+        _reports!.Enqueue(method, arguments, onConfirmed);
         ReportingCompleted = Task.WhenAll(ReportingCompleted, _reports.Completed);
+    }
+
+    private static async Task ConfirmStoppedProgress(OcpCoreClient client, string tenantId, string itemId, double recordedAt)
+    {
+        try
+        {
+            var confirmedAt = UnixSecondsNow();
+            object arguments = recordedAt > 0
+                ? new { tenantId, itemId, recordedAt, now = confirmedAt }
+                : new { tenantId, itemId, now = confirmedAt };
+            _ = await client.CallAsync("cache.confirmProgress", arguments).ConfigureAwait(false);
+        }
+        catch { /* Best-effort confirmation; next server reconciliation still observes progress. */ }
     }
 
     internal static PlaybackReportQueue GetReportQueue(OcpCoreClient client) => ReportQueues.GetValue(client,

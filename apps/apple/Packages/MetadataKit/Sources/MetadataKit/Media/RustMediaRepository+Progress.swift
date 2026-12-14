@@ -76,6 +76,20 @@ extension RustMediaRepository {
         var newerRecord: Newer?
         var now: Date
     }
+    struct Confirm: Encodable {
+        var itemID: String
+        var recordedAt: Date?
+        var now: Date
+    }
+    struct Confirmed: Decodable {
+        var confirmed: Bool
+    }
+    struct RemoveItem: Encodable {
+        var itemID: String
+    }
+    struct Removed: Decodable {
+        var removed: Bool
+    }
 }
 
 extension MediaRepository {

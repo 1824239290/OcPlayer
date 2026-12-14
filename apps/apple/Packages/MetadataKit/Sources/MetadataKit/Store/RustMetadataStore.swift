@@ -104,6 +104,13 @@ final class RustMetadataStore: Sendable {
     )
   }
 
+  func confirmProgress(itemID: String, tenant: TenantID, recordedAt: Date?, now: Date) throws -> Bool {
+    var a = args(tenant, now: now)
+    a["itemId"] = itemID
+    if let recordedAt { a["recordedAt"] = recordedAt.timeIntervalSince1970 }
+    return try call("confirmProgress", a).decode(Bool.self)
+  }
+
   func libraries(tenant: TenantID) throws -> [CachedLibrary] {
     try call("libraries", args(tenant)).decode([RustCacheRow<MediaLibrary>].self).compactMap {
       $0.library()

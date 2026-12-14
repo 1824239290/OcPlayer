@@ -15,10 +15,20 @@ extension MediaRepository {
             }
         }
         if let rust {
-            do { return try rust.progress("incoming", RustMediaRepository.Incoming(
-                incoming: incoming, merged: merged, rail: rail,
-                requestStartedAt: requestStartedAt, now: now())) }
-            catch { RustMediaRepository.report(error); return merged }
+            let result: [MediaItem]
+            do {
+                result = try rust.progress("incoming", RustMediaRepository.Incoming(
+                    incoming: incoming, merged: merged, rail: rail,
+                    requestStartedAt: requestStartedAt, now: now()))
+            } catch {
+                RustMediaRepository.report(error)
+                result = merged
+            }
+            if rail == "resume" {
+                let incomingIDs = Set(incoming.map(\.id))
+                lastSupplementedResumeIDs = result.map(\.id).filter { !incomingIDs.contains($0) }
+            }
+            return result
         }
         // await 落库期间也可能刚退出播放；再次合并当前 actor 的末次进度。
         for remote in incoming {
@@ -31,10 +41,13 @@ extension MediaRepository {
         }
         merged = mergingLocalProgress(merged, requestStartedAt: requestStartedAt)
         if rail == "resume" {
+            let incomingIDs = Set(incoming.map(\.id))
             merged.removeAll { localProgress[$0.id]?.completed == true }
             let ids = Set(merged.map(\.id))
             let missing = localProgress.values.filter {
-                !$0.completed && $0.protects(requestStartedAt: requestStartedAt) && !ids.contains($0.item.id)
+                !$0.completed && $0.protects(requestStartedAt: requestStartedAt)
+                    && MetadataStore.isValidResumeItem($0.item)
+                    && !ids.contains($0.item.id)
                     && ($0.item.playState?.played == false || $0.confirmedAt == nil)
                     && ($0.item.playState?.positionSeconds ?? 0) > 0
             }.sorted { $0.recordedAt > $1.recordedAt }
@@ -43,6 +56,7 @@ extension MediaRepository {
                 item.playState = progress.item.playState
                 merged.append(item)
             }
+            lastSupplementedResumeIDs = merged.map(\.id).filter { !incomingIDs.contains($0) }
         }
         return merged
     }

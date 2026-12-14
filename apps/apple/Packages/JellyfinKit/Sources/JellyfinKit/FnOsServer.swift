@@ -245,4 +245,8 @@ public final class FnOsServer: CoreTransportServer, @unchecked Sendable {
     public func reportPlaybackStopped(context: PlaybackSessionContext, positionSeconds: Double) async {
         await coreFacade?.reportPlaybackStopped(context: context, positionSeconds: positionSeconds)
     }
+
+    public func reportPlaybackStoppedWithConfirmation(context: PlaybackSessionContext, positionSeconds: Double) async -> Bool {
+        await coreFacade?.reportPlaybackStoppedWithConfirmation(context: context, positionSeconds: positionSeconds) ?? false
+    }
 }

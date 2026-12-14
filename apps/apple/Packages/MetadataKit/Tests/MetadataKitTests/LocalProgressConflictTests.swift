@@ -234,4 +234,43 @@ final class LocalProgressConflictTests: XCTestCase {
             XCTAssertEqual(episodes.first?.playState?.positionSeconds, 42)
         }
     }
+
+    func testNotFoundPurgesDeletedItemAndVerifySupplementedResumeCleansStaleEntries() async throws {
+        for disk in [false, true] {
+            let dir = try TemporaryDirectory(); defer { dir.cleanUp() }
+            let server = StubMediaServer()
+            let store = disk ? try MetadataCache.open(at: dir.url) : nil
+            let repository = MediaRepository(server: server, store: store)
+            await repository.recordFinalPlaybackProgress(item: item(0, name: "Deleted"), positionSeconds: 42, durationSeconds: 100)
+            server.resumeResult = .success([])
+            let home = await repository.refreshHome()
+            XCTAssertEqual(home.snapshot.value.resume.map(\.id), ["item"])
+
+            server.itemResult = .failure(JellyfinError(.http(status: 404)))
+            let purged = await repository.verifySupplementedResume()
+            XCTAssertEqual(purged, ["item"], "404 校验应自动移除服务端已删除的续播条目；disk=\(disk)")
+            let after = await repository.refreshHome()
+            XCTAssertTrue(after.snapshot.value.resume.isEmpty, "清理后刷新首页不应再复活已删除条目；disk=\(disk)")
+            let cached = await repository.cachedItem(itemID: "item")
+            XCTAssertNil(cached, "404 清理应同步移除条目缓存；disk=\(disk)")
+        }
+    }
+
+    func testConfirmPlaybackProgressReleasesProtectionForShortWatches() async throws {
+        for disk in [false, true] {
+            let dir = try TemporaryDirectory(); defer { dir.cleanUp() }
+            let server = StubMediaServer()
+            var clock = Date(timeIntervalSince1970: 100)
+            let store = disk ? try MetadataCache.open(at: dir.url) : nil
+            let repository = MediaRepository(server: server, store: store, now: { clock })
+            await repository.recordFinalPlaybackProgress(
+                item: item(0, name: "Short"), positionSeconds: 10, durationSeconds: 5_000, recordedAt: clock)
+            clock = Date(timeIntervalSince1970: 105)
+            await repository.confirmPlaybackProgress(itemID: "item", recordedAt: Date(timeIntervalSince1970: 100))
+            clock = Date(timeIntervalSince1970: 110)
+            server.resumeResult = .success([])
+            let home = await repository.refreshHome()
+            XCTAssertTrue(home.snapshot.value.resume.isEmpty, "服务端确认收到停止上报后，未入续播的短时观看不应滞留首页；disk=\(disk)")
+        }
+    }
 }

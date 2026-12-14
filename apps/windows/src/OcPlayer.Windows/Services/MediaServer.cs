@@ -23,6 +23,7 @@ internal sealed record MediaLibrary(string Id, string Name, string Artwork, stri
 }
 internal class ServerConnectionException(string message) : InvalidOperationException(message);
 internal sealed class ServerAuthenticationException(string message) : ServerConnectionException(message);
+internal sealed class ServerNotFoundException(string message) : ServerConnectionException(message);
 internal sealed record EndpointStatus(string Address, long? LatencyMs, string? Error = null);
 
 internal sealed partial class MediaServer(OcpCoreClient core, ServerProfile profile)
@@ -48,7 +49,7 @@ internal sealed partial class MediaServer(OcpCoreClient core, ServerProfile prof
         address = NormalizeAddress(address);
         var candidate = new ServerProfile(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(address))), kind, address,
             UserAgent: RuntimeSettings.Current.EffectiveUserAgent);
-        var info = Require(await client.CallJSONAsync("server.probe", JsonSerializer.Serialize(new { profile = candidate }, JsonOptions), token), token);
+        var info = Require(await client.CallJSONAsync("server.probe", JsonSerializer.Serialize(new { profile = candidate }, JsonOptions), token), token, "server.probe");
         var product = NullableString(info, "productName") ?? "";
         var detectedKind = product.Contains("fnOS", StringComparison.OrdinalIgnoreCase) || product.Contains("TrimMedia", StringComparison.OrdinalIgnoreCase)
             ? "fnos"
@@ -263,14 +264,14 @@ internal sealed partial class MediaServer(OcpCoreClient core, ServerProfile prof
         if (string.IsNullOrWhiteSpace(username)) throw new ArgumentException("请输入用户名。");
         var profile = new ServerProfile(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(address))), kind, address);
         var arguments = JsonSerializer.Serialize(new { profile, username, password }, JsonOptions);
-        var data = Require(await core.CallJSONAsync("server.login", arguments, token), token);
+        var data = Require(await core.CallJSONAsync("server.login", arguments, token), token, "server.login");
         var userId = data.GetProperty("userId").GetString();
         return profile with { Id = profile.Id + ":" + userId, Token = data.GetProperty("token").GetString(), UserId = userId, UserName = NullableString(data, "userName") ?? username };
     }
 
     public async Task<JsonElement> Request(string method, object? arguments = null, CancellationToken token = default)
     {
-        var started = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000d;
+        var started = (DateTimeOffset.UtcNow - DateTimeOffset.UnixEpoch).TotalSeconds;
         if (Profile.PinnedAddress is null && Profile.AllAddresses.Length > 1 && DateTimeOffset.UtcNow - _lastEndpointCheck > TimeSpan.FromMinutes(1))
             await SelectEndpoint(token);
         var node = arguments is null
@@ -290,17 +291,21 @@ internal sealed partial class MediaServer(OcpCoreClient core, ServerProfile prof
             }
         }
         if (!response.Ok && response.Code == 2001 && !string.IsNullOrEmpty(Profile.Token)) AuthenticationExpired?.Invoke(this);
-        var result = Require(response, token);
+        var result = Require(response, token, method);
         if ((method is "server.markPlayed" or "server.markUnplayed") && result.TryGetProperty("playState", out var state))
             PlaybackSession.Require(await core.CallAsync("cache.updatePlayState", new { tenantId = ProgressTenant,
-                itemId = node["itemId"]!.GetValue<string>(), state, now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000d }, token));
+                itemId = node["itemId"]!.GetValue<string>(), state, now = (DateTimeOffset.UtcNow - DateTimeOffset.UnixEpoch).TotalSeconds }, token));
         return await ReconcileResponse(method, result, started, token);
     }
 
-    private static JsonElement Require(OcpResponse response, CancellationToken token)
+    private static JsonElement Require(OcpResponse response, CancellationToken token, string? method = null)
     {
         token.ThrowIfCancellationRequested();
         if (response.Ok) return response.Data;
+        var isEndpointDiscovery = method is "server.probe" or "server.login" or "server.loginQuickConnect"
+            or "server.quickConnect.initiate" or "server.quickConnect.state" or "server.quickConnect.wait";
+        if (response.Code == 2004 && !isEndpointDiscovery)
+            throw new ServerNotFoundException("该内容在服务器上已不存在或已被删除。");
         var message = response.Code switch
         {
             2001 or 2003 => "账号验证失败，请检查用户名、密码和账号权限。",
@@ -448,7 +453,13 @@ internal sealed partial class MediaServer(OcpCoreClient core, ServerProfile prof
             if (cacheResult) await _cache.SaveAsync(key, value, cacheRevision);
             return value;
         }
-        catch (ServerConnectionException ex) when (ex is not ServerAuthenticationException)
+        catch (ServerNotFoundException)
+        {
+            await PurgeDeletedItem(media.Id, CancellationToken.None);
+            AppDiagnostics.Write("info", "详情请求返回 404，条目已在服务端删除并清理本地缓存：" + media.Id);
+            throw;
+        }
+        catch (ServerConnectionException ex) when (ex is not ServerAuthenticationException and not ServerNotFoundException)
         {
             if (await CachedDetail(media, seasonId, token) is { } cached)
             {

@@ -47,13 +47,17 @@ extension MetadataStore {
         }
     }
 
+    static func isValidResumeItem(_ item: MediaItem) -> Bool {
+        !item.id.isEmpty && !item.name.isEmpty
+    }
+
     static func filteringCompletedResume(
         _ db: Database, items: [MediaItem], tenant: TenantID
     ) throws -> [MediaItem] {
         let completed = Set(try String.fetchAll(db, sql: """
             SELECT item_id FROM local_progress WHERE tenant_id = ? AND completed = 1
             """, arguments: [tenant.rawValue]))
-        return items.filter { !completed.contains($0.id) }
+        return items.filter { isValidResumeItem($0) && !completed.contains($0.id) }
     }
 }
 
@@ -214,6 +218,7 @@ extension MetadataStore {
             var ids = Set(merged.map(\.id))
             let missing = pending.values.filter {
                 !$0.completed && $0.protects(requestStartedAt: requestStartedAt)
+                    && Self.isValidResumeItem($0.item)
                     && ($0.item.playState?.played == false || $0.confirmedAt == nil)
                     && ($0.item.playState?.positionSeconds ?? 0) > 0 && !ids.contains($0.item.id)
             }.sorted { $0.recordedAt > $1.recordedAt }

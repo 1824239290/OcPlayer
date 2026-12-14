@@ -491,6 +491,7 @@ public sealed partial class MainWindow : Window
             if (!Current()) return;
             ApplyPlaybackProgress(server);
             trace.Stage("home-refreshed");
+            _ = VerifySupplementedResumeInBackground(server, token);
         }
         async Task Detail()
         {
@@ -897,10 +898,23 @@ public sealed partial class MainWindow : Window
                 _model.ServerItems = server.Latest; RefreshHomePage();
             }
             await server.Refresh(token); if (generation != _loadGeneration) return; _model.ServerItems = server.Latest; _cachedPages.Clear(); UpdateServerLabel(); await LoadNavigationAvatar(); _ambient.Update(true);
+            _ = VerifySupplementedResumeInBackground(server, token);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { if (generation == _loadGeneration) { server.HomeRefreshFailed("刷新失败：" + ex.Message); Notify(server.HomeWarning!); } }
         finally { if (generation == _loadGeneration) { _model.HomeLoading = false; RefreshHomePage(); } }
+    }
+    private async Task VerifySupplementedResumeInBackground(MediaServer server, CancellationToken token)
+    {
+        if (server.LastSupplementedResumeIds.Length == 0) return;
+        try
+        {
+            var purged = await server.VerifySupplementedResume(token);
+            if (purged.Length > 0 && !_closing && ReferenceEquals(App.Core?.Server, server))
+                RefreshHomePage();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { AppDiagnostics.Write("debug", "校验本地补回续播条目失败：" + ex.Message); }
     }
     private void RefreshHomePage() { if (_model.Route == "home") _transitions.Show(_pages.Home(), PageTransitionKind.None); }
     private string? _libraryQueryKey;

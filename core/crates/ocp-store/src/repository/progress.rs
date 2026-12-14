@@ -121,6 +121,19 @@ fn playback_state(position: f64, duration: Option<f64>, played: bool, previous: 
     }
     result
 }
+fn is_valid_resume_item(item: &Value) -> bool {
+    item["id"].as_str().is_some_and(|s| !s.is_empty())
+        && item["name"].as_str().is_some_and(|s| !s.is_empty())
+        && item["kind"].as_str().is_some_and(|s| !s.is_empty())
+}
+fn remove_matching(items: &mut Value, item_id: &str) -> bool {
+    if let Some(items) = items.as_array_mut() {
+        let before = items.len();
+        items.retain(|i| id(i).map(|v| v != item_id).unwrap_or(true));
+        return items.len() != before;
+    }
+    false
+}
 fn update_first(items: &mut Value, item_id: &str, state: &Value) -> bool {
     if let Some(items) = items.as_array_mut() {
         if let Some(item) = items
@@ -368,6 +381,7 @@ pub(super) fn call(repo: &mut Repository, method: &str, args: &Value) -> Result<
                     .filter(|p| {
                         !p.completed
                             && p.protects(started)
+                            && is_valid_resume_item(&p.item)
                             && !ids.contains(&id(&p.item).unwrap())
                             && (p.item["playState"]["played"] == false || p.confirmed_at.is_none())
                             && p.item["playState"]["positionSeconds"]
@@ -531,6 +545,64 @@ pub(super) fn call(repo: &mut Repository, method: &str, args: &Value) -> Result<
                 );
             }
             apply(repo, v["itemID"].as_str().unwrap(), &v["state"], false, now)
+        }
+        "confirm" => {
+            let item_id = id(&json!({"id":v["itemID"]}))?;
+            let now = clock(&v, "now")?;
+            let recorded_bound = if v["recordedAt"].is_null() {
+                None
+            } else {
+                Some(clock(&v, "recordedAt")?)
+            };
+            let confirmed = if let Some(record) = repo.progress.records.get_mut(&item_id) {
+                if record.confirmed_at.is_none()
+                    && recorded_bound.is_none_or(|bound| record.recorded_at <= bound + 1e-6)
+                {
+                    record.confirmed_at = Some(now);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            Ok(json!({"confirmed":confirmed}))
+        }
+        "removeItem" => {
+            let item_id = id(&json!({"id":v["itemID"]}))?;
+            let raw_id = v["itemID"].as_str().unwrap();
+            repo.progress.records.remove(&item_id);
+            if !repo.progress.shutdown {
+                validate_projections(repo)?;
+                let key = json!(raw_id);
+                put(repo, "items", &key, Value::Null);
+                put(repo, "details", &key, Value::Null);
+                for bucket in ["details", "episodes", "pages"] {
+                    let rows = repo.call("all", &json!({"bucket":bucket})).unwrap();
+                    for row in rows.as_array().unwrap() {
+                        let mut entry = row["entry"].clone();
+                        let items = match bucket {
+                            "details" => &mut entry["value"]["episodes"],
+                            "pages" => &mut entry["value"]["items"],
+                            _ => &mut entry["value"],
+                        };
+                        if remove_matching(items, &item_id) {
+                            put(repo, bucket, &row["key"], entry);
+                        }
+                    }
+                }
+                let mut entry = get(repo, "home", &json!("home"));
+                if entry.is_object() {
+                    let mut changed = false;
+                    for rail in ["resume", "nextUp", "latest"] {
+                        changed |= remove_matching(&mut entry["value"][rail], &item_id);
+                    }
+                    if changed {
+                        put(repo, "home", &json!("home"), entry);
+                    }
+                }
+            }
+            Ok(json!({"removed":true}))
         }
         _ => Err("unknown repository progress command".into()),
     }
@@ -789,5 +861,60 @@ mod tests {
                 assert_eq!(state["percentage"], json!(expected));
             }
         }
+    }
+    #[test]
+    fn confirm_and_remove_item_release_protection_and_scrub_all_projections() {
+        let mut r = Repository::default();
+        let receipt = begin(&mut r, item("movie", 0.0), 10.0, 10.0);
+        finish(&mut r, &receipt, receipt["state"].clone(), Value::Null);
+        let keeper = item("keeper", 20.0);
+        put(
+            &mut r,
+            "home",
+            &json!("home"),
+            json!({"value":{"libraries":[],"resume":[item("movie",10.0),keeper.clone()],"nextUp":[item("movie",10.0)],"latest":[item("movie",10.0),keeper.clone()]},"fetchedAt":11}),
+        );
+        put(
+            &mut r,
+            "details",
+            &json!("movie"),
+            json!({"value":{"item":item("movie",10.0),"episodes":[]},"fetchedAt":11}),
+        );
+        // Confirm respects recordedAt bound and releases protection for subsequent requests.
+        assert_eq!(
+            invoke(
+                &mut r,
+                "confirm",
+                json!({"itemID":"movie","recordedAt":5.0,"now":15.0})
+            )["confirmed"],
+            false
+        );
+        assert_eq!(
+            invoke(
+                &mut r,
+                "confirm",
+                json!({"itemID":"movie","recordedAt":10.0,"now":15.0})
+            )["confirmed"],
+            true
+        );
+        let after_confirm = invoke(
+            &mut r,
+            "incoming",
+            json!({"incoming":[],"merged":[],"rail":"resume","requestStartedAt":16.0,"now":17.0}),
+        );
+        assert_eq!(after_confirm, json!([]));
+
+        // removeItem strips progress record, items/details cache, and home rails.
+        assert_eq!(
+            invoke(&mut r, "removeItem", json!({"itemID":"movie"}))["removed"],
+            true
+        );
+        assert!(get(&mut r, "items", &json!("movie")).is_null());
+        assert!(get(&mut r, "details", &json!("movie")).is_null());
+        let home = get(&mut r, "home", &json!("home"));
+        assert_eq!(home["value"]["resume"].as_array().unwrap().len(), 1);
+        assert_eq!(home["value"]["resume"][0]["id"], "keeper");
+        assert!(home["value"]["nextUp"].as_array().unwrap().is_empty());
+        assert_eq!(home["value"]["latest"].as_array().unwrap().len(), 1);
     }
 }
