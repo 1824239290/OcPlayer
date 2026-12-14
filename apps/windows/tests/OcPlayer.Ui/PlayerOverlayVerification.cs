@@ -397,6 +397,7 @@ public sealed partial class MainWindow
             {
                 await Task.Delay(300);
                 var originalSize = AppWindow.Size;
+                var originalPosition = AppWindow.Position;
                 PresentPlayer(DemoCatalog.Movies[0]);
                 await Task.Delay(250);
                 var player = _player!;
@@ -427,6 +428,11 @@ public sealed partial class MainWindow
                     ReportDimensions(width, height);
                     await Task.Delay(300);
                     CheckSurface(width, height, "HUD visible");
+                    var workArea = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+                    Check(AppWindow.Position.X >= workArea.X && AppWindow.Position.Y >= workArea.Y
+                        && AppWindow.Position.X + AppWindow.Size.Width <= workArea.X + workArea.Width
+                        && AppWindow.Position.Y + AppWindow.Size.Height <= workArea.Y + workArea.Height,
+                        $"{width}x{height}: fitted playback window stays inside the display work area");
                     hud.Hide();
                     await Task.Delay(300);
                     CheckSurface(width, height, "HUD hidden");
@@ -451,7 +457,8 @@ public sealed partial class MainWindow
                 Check(AppWindow.Size == fullscreenSize, "Video metadata does not resize a fullscreen window");
                 DismissPlayer();
                 await Task.Delay(250);
-                Check(AppWindow.Presenter == presenter && AppWindow.Size == originalSize, "Leaving playback restores the original window size and presenter");
+                Check(AppWindow.Presenter == presenter && AppWindow.Size == originalSize && AppWindow.Position == originalPosition,
+                    "Leaving playback restores the original window size, position, and presenter");
                 File.WriteAllText(output, JsonSerializer.Serialize(new { passed = true, assertions, measurements }, new JsonSerializerOptions { WriteIndented = true, IncludeFields = true }));
             }
             catch (Exception error)

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using OcPlayer.CoreAdapter;
 using OcPlayer.Windows.Services;
+using Windows.Graphics;
 
 internal static partial class Program
 {
@@ -46,6 +47,55 @@ internal static partial class Program
             Assert(failure.Category == expected && failure.CanTryAlternateSource == alternate,
                 $"playback {expected} failures use the matching recovery route");
         }
+        VerifyPlaybackWindowGeometry();
+    }
+
+    private static void VerifyPlaybackWindowGeometry()
+    {
+        var workArea = new RectInt32(0, 0, 1920, 1032);
+        var original = new RectInt32(320, 140, 1280, 800);
+        var viewport = new SizeInt32(1264, 792);
+
+        var fit16x9 = PlaybackWindowGeometry.ComputeVideoFitBounds(original, viewport, workArea, 1920, 1080);
+        Assert(fit16x9.Width == 1280 && fit16x9.Height == 719 && fit16x9.X == 320 && Math.Abs((fit16x9.Y + fit16x9.Height / 2.0) - (original.Y + original.Height / 2.0)) <= 1,
+            "16:9 playback fit keeps the window centered around its pre-playback midpoint");
+
+        var fitPortrait = PlaybackWindowGeometry.ComputeVideoFitBounds(new RectInt32(1400, 500, 1280, 800), viewport, workArea, 1080, 1920);
+        Assert(fitPortrait.X >= workArea.X && fitPortrait.Y >= workArea.Y
+            && fitPortrait.X + fitPortrait.Width <= workArea.X + workArea.Width
+            && fitPortrait.Y + fitPortrait.Height <= workArea.Y + workArea.Height,
+            "portrait playback fit clamps smoothly inside the monitor work area");
+
+        var leftMonitor = new RectInt32(-1920, 0, 1920, 1040);
+        var secondaryOrigin = new RectInt32(-1600, 120, 1280, 800);
+        var fitSecondary = PlaybackWindowGeometry.ComputeVideoFitBounds(secondaryOrigin, viewport, leftMonitor, 2520, 1080);
+        Assert(fitSecondary.X >= leftMonitor.X && fitSecondary.X + fitSecondary.Width <= leftMonitor.X + leftMonitor.Width
+            && fitSecondary.Y >= leftMonitor.Y && fitSecondary.Y + fitSecondary.Height <= leftMonitor.Y + leftMonitor.Height,
+            "multi-monitor playback fit honors negative monitor work-area coordinates");
+
+        var untouchedRestore = PlaybackWindowGeometry.ComputeRestoreBounds(fit16x9, original, fit16x9, workArea);
+        Assert(untouchedRestore == original,
+            "leaving playback without dragging restores the exact pre-playback position and size");
+
+        var dragged = new RectInt32(600, 260, fit16x9.Width, fit16x9.Height);
+        var draggedRestore = PlaybackWindowGeometry.ComputeRestoreBounds(dragged, original, fit16x9, workArea);
+        Assert(draggedRestore.Width == original.Width && draggedRestore.Height == original.Height
+            && Math.Abs((draggedRestore.X + draggedRestore.Width / 2.0) - (dragged.X + dragged.Width / 2.0)) <= 1,
+            "leaving playback after dragging restores the original size centered at the new window location");
+
+        Assert(PlaybackWindowGeometry.EaseOutCubic(0) == 0 && PlaybackWindowGeometry.EaseOutCubic(1) == 1
+            && Math.Abs(PlaybackWindowGeometry.EaseOutCubic(0.5) - 0.875) < 1e-9,
+            "cubic ease-out curve matches expected endpoints and deceleration midpoint");
+
+        var mid = PlaybackWindowGeometry.Interpolate(original, fit16x9, 0.5);
+        Assert(PlaybackWindowGeometry.Interpolate(original, fit16x9, 0) == original
+            && PlaybackWindowGeometry.Interpolate(original, fit16x9, 1) == fit16x9
+            && mid.Height < original.Height && mid.Height > fit16x9.Height,
+            "rect interpolation moves smoothly between start and target bounds");
+
+        Assert(!PlaybackWindowGeometry.HasExternalBoundsChange(fit16x9, new RectInt32(fit16x9.X + 2, fit16x9.Y - 2, fit16x9.Width, fit16x9.Height))
+            && PlaybackWindowGeometry.HasExternalBoundsChange(fit16x9, new RectInt32(fit16x9.X + 24, fit16x9.Y, fit16x9.Width, fit16x9.Height)),
+            "external drag detection ignores minor DWM rounding while cancelling on real user moves");
     }
 
     private static void VerifySubtitleRemoval(PlaybackSession session, OcpCoreClient core, string directory)

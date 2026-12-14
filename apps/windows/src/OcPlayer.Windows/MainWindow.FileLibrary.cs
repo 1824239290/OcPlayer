@@ -162,7 +162,7 @@ public sealed partial class MainWindow
         _afterPlayback?.Cancel();
         var resume = retry ? _player?.PositionSeconds ?? 0 : 0;
         // A fresh native presenter lets us retire the old bridge only after destroy.
-        DismissPlayer(false);
+        DismissPlayer(false, restoreWindow: false);
         _playPrepare = new CancellationTokenSource(); var token = _playPrepare.Token;
         PresentPlayer(media); var observed = _player; _playingMedia = media; _playingEpisode = episode; _nextEpisode = null;
         PlaybackSource? source = null;

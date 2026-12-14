@@ -12,7 +12,13 @@ public sealed partial class MainWindow
     private DemoMedia? _playingMedia;
     private PlaybackSource? _playingSource;
     private int _playingEpisode, _sourceAttempt;
-    private SizeInt32? _sizeBeforePlayback;
+    private RectInt32? _boundsBeforePlayback;
+    private RectInt32? _lastFittedBounds;
+    private static readonly TimeSpan PlaybackFitResizeDuration = TimeSpan.FromMilliseconds(210);
+    private static readonly TimeSpan PlaybackCloseResizeDuration = TimeSpan.FromMilliseconds(210);
+    private static readonly TimeSpan PlaybackRestoreResizeDuration = TimeSpan.FromMilliseconds(180);
+    private static readonly TimeSpan PlaybackOverlayEnterDuration = TimeSpan.FromMilliseconds(150);
+    private static readonly TimeSpan PlaybackOverlayExitDuration = TimeSpan.FromMilliseconds(160);
     private sealed record NextEpisodeResult((DemoMedia Media, int Episode)? Next, bool Failed = false);
     private Task<NextEpisodeResult>? _nextEpisode;
     private async Task PrepareServerPlayback(DemoMedia media, int episode, MediaServer server, bool retry = false, bool alternate = false)
@@ -90,29 +96,31 @@ public sealed partial class MainWindow
         { _model.SelectedMedia = fileCandidate.Media; _model.SelectedEpisode = fileCandidate.Episode; await PrepareFilePlayback(fileCandidate.Media, fileCandidate.Episode); }
         else if (next is { } candidate && App.Core?.Server is { } server)
         { _model.SelectedMedia = candidate.Media; _model.SelectedEpisode = candidate.Episode; await PrepareServerPlayback(candidate.Media, candidate.Episode, server); }
-        else DismissPlayer();
+        else RequestDismissPlayer();
     }
     private static async Task SafeSync(Task task) { try { await task; } catch (Exception ex) { AppDiagnostics.Write("warning", "Bangumi 章节同步失败：" + ex.Message); } }
     private void Player_VideoDimensionsAvailable(uint width, uint height)
     {
-        if (width == 0 || height == 0 || _player is null || AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Restored } presenter) return;
+        if (width == 0 || height == 0 || _player is null || _dismissingPlayer || AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Restored } presenter) return;
         _player.UpdateLayout();
         var scale = _player.XamlRoot?.RasterizationScale ?? 1;
         var viewportWidth = (int)Math.Round(_player.ActualWidth * scale);
         var viewportHeight = (int)Math.Round(_player.ActualHeight * scale);
         if (viewportWidth <= 0 || viewportHeight <= 0) return;
-        var borderWidth = Math.Max(0, AppWindow.Size.Width - viewportWidth);
-        var borderHeight = Math.Max(0, AppWindow.Size.Height - viewportHeight);
+        var current = new RectInt32(AppWindow.Position.X, AppWindow.Position.Y, AppWindow.Size.Width, AppWindow.Size.Height);
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-        var aspect = (double)width / height;
-        var targetWidth = Math.Min(Math.Max(Math.Max(720, 360 * aspect), viewportWidth), Math.Max(1, area.Width * .9 - borderWidth));
-        var targetHeight = targetWidth / aspect;
-        var maxHeight = Math.Max(1, area.Height * .9 - borderHeight);
-        if (targetHeight > maxHeight) { targetHeight = maxHeight; targetWidth = targetHeight * aspect; }
-        var desiredWidth = Math.Max(1, (int)Math.Round(targetWidth)) + borderWidth;
-        var desiredHeight = Math.Max(1, (int)Math.Round(targetHeight)) + borderHeight;
-        if (presenter.PreferredMinimumHeight > desiredHeight) presenter.PreferredMinimumHeight = desiredHeight;
-        if (presenter.PreferredMinimumWidth > desiredWidth) presenter.PreferredMinimumWidth = desiredWidth;
-        AppWindow.Resize(new SizeInt32(desiredWidth, desiredHeight));
+        var target = PlaybackWindowGeometry.ComputeVideoFitBounds(current, new SizeInt32(viewportWidth, viewportHeight), area, width, height);
+        if (presenter.PreferredMinimumHeight > target.Height) presenter.PreferredMinimumHeight = target.Height;
+        if (presenter.PreferredMinimumWidth > target.Width) presenter.PreferredMinimumWidth = target.Width;
+        _windowBoundsAnimator.AnimateTo(
+            target,
+            PlaybackFitResizeDuration,
+            _uiSettings.AnimationsEnabled,
+            isRestoring: false,
+            onFinished: completed =>
+            {
+                if (completed && !_closing && _player is not null)
+                    _lastFittedBounds = new RectInt32(AppWindow.Position.X, AppWindow.Position.Y, AppWindow.Size.Width, AppWindow.Size.Height);
+            });
     }
 }
