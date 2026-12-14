@@ -256,18 +256,26 @@ final class LocalProgressConflictTests: XCTestCase {
         }
     }
 
+    private final class TestClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current: Date
+        init(_ initial: Date) { self.current = initial }
+        func set(_ value: Date) { lock.lock(); current = value; lock.unlock() }
+        func now() -> Date { lock.lock(); defer { lock.unlock() }; return current }
+    }
+
     func testConfirmPlaybackProgressReleasesProtectionForShortWatches() async throws {
         for disk in [false, true] {
             let dir = try TemporaryDirectory(); defer { dir.cleanUp() }
             let server = StubMediaServer()
-            var clock = Date(timeIntervalSince1970: 100)
+            let clock = TestClock(Date(timeIntervalSince1970: 100))
             let store = disk ? try MetadataCache.open(at: dir.url) : nil
-            let repository = MediaRepository(server: server, store: store, now: { clock })
+            let repository = MediaRepository(server: server, store: store, now: { clock.now() })
             await repository.recordFinalPlaybackProgress(
-                item: item(0, name: "Short"), positionSeconds: 10, durationSeconds: 5_000, recordedAt: clock)
-            clock = Date(timeIntervalSince1970: 105)
+                item: item(0, name: "Short"), positionSeconds: 10, durationSeconds: 5_000, recordedAt: clock.now())
+            clock.set(Date(timeIntervalSince1970: 105))
             await repository.confirmPlaybackProgress(itemID: "item", recordedAt: Date(timeIntervalSince1970: 100))
-            clock = Date(timeIntervalSince1970: 110)
+            clock.set(Date(timeIntervalSince1970: 110))
             server.resumeResult = .success([])
             let home = await repository.refreshHome()
             XCTAssertTrue(home.snapshot.value.resume.isEmpty, "服务端确认收到停止上报后，未入续播的短时观看不应滞留首页；disk=\(disk)")

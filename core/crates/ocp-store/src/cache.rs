@@ -774,7 +774,10 @@ mod tests {
         assert_eq!(resumed.as_array().unwrap().len(), 0);
         assert_eq!(
             store
-                .cache_call("cache.item", &json!({"tenantId":"t","itemId":"deleted-legacy"}))
+                .cache_call(
+                    "cache.item",
+                    &json!({"tenantId":"t","itemId":"deleted-legacy"})
+                )
                 .unwrap(),
             Value::Null
         );
@@ -854,7 +857,10 @@ mod tests {
             )
             .unwrap();
         store
-            .cache_call("cache.removeItem", &json!({"tenantId":"t","itemId":"doomed"}))
+            .cache_call(
+                "cache.removeItem",
+                &json!({"tenantId":"t","itemId":"doomed"}),
+            )
             .unwrap();
         assert!(store.progress("t", "doomed").unwrap().is_none());
         assert_eq!(
