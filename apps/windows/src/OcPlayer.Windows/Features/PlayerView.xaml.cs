@@ -25,7 +25,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private readonly Stopwatch _time = Stopwatch.StartNew();
     private PlaybackSession? _session;
     private SwapChainPanelHost? _surface;
-    private bool _playing = true, _scrubbing, _updating, _closed, _attached, _attachPending;
+    private bool _playing = true, _scrubbing, _updating, _closed, _closing, _attached, _attachPending;
     private EventHandler<object>? _attachRenderHandler;
     private EventHandler<RenderedEventArgs>? _attachRenderedHandler;
     private double _rate = 1, _lastDemoTick, _lastHudUpdate, _lastDurationShown = -1, _activeRenderUntil;
@@ -256,7 +256,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void QueueNativeAttach()
     {
-        if (_demoMode || _attached || _closed || _attachPending || !PlayerRoot.IsLoaded || App.Core is null
+        if (_demoMode || _attached || _closed || _closing || _attachPending || !PlayerRoot.IsLoaded || App.Core is null
             || (_source is null && _media.SourceUri is null)) return;
 
         _attachPending = true;
@@ -268,6 +268,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         CompositionTarget.Rendering -= AttachAfterFirstRender;
         _attachRenderHandler = null;
+        if (_closed || _closing)
+        {
+            _attachPending = false;
+            return;
+        }
         _attachRenderedHandler = AttachAfterPreparationRender;
         CompositionTarget.Rendered += _attachRenderedHandler;
     }
@@ -277,7 +282,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         CompositionTarget.Rendered -= AttachAfterPreparationRender;
         _attachRenderedHandler = null;
         _attachPending = false;
-        if (_closed || !PlayerRoot.IsLoaded || _attached || (_source is null && _media.SourceUri is null)) return;
+        if (_closed || _closing || !PlayerRoot.IsLoaded || _attached || (_source is null && _media.SourceUri is null)) return;
         AttachNative();
     }
 
@@ -479,6 +484,27 @@ public sealed partial class PlayerView : UserControl, IDisposable
         ToolTipService.SetToolTip(VolumeButton, (_muted || Volume.Value == 0) ? "音量 · 已静音" : $"音量 · {VolumeLabel.Text}%");
     }
     private void RequestClose() => CloseRequested?.Invoke(this, EventArgs.Empty);
+
+    internal void BeginClosingTransition()
+    {
+        if (_closed || _closing) return;
+        _closing = true;
+        IsHitTestVisible = false;
+        EndFastForward();
+        _singleTap.Stop();
+        _activeMenu?.Hide();
+        VolumeFlyout.Hide();
+        if (_playing)
+        {
+            Run(() =>
+            {
+                if (_session is not null) { _session.SetPlaying(false); _playing = _session.Playing; }
+                else _playing = false;
+            });
+            UpdatePlayIcon();
+        }
+        KeepRenderingActive(0.5);
+    }
     private void SetPlaying(bool playing)
     {
         _viewingRecorder?.ResetClock();
@@ -524,7 +550,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         shortcut.Invoked += (_, args) =>
         {
             var focus = FocusManager.GetFocusedElement(PlayerRoot.XamlRoot);
-            if (_closed || focus is TextBox or PasswordBox || _menuOpen) return;
+            if (_closed || _closing || focus is TextBox or PasswordBox || _menuOpen) return;
             // Keep the native keyboard behavior of focused sliders and buttons.
             if (focus is Slider { FocusState: FocusState.Keyboard } && key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down or VirtualKey.Space) return;
             if (focus is ButtonBase { FocusState: FocusState.Keyboard } && key is VirtualKey.Space or VirtualKey.Enter) return;

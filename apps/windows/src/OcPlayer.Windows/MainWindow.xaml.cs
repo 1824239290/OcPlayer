@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
@@ -40,6 +41,9 @@ public sealed partial class MainWindow : Window
     private readonly AmbientBackdropController _ambient;
     private readonly PageTransitionController _transitions;
     private readonly Controls.ScrollEdgeFade _scrollEdgeFade;
+    private readonly WindowBoundsAnimator _windowBoundsAnimator;
+    private Storyboard? _playerOverlayStoryboard;
+    private bool _dismissingPlayer;
     private readonly global::Windows.UI.ViewManagement.UISettings _uiSettings = new();
     private bool _active = true;
     private string _searchSource = "library";
@@ -78,6 +82,7 @@ public sealed partial class MainWindow : Window
         _ambient = new AmbientBackdropController(Ambience, _model);
         _transitions = new PageTransitionController(PageHost);
         _scrollEdgeFade = new Controls.ScrollEdgeFade(ScrollEdgeHost, _pageLayout);
+        _windowBoundsAnimator = new WindowBoundsAnimator(AppWindow);
         _transitions.ContentChanged += page => _scrollEdgeFade.SetPage(page, _model.Route != "detail");
         Activated += (_, args) => { _active = args.WindowActivationState != WindowActivationState.Deactivated; UpdateAmbientActivity(); };
         if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) _uiSettings.AnimationsEnabledChanged += AnimationsEnabledChanged;
@@ -106,6 +111,8 @@ public sealed partial class MainWindow : Window
             if (_rootXamlRoot is not null) { _rootXamlRoot.Changed -= OnRootXamlChanged; _rootXamlRoot = null; }
             _load?.Cancel(); _load?.Dispose(); _load = null;
             DismissPlayer(false);
+            StopPlayerOverlayTransition();
+            _windowBoundsAnimator.Dispose();
             if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) _uiSettings.AnimationsEnabledChanged -= AnimationsEnabledChanged;
             _ambient.Dispose();
             _transitions.Dispose();
@@ -123,7 +130,7 @@ public sealed partial class MainWindow : Window
         };
         var route = Environment.GetCommandLineArgs().FirstOrDefault(x => x.StartsWith("--demo-route="))?.Split('=', 2)[1] ?? "home";
         Navigate(route == "player" ? "home" : route);
-        if (route == "player") Root.Loaded += (_, _) => PresentPlayer(DemoCatalog.All[4] with { Progress = 12 });
+        if (route == "player") Root.Loaded += (_, _) => PresentPlayer(DemoCatalog.All[4] with { Progress = 10 });
         Root.ActualThemeChanged += Root_ActualThemeChanged;
         TitleBar.SizeChanged += (_, _) => ScheduleTitleBarRegionsUpdate();
         BackButton.SizeChanged += (_, _) => ScheduleTitleBarRegionsUpdate();
@@ -131,6 +138,8 @@ public sealed partial class MainWindow : Window
         Root.SizeChanged += (_, _) => ScheduleTitleBarRegionsUpdate();
         AppWindow.Changed += (_, args) =>
         {
+            if (args.DidPresenterChange && AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Restored })
+                _windowBoundsAnimator.Cancel();
             if (args.DidSizeChange || args.DidPresenterChange)
                 ScheduleTitleBarRegionsUpdate();
             if (args.DidSizeChange || args.DidPositionChange || args.DidPresenterChange)
@@ -346,12 +355,22 @@ public sealed partial class MainWindow : Window
     private void PresentPlayer(DemoMedia media, PlaybackSource? source = null)
     {
         _afterPlayback?.Cancel();
-        if (_player is not null && _playingSource?.FileLibrarySourceId is not null) DismissPlayer(false);
+        if (_dismissingPlayer && _player is not null) DismissPlayer(false, restoreWindow: false);
+        else if (_player is not null && _playingSource?.FileLibrarySourceId is not null) DismissPlayer(false, restoreWindow: false);
         _playingMedia = media; _playingEpisode = media.EpisodeNumber ?? _model.SelectedEpisode; _playingSource = source;
         if (_player is not null) { _player.SetMedia(media, source); return; }
-        _focusBeforePlayback = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(Root.XamlRoot) as Control;
-        _presenterBeforePlayback = AppWindow.Presenter;
-        _sizeBeforePlayback = AppWindow.Size;
+        StopPlayerOverlayTransition();
+        if (_boundsBeforePlayback is null)
+        {
+            if (_windowBoundsAnimator.IsRestoring && _windowBoundsAnimator.TargetBounds is { } pendingRestore)
+                _boundsBeforePlayback = pendingRestore;
+            else if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Restored })
+                _boundsBeforePlayback = new RectInt32(AppWindow.Position.X, AppWindow.Position.Y, AppWindow.Size.Width, AppWindow.Size.Height);
+            _lastFittedBounds = null;
+        }
+        _windowBoundsAnimator.Cancel(notifyFinished: false);
+        _focusBeforePlayback ??= Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(Root.XamlRoot) as Control;
+        _presenterBeforePlayback ??= AppWindow.Presenter;
         _player = new PlayerView(this, media, source);
         _player.CloseRequested += Player_CloseRequested;
         _player.PlaybackEnded += Player_PlaybackEnded;
@@ -359,11 +378,12 @@ public sealed partial class MainWindow : Window
         _player.PlaybackFailed += Player_PlaybackFailed;
         _player.VideoDimensionsAvailable += Player_VideoDimensionsAvailable;
         PlayerHost.Children.Add(_player);
+        PlayerHost.IsHitTestVisible = true;
         PlayerHost.Visibility = Visibility.Visible;
         WindowRoot.Background = new SolidColorBrush(Microsoft.UI.Colors.Black);
         WindowRoot.RequestedTheme = ElementTheme.Dark;
         // Retain the actual page tree: selection and scroll position survive playback.
-        Root.Visibility = Visibility.Collapsed;
+        StartPlayerEnterTransition();
         _lastTitleBarRegions = null;
         SetTitleBar(_player.DragRegion);
         SetCaptionTheme();
@@ -371,13 +391,65 @@ public sealed partial class MainWindow : Window
         _coreEvents.Stop();
     }
 
-    private void Player_CloseRequested(object? sender, EventArgs args) => DismissPlayer();
+    private void Player_CloseRequested(object? sender, EventArgs args) => RequestDismissPlayer();
 
-    private void DismissPlayer(bool refresh = true)
+    private void RequestDismissPlayer()
     {
+        if (_closing || _dismissingPlayer || _player is not { } player) return;
+        if (!_uiSettings.AnimationsEnabled)
+        {
+            DismissPlayer(refresh: true);
+            return;
+        }
+
+        if (_presenterBeforePlayback is { } presenter && AppWindow.Presenter != presenter)
+            AppWindow.SetPresenter(presenter);
+
+        if (_boundsBeforePlayback is not { } originalBounds
+            || AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Restored } restoredPresenter)
+        {
+            DismissPlayer(refresh: true);
+            return;
+        }
+
+        var current = new RectInt32(AppWindow.Position.X, AppWindow.Position.Y, AppWindow.Size.Width, AppWindow.Size.Height);
+        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        var target = PlaybackWindowGeometry.ComputeRestoreBounds(current, originalBounds, _lastFittedBounds, area);
+        if (current == target)
+        {
+            DismissPlayer(refresh: true);
+            return;
+        }
+
+        // Mirror playback start: keep the paused video frame visible while the window smoothly
+        // glides back to its browsing bounds, then dispose and fade out the black curtain.
+        _dismissingPlayer = true;
+        _playPrepare?.Cancel(); _playPrepare?.Dispose(); _playPrepare = null;
+        player.BeginClosingTransition();
+        var minWidth = Math.Min(current.Width, target.Width);
+        var minHeight = Math.Min(current.Height, target.Height);
+        if (restoredPresenter.PreferredMinimumWidth > minWidth) restoredPresenter.PreferredMinimumWidth = minWidth;
+        if (restoredPresenter.PreferredMinimumHeight > minHeight) restoredPresenter.PreferredMinimumHeight = minHeight;
+        _windowBoundsAnimator.AnimateTo(
+            target,
+            PlaybackCloseResizeDuration,
+            animationsEnabled: true,
+            isRestoring: true,
+            onFinished: _ =>
+            {
+                if (_closing || !ReferenceEquals(_player, player)) return;
+                DismissPlayer(refresh: true, restoreWindow: true, restoreBounds: false);
+            });
+    }
+
+    private void DismissPlayer(bool refresh = true, bool restoreWindow = true, bool restoreBounds = true)
+    {
+        _dismissingPlayer = false;
         if (!refresh) _afterPlayback?.Cancel();
         _playPrepare?.Cancel(); _playPrepare?.Dispose(); _playPrepare = null;
         if (_player is not { } player) return;
+        StopPlayerOverlayTransition();
+        _windowBoundsAnimator.Cancel(notifyFinished: false);
         player.CloseRequested -= Player_CloseRequested;
         player.PlaybackEnded -= Player_PlaybackEnded;
         player.RetryRequested -= Player_RetryRequested;
@@ -388,39 +460,206 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) { Notify("停止播放时发生错误：" + ex.Message); }
         _player = null;
         PlayerHost.Children.Clear();
-        PlayerHost.Visibility = Visibility.Collapsed;
+        PlayerHost.Opacity = 1;
+        PlayerHost.IsHitTestVisible = true;
+        if (!restoreWindow) return;
+
         WindowRoot.Background = null;
         WindowRoot.RequestedTheme = Root.RequestedTheme;
         Root.Visibility = Visibility.Visible;
+        Root.Opacity = 1;
+        Root.IsHitTestVisible = true;
+        var focusBefore = _focusBeforePlayback;
+        var presenterBefore = _presenterBeforePlayback;
+        var boundsBefore = _boundsBeforePlayback;
+        var lastFitted = _lastFittedBounds;
+        _focusBeforePlayback = null;
+        _presenterBeforePlayback = null;
+        _boundsBeforePlayback = null;
+        _lastFittedBounds = null;
         if (!_closing)
         {
-            if (_presenterBeforePlayback is { } presenter && AppWindow.Presenter != presenter)
+            if (presenterBefore is { } presenter && AppWindow.Presenter != presenter)
                 AppWindow.SetPresenter(presenter);
-            if (_sizeBeforePlayback is { } size) AppWindow.Resize(size);
-            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            var dpi = hwnd != IntPtr.Zero ? GetDpiForWindow(hwnd) : 96;
-            var scale = dpi > 0 ? dpi / 96.0 : (Root.XamlRoot?.RasterizationScale ?? 1.0);
-            var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-            int minWidth = Math.Min(area.Width, (int)Math.Round(1062 * scale));
-            int minHeight = Math.Min(area.Height, (int)Math.Round(640 * scale));
-            if (AppWindow.Presenter is OverlappedPresenter curPresenter)
+            var animateRestore = refresh && _uiSettings.AnimationsEnabled;
+            var deferRefresh = false;
+            if (restoreBounds
+                && boundsBefore is { } originalBounds
+                && AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Restored } restoredPresenter)
             {
-                curPresenter.PreferredMinimumWidth = minWidth;
-                curPresenter.PreferredMinimumHeight = minHeight;
+                var current = new RectInt32(AppWindow.Position.X, AppWindow.Position.Y, AppWindow.Size.Width, AppWindow.Size.Height);
+                var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+                var target = PlaybackWindowGeometry.ComputeRestoreBounds(current, originalBounds, lastFitted, area);
+                var minWidth = Math.Min(current.Width, target.Width);
+                var minHeight = Math.Min(current.Height, target.Height);
+                if (restoredPresenter.PreferredMinimumWidth > minWidth) restoredPresenter.PreferredMinimumWidth = minWidth;
+                if (restoredPresenter.PreferredMinimumHeight > minHeight) restoredPresenter.PreferredMinimumHeight = minHeight;
+                deferRefresh = refresh && animateRestore && current != target;
+                _windowBoundsAnimator.AnimateTo(
+                    target,
+                    PlaybackRestoreResizeDuration,
+                    animateRestore,
+                    isRestoring: true,
+                    onFinished: _ =>
+                    {
+                        FinalizeRestoredWindow();
+                        if (deferRefresh && !_closing && _player is null) RefreshAfterPlayback();
+                    });
+            }
+            else
+            {
+                FinalizeRestoredWindow();
             }
             _lastTitleBarRegions = null;
             SetTitleBar(TitleBar);
             SetCaptionTheme();
+            StartPlayerExitTransition(animateRestore);
             Root.UpdateLayout();
             UpdateTitleBarRegions();
-            _focusBeforePlayback?.Focus(FocusState.Programmatic);
+            focusBefore?.Focus(FocusState.Programmatic);
             UpdateAmbientActivity();
             if (!App.DemoMode) _coreEvents.Start();
-            if (refresh) RefreshAfterPlayback();
+            if (refresh && !deferRefresh) RefreshAfterPlayback();
         }
-        _focusBeforePlayback = null;
-        _presenterBeforePlayback = null;
-        _sizeBeforePlayback = null;
+        else
+        {
+            PlayerHost.Visibility = Visibility.Collapsed;
+            WindowRoot.Background = null;
+            Root.Opacity = 1;
+        }
+    }
+
+    private void StartPlayerEnterTransition()
+    {
+        StopPlayerOverlayTransition();
+        if (!_uiSettings.AnimationsEnabled || Root.Visibility != Visibility.Visible)
+        {
+            PlayerHost.Opacity = 1;
+            PlayerHost.IsHitTestVisible = true;
+            Root.Opacity = 1;
+            Root.IsHitTestVisible = true;
+            Root.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        Root.IsHitTestVisible = false;
+        Root.Opacity = 1;
+        PlayerHost.Opacity = 0;
+        var animation = new DoubleAnimation
+        {
+            From = 0,
+            To = 1,
+            Duration = new Duration(PlaybackOverlayEnterDuration),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        Storyboard.SetTarget(animation, PlayerHost);
+        Storyboard.SetTargetProperty(animation, "Opacity");
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(animation);
+        storyboard.Completed += (_, _) =>
+        {
+            if (ReferenceEquals(_playerOverlayStoryboard, storyboard))
+                CompletePlayerOverlayTransition();
+        };
+        _playerOverlayStoryboard = storyboard;
+        storyboard.Begin();
+    }
+
+    private void StartPlayerExitTransition(bool animate)
+    {
+        StopPlayerOverlayTransition();
+        if (!animate)
+        {
+            PlayerHost.Visibility = Visibility.Collapsed;
+            PlayerHost.Opacity = 1;
+            PlayerHost.IsHitTestVisible = true;
+            WindowRoot.Background = null;
+            Root.Opacity = 1;
+            Root.IsHitTestVisible = true;
+            return;
+        }
+
+        PlayerHost.IsHitTestVisible = false;
+        PlayerHost.Visibility = Visibility.Visible;
+        PlayerHost.Opacity = 1;
+        var animation = new DoubleAnimation
+        {
+            From = 1,
+            To = 0,
+            Duration = new Duration(PlaybackOverlayExitDuration),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        Storyboard.SetTarget(animation, PlayerHost);
+        Storyboard.SetTargetProperty(animation, "Opacity");
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(animation);
+        storyboard.Completed += (_, _) =>
+        {
+            if (ReferenceEquals(_playerOverlayStoryboard, storyboard))
+                CompletePlayerOverlayTransition();
+        };
+        _playerOverlayStoryboard = storyboard;
+        storyboard.Begin();
+    }
+
+    private void StopPlayerOverlayTransition()
+    {
+        var storyboard = _playerOverlayStoryboard;
+        _playerOverlayStoryboard = null;
+        storyboard?.Stop();
+    }
+
+    private void CompletePlayerOverlayTransition()
+    {
+        StopPlayerOverlayTransition();
+        PlayerHost.Opacity = 1;
+        PlayerHost.IsHitTestVisible = true;
+        Root.Opacity = 1;
+        Root.IsHitTestVisible = true;
+        if (_player is not null)
+        {
+            Root.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            PlayerHost.Visibility = Visibility.Collapsed;
+            WindowRoot.Background = null;
+        }
+    }
+
+    private void FinalizeRestoredWindow()
+    {
+        if (_closing || _player is not null) return;
+        ApplyBrowsingMinimumWindowSize();
+        if (!App.DemoMode && AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Restored })
+        {
+            _restoredSize = AppWindow.Size;
+            _restoredPosition = AppWindow.Position;
+        }
+        ScheduleTitleBarRegionsUpdate();
+    }
+
+    private void ApplyBrowsingMinimumWindowSize(OverlappedPresenter? presenter = null, double? knownScale = null)
+    {
+        if (_closing || _player is not null || _windowBoundsAnimator.IsAnimating) return;
+        presenter ??= AppWindow.Presenter as OverlappedPresenter;
+        if (presenter is not { State: OverlappedPresenterState.Restored }) return;
+        double scale;
+        if (knownScale is { } s && s > 0)
+        {
+            scale = s;
+        }
+        else
+        {
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            var dpi = hwnd != IntPtr.Zero ? GetDpiForWindow(hwnd) : 96;
+            scale = dpi > 0 ? dpi / 96.0 : (Root.XamlRoot?.RasterizationScale ?? 1.0);
+        }
+        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        var minWidth = Math.Min(area.Width, (int)Math.Round(1062 * scale));
+        var minHeight = Math.Min(area.Height, (int)Math.Round(640 * scale));
+        if (presenter.PreferredMinimumWidth != minWidth) presenter.PreferredMinimumWidth = minWidth;
+        if (presenter.PreferredMinimumHeight != minHeight) presenter.PreferredMinimumHeight = minHeight;
     }
 
     private CancellationTokenSource? _afterPlayback;
@@ -573,7 +812,15 @@ public sealed partial class MainWindow : Window
         _ambient.SetActivity(_active && !_closing && _player is null, _uiSettings.AnimationsEnabled);
         _transitions.SetAnimationsEnabled(_uiSettings.AnimationsEnabled);
     }
-    private void AnimationsEnabledChanged(global::Windows.UI.ViewManagement.UISettings sender, object args) => DispatcherQueue.TryEnqueue(UpdateAmbientActivity);
+    private void AnimationsEnabledChanged(global::Windows.UI.ViewManagement.UISettings sender, object args) => DispatcherQueue.TryEnqueue(() =>
+    {
+        UpdateAmbientActivity();
+        if (!_uiSettings.AnimationsEnabled)
+        {
+            if (_windowBoundsAnimator.IsAnimating) _windowBoundsAnimator.Cancel(snapToTarget: true);
+            CompletePlayerOverlayTransition();
+        }
+    });
     private void Notify(string message) { if (_closing) return; Notice.Visibility = Visibility.Visible; Notice.Message = message; Notice.IsOpen = true; }
     private void MainNavigation_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
@@ -725,13 +972,7 @@ public sealed partial class MainWindow : Window
         if (_player is not null) { _player.UpdateWindowChrome(); return; }
         var scale = xamlRoot.RasterizationScale;
         if (AppWindow.Presenter is OverlappedPresenter presenter && presenter.State == OverlappedPresenterState.Restored)
-        {
-            var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-            var minW = Math.Min(area.Width, (int)Math.Round(1062 * scale));
-            var minH = Math.Min(area.Height, (int)Math.Round(640 * scale));
-            if (presenter.PreferredMinimumWidth != minW) presenter.PreferredMinimumWidth = minW;
-            if (presenter.PreferredMinimumHeight != minH) presenter.PreferredMinimumHeight = minH;
-        }
+            ApplyBrowsingMinimumWindowSize(presenter, scale);
         // AppWindow metrics are physical pixels; XAML layout uses logical pixels.
         // Keep content and native caption buttons on the same vertical center,
         // and reserve the real caption width across DPI and presenter changes.
@@ -1146,7 +1387,7 @@ public sealed partial class MainWindow : Window
 
     private void OnWindowPlacementChanged()
     {
-        if (App.DemoMode || _closing || _player is not null) return;
+        if (App.DemoMode || _closing || _player is not null || _windowBoundsAnimator.IsAnimating) return;
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Restored })
         {
             _restoredSize = AppWindow.Size;

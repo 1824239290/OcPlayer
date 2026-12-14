@@ -111,7 +111,7 @@ public sealed partial class PlayerView
     }
     private void PlayerKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (_closed || _menuOpen || FocusManager.GetFocusedElement(XamlRoot) is TextBox or PasswordBox) return;
+        if (_closed || _closing || _menuOpen || FocusManager.GetFocusedElement(XamlRoot) is TextBox or PasswordBox) return;
         var key = args.Key;
         if (key == VirtualKey.Right)
         {
