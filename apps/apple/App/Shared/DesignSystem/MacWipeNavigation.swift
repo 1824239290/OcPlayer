@@ -395,48 +395,87 @@ private struct MaskWipeLayerModifier: ViewModifier, @MainActor Animatable {
 
 // MARK: - macOS 共享路由栈（蒙版擦除容器）
 
+/// 栈根分区帧身份：切换顶栏分区（首页 / 观影 / 设置）时旧分区留在原地作为退场层，
+/// 新分区作为入场层，与路由 push/pop 共用同一套四边随机柔边蒙版擦除。
+private struct MacRootFrame<Section: Equatable>: Identifiable {
+    let id: UUID
+    let section: Section
+}
+
 /// 栈帧身份：同一 `Route`（例如详情 → 相似影片 → 同部影片）在栈中出现多次时各自独立。
 private struct MacStackFrame<Route: Equatable>: Identifiable {
     let id: UUID
     let route: Route
 }
 
+/// 导航栈完整状态快照：将 `section` 与 `path` 合并为单次变更信号，避免切分区同时
+/// 改路径时两个 `onChange` 竞态。
+private struct MacStackSnapshot<Section: Equatable, Route: Equatable>: Equatable {
+    let section: Section
+    let path: [Route]
+}
+
 /// 正在进行的单次擦除转场快照。
 private struct MacActiveWipe: Equatable {
     let token: UUID
     let direction: MaskWipeDirection
-    /// 正在退场的旧页帧 ID（`nil` 表示栈根 `Root`）。
-    let outgoingID: UUID?
-    /// 正在入场的新页帧 ID（`nil` 表示栈根 `Root`）。
-    let incomingID: UUID?
+    /// 正在退场的旧页帧 ID（栈根分区帧或路由帧）。
+    let outgoingID: UUID
+    /// 正在入场的新页帧 ID（栈根分区帧或路由帧）。
+    let incomingID: UUID
 }
 
-/// macOS 专用蒙版擦除导航栈：替代系统 `NavigationStack`，为全部 push/pop 路由提供
-/// 两层零位移、四边随机方向、柔边羽化的互补蒙版擦除转场。
+/// macOS 专用蒙版擦除导航栈：替代系统 `NavigationStack`，为顶栏分区切换与全部
+/// push/pop 路由提供两层零位移、四边随机方向、柔边羽化的互补蒙版擦除转场。
 ///
 /// - **滚动位置与状态保活**：已推入的底层页面保留在同一 `ForEach` 分支中，push/pop
-///   不会重建下层视图；pop 时被弹出的顶层帧也原地保留在 `renderedFrames` 末尾直到擦除
-///   完成再卸载，避免退出动画中途重载图片或丢失滚动位置。
+///   不会重建下层视图；pop 或切换分区时被弹出的旧页帧也原地保留直到擦除完成再卸载，
+///   避免退出动画中途重载图片或丢失滚动位置。
 /// - **工具栏隔离**：`isMacActiveNavigationPage` 只在当前语义栈顶为 `true`，下层与退场页
 ///   自动让出窗口工具栏、搜索框与标题。
 struct MacWipeNavigationStack<Route: Equatable, Section: Equatable, Root: View, Destination: View>: View {
     let path: [Route]
     let section: Section
     var featherWidth: CGFloat = Motion.wipeFeatherWidth
-    @ViewBuilder let root: () -> Root
+    @ViewBuilder let root: (Section) -> Root
     @ViewBuilder let destination: (Route) -> Destination
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isMacActiveNavigationPage) private var isParentActive
 
+    @State private var rootFrame: MacRootFrame<Section>
+    @State private var exitingRoot: MacRootFrame<Section>?
     @State private var frames: [MacStackFrame<Route>] = []
     @State private var exitingFrame: MacStackFrame<Route>?
     @State private var activeWipe: MacActiveWipe?
     @State private var wipeProgress: CGFloat = 1
     @State private var cleanupTask: Task<Void, Never>?
-    @State private var lastSection: Section?
 
-    /// 渲染帧列表：pop 擦除期间将退场帧原地保留在末尾，避免视图身份迁移导致重载。
+    init(
+        path: [Route],
+        section: Section,
+        featherWidth: CGFloat = Motion.wipeFeatherWidth,
+        @ViewBuilder root: @escaping (Section) -> Root,
+        @ViewBuilder destination: @escaping (Route) -> Destination
+    ) {
+        self.path = path
+        self.section = section
+        self.featherWidth = featherWidth
+        self.root = root
+        self.destination = destination
+        // 首次挂载以当前分区为根帧种子，后续变更由 onChange(of: MacStackSnapshot) 同步。
+        _rootFrame = State(initialValue: MacRootFrame(id: UUID(), section: section))
+    }
+
+    /// 渲染分区根列表：切换分区擦除期间保留旧分区帧，避免退场中途重建。
+    private var renderedRoots: [MacRootFrame<Section>] {
+        if let exitingRoot {
+            return [exitingRoot, rootFrame]
+        }
+        return [rootFrame]
+    }
+
+    /// 渲染帧列表：pop 或跨分区跳转擦除期间将退场帧原地保留在末尾，避免视图身份迁移导致重载。
     private var renderedFrames: [MacStackFrame<Route>] {
         if let exitingFrame {
             return frames + [exitingFrame]
@@ -446,14 +485,16 @@ struct MacWipeNavigationStack<Route: Equatable, Section: Equatable, Root: View, 
 
     var body: some View {
         ZStack {
-            root()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .environment(\.isMacActiveNavigationPage, isParentActive && frames.isEmpty)
-                .modifier(MaskWipeLayerModifier(
-                    progress: wipeProgress,
-                    role: role(for: nil),
-                    featherWidth: featherWidth
-                ))
+            ForEach(renderedRoots) { item in
+                root(item.section)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .environment(\.isMacActiveNavigationPage, isParentActive && frames.isEmpty && rootFrame.id == item.id)
+                    .modifier(MaskWipeLayerModifier(
+                        progress: wipeProgress,
+                        role: role(for: item.id),
+                        featherWidth: featherWidth
+                    ))
+            }
 
             ForEach(renderedFrames) { frame in
                 destination(frame.route)
@@ -467,18 +508,15 @@ struct MacWipeNavigationStack<Route: Equatable, Section: Equatable, Root: View, 
             }
         }
         .onAppear {
-            lastSection = section
+            if rootFrame.section != section {
+                rootFrame = MacRootFrame(id: UUID(), section: section)
+            }
             if frames.isEmpty && !path.isEmpty {
                 frames = path.map { MacStackFrame(id: UUID(), route: $0) }
             }
         }
-        .onChange(of: section) { _, newSection in
-            guard lastSection != newSection else { return }
-            lastSection = newSection
-            resetForSectionSwitch(to: path)
-        }
-        .onChange(of: path) { _, newPath in
-            syncPath(to: newPath)
+        .onChange(of: MacStackSnapshot(section: section, path: path)) { _, newSnapshot in
+            syncState(to: newSnapshot)
         }
         .onDisappear {
             cleanupTask?.cancel()
@@ -486,7 +524,7 @@ struct MacWipeNavigationStack<Route: Equatable, Section: Equatable, Root: View, 
         }
     }
 
-    private func role(for frameID: UUID?) -> WipeLayerRole {
+    private func role(for frameID: UUID) -> WipeLayerRole {
         if let wipe = activeWipe {
             if frameID == wipe.outgoingID {
                 return .outgoing(wipe.direction)
@@ -496,74 +534,95 @@ struct MacWipeNavigationStack<Route: Equatable, Section: Equatable, Root: View, 
             }
             return .hidden
         }
-        let currentTopID = frames.last?.id
+        let currentTopID = frames.last?.id ?? rootFrame.id
         return frameID == currentTopID ? .visible : .hidden
     }
 
-    private func resetForSectionSwitch(to newPath: [Route]) {
-        cleanupTask?.cancel()
-        cleanupTask = nil
-        exitingFrame = nil
-        activeWipe = nil
-        wipeProgress = 1
-        frames = newPath.map { MacStackFrame(id: UUID(), route: $0) }
-    }
+    private func syncState(to snapshot: MacStackSnapshot<Section, Route>) {
+        let oldRoot = rootFrame
+        let oldFrames = frames
+        let oldTopID = oldFrames.last?.id ?? oldRoot.id
 
-    private func syncPath(to newPath: [Route]) {
-        // 切分区时 `selectedSection.didSet` 会同步清空 `path`：由 `onChange(of: section)`
-        // 负责无擦除复位，这里避免在旧分区和空栈之间误触 pop 擦除。
-        if lastSection != section {
-            lastSection = section
-            resetForSectionSwitch(to: newPath)
+        if snapshot.section != oldRoot.section {
+            let newRoot = MacRootFrame(id: UUID(), section: snapshot.section)
+            let nextFrames = snapshot.path.map { MacStackFrame(id: UUID(), route: $0) }
+            let newTopID = nextFrames.last?.id ?? newRoot.id
+
+            rootFrame = newRoot
+            frames = nextFrames
+
+            guard !reduceMotion else {
+                cleanupTask?.cancel()
+                cleanupTask = nil
+                exitingRoot = nil
+                exitingFrame = nil
+                activeWipe = nil
+                wipeProgress = 1
+                return
+            }
+
+            if let oldTopFrame = oldFrames.last {
+                exitingFrame = oldTopFrame
+                exitingRoot = nil
+            } else {
+                exitingRoot = oldRoot
+                exitingFrame = nil
+            }
+            startWipe(outgoingID: oldTopID, incomingID: newTopID)
             return
         }
 
-        let oldFrames = frames
         let oldCount = oldFrames.count
-        let newCount = newPath.count
+        let newCount = snapshot.path.count
 
         // 计算公共前缀，复用既有栈帧 UUID 以保活下层页面。
         var prefix = 0
-        while prefix < oldCount && prefix < newCount && oldFrames[prefix].route == newPath[prefix] {
+        while prefix < oldCount && prefix < newCount && oldFrames[prefix].route == snapshot.path[prefix] {
             prefix += 1
         }
         if prefix == oldCount && prefix == newCount { return }
 
         var nextFrames = Array(oldFrames.prefix(prefix))
         if prefix < newCount {
-            for route in newPath[prefix...] {
+            for route in snapshot.path[prefix...] {
                 nextFrames.append(MacStackFrame(id: UUID(), route: route))
             }
         }
 
         let oldTop = oldFrames.last
-        let newTop = nextFrames.last
+        let newTopID = nextFrames.last?.id ?? oldRoot.id
 
         guard !reduceMotion else {
             cleanupTask?.cancel()
             cleanupTask = nil
             frames = nextFrames
+            exitingRoot = nil
             exitingFrame = nil
             activeWipe = nil
             wipeProgress = 1
             return
         }
 
-        let direction = MaskWipeDirectionPicker.next()
-        let token = UUID()
-        cleanupTask?.cancel()
-
         frames = nextFrames
+        exitingRoot = nil
         if let oldTop, !nextFrames.contains(where: { $0.id == oldTop.id }) {
             exitingFrame = oldTop
         } else {
             exitingFrame = nil
         }
+        startWipe(outgoingID: oldTopID, incomingID: newTopID)
+    }
+
+    private func startWipe(outgoingID: UUID, incomingID: UUID) {
+        let direction = MaskWipeDirectionPicker.next()
+        let token = UUID()
+        cleanupTask?.cancel()
+
         activeWipe = MacActiveWipe(
             token: token,
             direction: direction,
-            outgoingID: oldTop?.id,
-            incomingID: newTop?.id
+            outgoingID: outgoingID,
+            incomingID: incomingID
         )
 
         // 先提交一帧 progress = 0 的起始态，再在下一拍驱动动画到 1，确保新挂载页面有 from-state。
@@ -584,6 +643,7 @@ struct MacWipeNavigationStack<Route: Equatable, Section: Equatable, Root: View, 
             try? await Task.sleep(for: .seconds(Motion.wipeSeconds + 0.04))
             guard !Task.isCancelled, activeWipe?.token == token else { return }
             activeWipe = nil
+            exitingRoot = nil
             exitingFrame = nil
             wipeProgress = 1
         }

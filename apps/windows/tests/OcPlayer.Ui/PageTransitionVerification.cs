@@ -186,12 +186,20 @@ internal sealed class PageTransitionVerification : Window
                 var second = Page("Settings", redFill);
                 transitions.Show(first, PageTransitionKind.None);
                 transitions.Show(second, PageTransitionKind.Section);
-                await Task.Delay(100);
+                await Task.Delay(140);
                 Sample("section-midpoint", first, second);
-                Check(first.Opacity is > 0 and < 1 && second.Opacity is > 0 and < 1, "section crossfade interpolates both pages");
-                await Task.Delay(200);
-                Check(host.Children.Count == 1 && transitions.StageChildCount == 1 && second.Opacity == 1 && second.IsHitTestVisible && !transitions.IsTransitioning,
-                    "section removes the old page and restores input");
+                var sectionDirection = transitions.LastWipeDirection;
+                var sectionWipeVisual = ElementCompositionPreview.GetElementChildVisual(host) as ContainerVisual;
+                var sectionWipeSprites = sectionWipeVisual?.Children.OfType<SpriteVisual>().ToArray() ?? [];
+                Check(transitions.IsTransitioning && first.Opacity == 1 && second.Opacity == 1
+                    && !first.IsHitTestVisible && !second.IsHitTestVisible
+                    && sectionWipeSprites.Length == 2,
+                    "section switch uses complementary composition mask wipe with full opacity and input disabled");
+                await Task.Delay(380);
+                Check(host.Children.Count == 1 && transitions.StageChildCount == 1
+                    && ElementCompositionPreview.GetElementChildVisual(host) is null
+                    && second.Opacity == 1 && second.IsHitTestVisible && !transitions.IsTransitioning,
+                    "section wipe removes the old page and restores input");
 
                 // Route mask wipe verification (Composition visual tree + live DWM pixel check).
                 // Warm up the window capture session before starting the wipe so midpoint capture
@@ -250,6 +258,8 @@ internal sealed class PageTransitionVerification : Window
 
                 Sample("route-wipe-midpoint", second, third);
                 var wipeDirection1 = transitions.LastWipeDirection;
+                Check(wipeDirection1 != sectionDirection,
+                    "section wipe and subsequent route wipe share the direction picker without repeating edges");
                 var wipeVisual = ElementCompositionPreview.GetElementChildVisual(host) as ContainerVisual;
                 var wipeSprites = wipeVisual?.Children.OfType<SpriteVisual>().ToArray() ?? [];
                 var wipeMasks = wipeSprites
@@ -326,7 +336,7 @@ internal sealed class PageTransitionVerification : Window
                 transitions.Show(first, PageTransitionKind.Route);
                 await Task.Delay(100);
                 transitions.Show(second, PageTransitionKind.Section);
-                await Task.Delay(300);
+                await Task.Delay(480);
                 Check(ReferenceEquals(transitions.Content, second) && host.Children.Count == 1
                     && transitions.StageChildCount == 1 && second.Opacity == 1
                     && ElementCompositionPreview.GetElementChildVisual(host) is null,

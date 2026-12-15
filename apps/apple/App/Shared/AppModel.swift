@@ -844,7 +844,8 @@ final class AppModel {
         beginRouteExit(land: dismiss)
     }
 
-    /// 分区切换：iOS 当帧切换；macOS 走顶层分区淡变（不触发 push/pop 蒙版擦除）。
+    /// 分区切换：iOS 当帧切换；macOS 立即落地目标分区并由 `MacWipeNavigationStack`
+    /// 驱动四边随机柔边蒙版擦除（不占用 push/pop 防连点守卫，快速切分区可即时打断）。
     @discardableResult
     func switchSection(_ section: Section) -> Bool {
         #if os(iOS)

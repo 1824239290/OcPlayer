@@ -216,17 +216,24 @@ struct AppShellView: View {
             }
     }
 
-    /// macOS 共用一个柔边蒙版擦除栈：push 从右往左擦除，pop 从左往右擦回；
+    /// macOS 共用一个柔边蒙版擦除栈：顶栏分区切换与 push/pop 共用同一套四边随机柔边擦除；
     /// 两层全程零位移、零缩放，底层整窗氛围图保持常驻连续。
     private var detailColumn: some View {
         MacWipeNavigationStack(
             path: app.path,
             section: app.selectedSection
-        ) {
-            sectionContent
-                .appShellChrome()
+        ) { section in
+            sectionContent(for: section)
         } destination: { route in
             appRouteView(route)
+        }
+        // 顶栏分区胶囊挂在栈外层并按栈是否为空门控：
+        // 切换首页 / 观影 / 设置时胶囊本体不重建、不闪、保留悬停态与选中短淡变；
+        // push 进子页后自动撤下，让位给返回键胶囊。
+        .background {
+            Color.clear
+                .environment(\.isMacActiveNavigationPage, app.path.isEmpty)
+                .appShellChrome()
         }
     }
     #endif
@@ -419,25 +426,21 @@ struct AppShellView: View {
     #endif
 
     @ViewBuilder
-    private var sectionContent: some View {
-        Group {
-            switch app.selectedSection {
-            case .home:
-                HomeView()
-                    .appScrollEdge()
-            case .settings:
-                SettingsView()
-                    .appScrollEdge()
-            case .my:
-                MyHomeView()
-                    .appScrollEdge()
-            case .search:
-                // 仅 iOS 放大镜 Tab 使用；常规布局不会到达此分支。
-                EmptyView()
-            }
+    private func sectionContent(for section: AppModel.Section) -> some View {
+        switch section {
+        case .home:
+            HomeView()
+                .appScrollEdge()
+        case .settings:
+            SettingsView()
+                .appScrollEdge()
+        case .my:
+            MyHomeView()
+                .appScrollEdge()
+        case .search:
+            // 仅 iOS 放大镜 Tab 使用；常规布局不会到达此分支。
+            EmptyView()
         }
-        .transition(.section)
-        .motion(Motion.standard, value: app.selectedSection)
     }
 
     /// 首页轮播常驻底层；详情页声明的背景只在它上面覆盖。

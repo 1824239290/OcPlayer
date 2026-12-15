@@ -26,8 +26,8 @@ internal static class PageMotion
 
 // Owns both foregrounds until the outgoing animation completes. The fixed
 // window backdrop stays outside this host, so transparent pages never flash.
-// Route transitions use a zero-displacement, randomized 4-edge soft-feathered
-// complementary mask wipe matching macOS MacWipeNavigationStack.
+// Section switches and route transitions share the zero-displacement, randomized
+// 4-edge soft-feathered complementary mask wipe matching macOS MacWipeNavigationStack.
 internal sealed class PageTransitionController : IDisposable
 {
     private static readonly global::Windows.UI.Color OpaqueMask = global::Windows.UI.Color.FromArgb(255, 255, 255, 255);
@@ -105,7 +105,8 @@ internal sealed class PageTransitionController : IDisposable
             return;
         }
 
-        if (kind == PageTransitionKind.Route && TryStartMaskWipe(outgoing, outgoingSlot, content, preparedDirection))
+        if (kind is PageTransitionKind.Route or PageTransitionKind.Section
+            && TryStartMaskWipe(outgoing, outgoingSlot, content, preparedDirection))
             return;
 
         EndBackdropWipe();
