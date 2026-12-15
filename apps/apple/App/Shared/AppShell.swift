@@ -66,6 +66,10 @@ struct AppShellView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var fileLibraryRefreshTask: Task<Void, Never>?
+    #if os(macOS)
+    /// 栈根内部是否展开了呈现式子页（如「观影」→ 观看记录 / 下载管理），用于撤下顶栏分区胶囊。
+    @State private var hasPresentedDestination = false
+    #endif
 
     var body: some View {
         layout
@@ -227,12 +231,21 @@ struct AppShellView: View {
         } destination: { route in
             appRouteView(route)
         }
-        // 顶栏分区胶囊挂在栈外层并按栈是否为空门控：
+        // 顶栏分区胶囊挂在栈外层并按栈是否为空且无呈现式子页门控：
         // 切换首页 / 观影 / 设置时胶囊本体不重建、不闪、保留悬停态与选中短淡变；
-        // push 进子页后自动撤下，让位给返回键胶囊。
+        // push 进子页或从栈根展开呈现式子页后自动撤下，让位给返回键胶囊。
+        .onPreferenceChange(MacHasPresentedDestinationKey.self) { hasPresented in
+            hasPresentedDestination = hasPresented
+        }
         .background {
             Color.clear
-                .environment(\.isMacActiveNavigationPage, app.path.isEmpty)
+                .environment(
+                    \.isMacActiveNavigationPage,
+                    MacShellChromeVisibility.showsSectionBar(
+                        isPathEmpty: app.path.isEmpty,
+                        hasPresentedDestination: hasPresentedDestination
+                    )
+                )
                 .appShellChrome()
         }
     }

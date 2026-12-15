@@ -107,4 +107,30 @@ final class MacWipeNavigationTests: XCTestCase {
         }
         XCTAssertGreaterThanOrEqual(seen.count, 3, "多次随机后应覆盖多个方向")
     }
+
+    #if os(macOS)
+    func testShellChromeHidesSectionBarWhenRootPresentsDestination() {
+        XCTAssertTrue(
+            MacShellChromeVisibility.showsSectionBar(isPathEmpty: true, hasPresentedDestination: false),
+            "栈空且无呈现式子页时应显示顶栏分区胶囊"
+        )
+        XCTAssertFalse(
+            MacShellChromeVisibility.showsSectionBar(isPathEmpty: true, hasPresentedDestination: true),
+            "栈根展开观看记录/下载管理等呈现式子页时必须撤下分区胶囊，避免与返回键重叠"
+        )
+        XCTAssertFalse(
+            MacShellChromeVisibility.showsSectionBar(isPathEmpty: false, hasPresentedDestination: false)
+        )
+        XCTAssertFalse(
+            MacShellChromeVisibility.showsSectionBar(isPathEmpty: false, hasPresentedDestination: true)
+        )
+
+        var reduced = MacHasPresentedDestinationKey.defaultValue
+        XCTAssertFalse(reduced)
+        MacHasPresentedDestinationKey.reduce(value: &reduced) { true }
+        XCTAssertTrue(reduced)
+        MacHasPresentedDestinationKey.reduce(value: &reduced) { false }
+        XCTAssertTrue(reduced, "多个兄弟/嵌套呈现点合并时，任一展开都必须保持 true")
+    }
+    #endif
 }

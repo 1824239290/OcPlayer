@@ -674,6 +674,26 @@ struct MacWipeNavigationStack<Route: Equatable, Section: Equatable, Root: View, 
 
 // MARK: - macOS 呈现式叶子页（替代 navigationDestination(isPresented:)）
 
+/// 上报当前活跃根页内是否存在已展开的呈现式子页（如「观影」根页打开观看记录 / 下载管理）。
+///
+/// 顶栏分区胶囊挂在 `MacWipeNavigationStack` 外层，仅凭 `app.path.isEmpty` 无法感知
+/// 栈根内部由 `appNavigationDestination(isPresented:)` 展开的子页；通过此偏好键上行
+/// 告知外壳撤下分区胶囊，避免与子页的返回键胶囊并排重叠。
+struct MacHasPresentedDestinationKey: PreferenceKey {
+    static let defaultValue = false
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
+/// 顶栏分区胶囊可见性纯函数：仅在栈空且当前根页未展开呈现式子页时显示。
+enum MacShellChromeVisibility {
+    static func showsSectionBar(isPathEmpty: Bool, hasPresentedDestination: Bool) -> Bool {
+        isPathEmpty && !hasPresentedDestination
+    }
+}
+
 /// 为呈现式页面（管理服务器 / 开源许可证 / 下载管理 / 资源搜索 / 观看记录）提供
 /// 与路由栈一致的四边随机柔边蒙版擦除转场。
 private struct MacWipeDestinationModifier<Destination: View>: ViewModifier {
@@ -739,6 +759,14 @@ private struct MacWipeDestinationModifier<Destination: View>: ViewModifier {
         .onDisappear {
             cleanupTask?.cancel()
             cleanupTask = nil
+        }
+        // 使用 transformPreference 而非覆盖式 preference，确保同一宿主链式挂载多个
+        // appNavigationDestination（如 MyHomeView 的下载管理 + 观看记录）时不会把内层
+        // 已展开的 true 盖回 false。
+        .transformPreference(MacHasPresentedDestinationKey.self) { hasPresented in
+            if isParentActive && isPresented {
+                hasPresented = true
+            }
         }
     }
 
