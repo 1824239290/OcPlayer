@@ -248,7 +248,7 @@ struct DetailView: View {
         }
         .contentMargins(.top, 0, for: .scrollContent)
         .ignoresSafeArea(edges: .top)
-        .navigationTitle(horizontalSizeClass == .compact ? "" : model.displayName)
+        .activeMacNavigationTitle(horizontalSizeClass == .compact ? "" : model.displayName)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .detailNavigationDismissalBlocked(

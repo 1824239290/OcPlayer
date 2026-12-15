@@ -206,30 +206,30 @@ struct AppShellView: View {
         #endif
     }
 
-    // MARK: - Mac / iPad：顶栏导航组（无侧栏）
+    // MARK: - macOS：顶栏导航组 + 柔边蒙版擦除栈（无侧栏）
 
+    #if os(macOS)
     private var splitLayout: some View {
         detailColumn
-        .onAppear {
-            app.setCompact(false)
-        }
+            .onAppear {
+                app.setCompact(false)
+            }
     }
 
-    /// macOS 共用一个导航栈；切分区只替换栈内根页面，避免系统宿主层
-    /// 跟着整栈淡入，短暂盖住常驻的背景。
+    /// macOS 共用一个柔边蒙版擦除栈：push 从右往左擦除，pop 从左往右擦回；
+    /// 两层全程零位移、零缩放，底层整窗氛围图保持常驻连续。
     private var detailColumn: some View {
-        // pop 拦截：系统返回键 / 手势都是把变短的 path 写回 binding——先不落地，
-        // 让当前页走与 push 对称的两段式（淡出 → 再出现上一层）。拦截逻辑收在
-        // `AppModel.handleStackPathChange`，栈的写入口只有模型那一个。
-        NavigationStack(path: Binding(
-            get: { app.path },
-            set: { app.handleStackPathChange($0) }
-        )) {
+        MacWipeNavigationStack(
+            path: app.path,
+            section: app.selectedSection
+        ) {
             sectionContent
-                .appRoutes()
                 .appShellChrome()
+        } destination: { route in
+            appRouteView(route)
         }
     }
+    #endif
 
     /// 某个 Tab 的独立栈 binding。写入口同样收在 AppModel（`navPaths` 是
     /// `private(set)`），视图只拿 binding、拿不到数组。
@@ -438,15 +438,6 @@ struct AppShellView: View {
         }
         .transition(.section)
         .motion(Motion.standard, value: app.selectedSection)
-        // 两段式转场第一段：进入点击后本页淡出，淡出完成才落地 push，新页由
-        // routeExiting 复位的回弹淡入接力入场（见 AppModel.beginRouteExit）。
-        .routeExitFade()
-        // 栈根在 push 期间必须保持隐藏：页面是透明的（氛围层透显设计），栈根
-        // 漏出来会透过详情页显示。用 **path 驱动**而不是 onAppear/onDisappear
-        // 生命周期——播放器开合翻转窗口工具栏可见性会重放生命周期，播放结束
-        // 后栈根会被亮回来（首页透过透明详情页漏出 + 氛围声明被清成「背景丢失」）。
-        .opacity(app.path.isEmpty ? 1 : 0)
-        .motion(Motion.standard, value: app.path.isEmpty)
     }
 
     /// 首页轮播常驻底层；详情页声明的背景只在它上面覆盖。
@@ -495,113 +486,18 @@ struct AppShellView: View {
 // `.tint` 是环境值、而公开 API 无法把它还原成"未设置"（`\.tint` 是 package 保护级）。
 // 根节点钉一次就没有"内容被污染再钉回来"这回事，也不再有"新增 Tab 忘了补一句"的坑。
 
-// MARK: - 两段式换页：退场淡出
-
-/// macOS 两段式换页的淡出层；淡出期间禁用页面点击。
-/// iOS 使用系统导航缩放及返回手势，导航栈不参与此淡出。
-struct RouteExitFader: ViewModifier {
-    @Environment(AppModel.self) private var app
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(app.routeExiting ? 0 : 1)
-            .motion(Motion.exit, value: app.routeExiting)
-            .allowsHitTesting(!app.routeExiting)
-    }
-}
+// MARK: - 兼容占位（macOS 已改为蒙版擦除栈，不再按透明度两段淡出）
 
 extension View {
-    /// 仅 macOS 按页挂载淡出层。
-    @ViewBuilder
-    func routeExitFade() -> some View {
-        #if os(macOS)
-        modifier(RouteExitFader())
-        #else
-        self
-        #endif
-    }
-}
+    /// 历史接口保留为直通：macOS 换页由 `MacWipeNavigationStack` 与
+    /// `appNavigationDestination` 的互补蒙版擦除直接管理可见性与交互。
+    func routeExitFade() -> some View { self }
 
-// MARK: - 路由页被盖即隐
+    /// 历史接口保留为直通：macOS 栈内被覆盖页面的显隐由 `MacWipeNavigationStack` 管理。
+    func coveredPageHidden() -> some View { self }
 
-/// 路由页「被盖住即隐藏」。页面是透明的（氛围层透显设计），栈里被当前页盖住的
-/// **路由页**必须自己隐掉，否则会透过当前页漏出——栈根用的是
-/// `.opacity(app.path.isEmpty)`（c9f728c），路由页同理按栈深度驱动：
-/// onAppear（落地即栈顶）时记下自己的深度，`app.path.count` 与之一致＝
-/// 我在栈顶＝可见。
-///
-/// 为什么不用 onDisappear：实测 macOS 26 的导航栈 push 时**不给被盖页发
-/// onDisappear**（探针证实整个进出播放流程零生命周期事件），「被覆盖即复位」
-/// 的生命周期方案因此从未生效——被盖页一直 opacity 1，只是系统平时不
-/// 合成它；播放器开合翻转窗口工具栏可见性、乃至改一次窗口尺寸，都会让它
-/// 重新参与合成，透过透明详情页漏出（用户报「播放完返回详情页背景丢失」）。
-/// 与栈根同一哲学：**path 驱动、与生命周期解耦**。
-///
-/// 仅 macOS 生效：紧凑布局的导航栈宿主不合成被盖页，且 `app.path` 在
-/// 紧凑布局下恒空，深度无意义（iOS 直通）。
-private struct CoveredPageHider: ViewModifier {
-    @Environment(AppModel.self) private var app
-    /// 本页在共享栈里的深度；nil＝尚未落地（落地过渡交给 routeExitFade 复位淡入）。
-    @State private var depth: Int?
-
-    func body(content: Content) -> some View {
-        #if os(macOS)
-        let isTop = depth == app.path.count
-        content
-            .onAppear { depth = app.path.count }
-            .opacity(isTop ? 1 : 0)
-            .motion(Motion.standard, value: isTop)
-        #else
-        content
-        #endif
-    }
-}
-
-extension View {
-    /// 路由页按栈深度自动显隐（见 `CoveredPageHider`）。挂在路由出口上，
-    /// 整页一份，在 `routeExitFade` 之前（退场淡出时本页仍是栈顶）。
-    func coveredPageHidden() -> some View {
-        modifier(CoveredPageHider())
-    }
-}
-
-// MARK: - 呈现式页面宿主被盖即隐
-
-/// 呈现式页面（`navigationDestination(isPresented:)`）**宿主**的「被盖即隐」。
-/// 这类页面不在 `app.path` 上，`CoveredPageHider` 的深度比较看不见这层覆盖，
-/// 宿主在呈现落地后依旧「是栈顶」；而呈现族全是透显设计（资源搜索页声明整窗
-/// 氛围、下载管理页透明透显首页轮播、管理服务器 / 许可证走系统 List·Form 半透
-/// 底），宿主内容会透过它们漏出——与路由页漏出同一族，同样 **绑定驱动**、与
-/// 生命周期解耦（macOS 26 上生命周期回调靠不住，见 `CoveredPageHider`）。
-///
-/// 只动 opacity 不摘视图：宿主的氛围声明（若有）要保持活着，供被盖期间
-/// 整窗层继续渲染、落地页直接取用。
-private struct PresentedCoverHider: ViewModifier {
-    let bindings: [Binding<Bool>]
-
-    private var anyPresented: Bool {
-        bindings.contains { $0.wrappedValue }
-    }
-
-    func body(content: Content) -> some View {
-        #if os(macOS)
-        content
-            .opacity(anyPresented ? 0 : 1)
-            .motion(Motion.standard, value: anyPresented)
-        #else
-        content
-        #endif
-    }
-}
-
-extension View {
-    /// 宿主页在自己呈现的页面存续期间整页隐去（见 `PresentedCoverHider`）。
-    /// 挂在宿主的 navigationDestination 注册点旁，把**自己的**呈现开关都交进来
-    /// （一个宿主可以呈现多页，如设置页的服务器 / 许可证）。谁呈现谁负责交——
-    /// 新增 `navigationDestination(isPresented:)` 时记得回宿主这里登记。
-    func coveredByPresented(_ bindings: Binding<Bool>...) -> some View {
-        modifier(PresentedCoverHider(bindings: bindings))
-    }
+    /// 历史接口保留为直通：macOS 呈现式宿主页的显隐由 `appNavigationDestination` 管理。
+    func coveredByPresented(_ bindings: Binding<Bool>...) -> some View { self }
 }
 
 // MARK: - 自绘返回键
@@ -675,14 +571,13 @@ private struct RegularBackChrome: ViewModifier {
                 content
                 #endif
             } else if title != nil {
-                exitFaded(content)
+                content
                     .navigationBarBackButtonHidden(true)
-                    .toolbar(removing: .title)
-                    .toolbar { toolbarItem }
+                    .activeMacToolbar(removingTitle: true) { toolbarItem }
             } else {
-                exitFaded(content)
+                content
                     .navigationBarBackButtonHidden(true)
-                    .toolbar { toolbarItem }
+                    .activeMacToolbar { toolbarItem }
             }
         }
         #if os(macOS)
@@ -691,18 +586,6 @@ private struct RegularBackChrome: ViewModifier {
         .appScrollEdge()
         .toolbarBackgroundVisibility(.automatic, for: .windowToolbar)
         #endif
-    }
-
-    /// 呈现式页面自己画离场淡出：它不在路由出口（`appRouteView`）上，没人替它挂
-    /// 就只剩「等 0.45s 再硬关」。路由页传 nil（淡出由 `appRouteView` 那份负责，
-    /// 同一层不挂两份）。
-    @ViewBuilder
-    private func exitFaded(_ content: Content) -> some View {
-        if presented != nil {
-            content.routeExitFade()
-        } else {
-            content
-        }
     }
 
     private var toolbarItem: some ToolbarContent {
@@ -785,7 +668,7 @@ extension View {
     }
 
     @ViewBuilder
-    private func appRouteView(_ route: AppModel.Route) -> some View {
+    func appRouteView(_ route: AppModel.Route) -> some View {
         Group {
             switch route {
             case .detail(let item, let source):
@@ -848,7 +731,7 @@ extension View {
             case .about: AboutSettingsView()
             }
         }
-        .navigationTitle(subpage.title)
+        .activeMacNavigationTitle(subpage.title)
         .appShellBackChrome(title: subpage.title)
     }
 }

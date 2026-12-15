@@ -21,8 +21,8 @@ struct BangumiProfileView: View {
                     .padding(.horizontal, contentLeading)
                     .padding(.vertical, 20)
                 }
-                .navigationTitle("我的")
-                .toolbar {
+                .activeMacNavigationTitle("我的")
+                .activeMacToolbar {
                     ToolbarItem(placement: .primaryAction) {
                         Button {
                             Task { await bangumi.signOut() }
@@ -35,7 +35,7 @@ struct BangumiProfileView: View {
                 }
             } else {
                 BangumiLoginView()
-                    .navigationTitle("我的")
+                    .activeMacNavigationTitle("我的")
             }
         }
     }

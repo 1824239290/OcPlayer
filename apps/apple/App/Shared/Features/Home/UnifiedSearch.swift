@@ -25,36 +25,47 @@ enum UnifiedSearchSource: String, CaseIterable, Identifiable {
 
 /// 原生搜索框下的来源列表，不把来源名称写入用户的关键词。
 private struct UnifiedSearchFieldModifier: ViewModifier {
+    @Environment(\.isMacActiveNavigationPage) private var isActive
     @Binding var query: String
     @Binding var source: UnifiedSearchSource
 
     func body(content: Content) -> some View {
+        #if os(iOS)
         content
-            #if os(iOS)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: Text(source.prompt))
-            #else
-            .searchable(text: $query, prompt: Text(source.prompt))
-            #endif
-            .searchSuggestions {
-                ForEach(UnifiedSearchSource.allCases) { option in
-                    Button {
-                        source = option
-                    } label: {
-                        HStack(spacing: 10) {
-                            sourceIcon(option)
-                                .frame(width: 20, height: 18)
-                            Text(option.title)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Spacer()
-                            Image(systemName: "checkmark")
-                                .opacity(source == option ? 1 : 0)
-                                .frame(width: 16)
-                        }
-                    }
-                    .accessibilityLabel(option.title)
+            .searchSuggestions { suggestions }
+        #else
+        content
+            .background {
+                if isActive {
+                    Color.clear
+                        .searchable(text: $query, prompt: Text(source.prompt))
+                        .searchSuggestions { suggestions }
                 }
             }
+        #endif
+    }
+
+    @ViewBuilder
+    private var suggestions: some View {
+        ForEach(UnifiedSearchSource.allCases) { option in
+            Button {
+                source = option
+            } label: {
+                HStack(spacing: 10) {
+                    sourceIcon(option)
+                        .frame(width: 20, height: 18)
+                    Text(option.title)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Spacer()
+                    Image(systemName: "checkmark")
+                        .opacity(source == option ? 1 : 0)
+                        .frame(width: 16)
+                }
+            }
+            .accessibilityLabel(option.title)
+        }
     }
 
     @ViewBuilder

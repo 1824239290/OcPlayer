@@ -436,8 +436,8 @@ struct OpenSourceLicensesView: View {
         .scrollContentBackground(.hidden)
         // 本页是**呈现式叶子页**，不在 `appRouteView` 上，氛围底要单独挂。
         .pageAmbience(AmbienceTarget.sessionPool(app))
-        .navigationTitle("开源许可证")
-        .navigationDestination(isPresented: $showComponent) {
+        .activeMacNavigationTitle("开源许可证")
+        .appNavigationDestination(isPresented: $showComponent) {
             if let selectedComponent {
                 OpenSourceLicenseDetailView(component: selectedComponent)
                     .appShellBackChrome(title: selectedComponent.name, presented: $showComponent)
@@ -516,7 +516,7 @@ private struct OpenSourceLicenseDetailView: View {
         // 本页是从「开源许可证」列表呈现的深层页（不在 `Route`
         // 上），氛围底同样要单独挂。
         .pageAmbience(AmbienceTarget.sessionPool(app))
-        .navigationTitle(component.name)
+        .activeMacNavigationTitle(component.name)
         .task(id: component.id) {
             bundledText = BundledLicenseText.load(paths: component.bundledLicensePaths)
         }

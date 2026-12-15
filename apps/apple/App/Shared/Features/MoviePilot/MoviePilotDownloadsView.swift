@@ -51,7 +51,7 @@ struct MoviePilotDownloadsView: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .refreshable { await refresh() }
-        .navigationTitle("下载管理")
+        .activeMacNavigationTitle("下载管理")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif

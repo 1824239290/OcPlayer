@@ -1,0 +1,729 @@
+import AppDesignKit
+import SwiftUI
+
+// MARK: - 蒙版擦除几何（纯函数，可直接单测）
+
+/// 擦除推进方向（四边随机：右→左、左→右、下→上、上→下）。
+enum MaskWipeDirection: CaseIterable, Equatable, Sendable {
+    /// 从右边缘扫向左边缘。
+    case rightToLeft
+    /// 从左边缘扫向右边缘。
+    case leftToRight
+    /// 从下边缘扫向上边缘。
+    case bottomToTop
+    /// 从上边缘扫向下边缘。
+    case topToBottom
+
+    /// 渐变起点（新页最先露出的那一侧）。
+    var startPoint: UnitPoint {
+        switch self {
+        case .rightToLeft: .trailing
+        case .leftToRight: .leading
+        case .bottomToTop: .bottom
+        case .topToBottom: .top
+        }
+    }
+
+    /// 渐变终点（旧页最后被擦除的那一侧）。
+    var endPoint: UnitPoint {
+        switch self {
+        case .rightToLeft: .leading
+        case .leftToRight: .trailing
+        case .bottomToTop: .top
+        case .topToBottom: .bottom
+        }
+    }
+
+    /// 沿当前方向的有效跨度（横向取宽、纵向取高）。
+    func span(in size: CGSize) -> CGFloat {
+        switch self {
+        case .rightToLeft, .leftToRight: size.width
+        case .bottomToTop, .topToBottom: size.height
+        }
+    }
+
+    /// 随机选取一个与上次不同的方向，避免连续两次重复同一条边。
+    static func random(excluding previous: Self?) -> Self {
+        let candidates = allCases.filter { $0 != previous }
+        return candidates.randomElement() ?? .rightToLeft
+    }
+}
+
+/// 跨容器共享的随机方向选取器（路由栈与呈现式子页共用，避免连续两次撞边）。
+@MainActor
+enum MaskWipeDirectionPicker {
+    private static var lastDirection: MaskWipeDirection?
+
+    static func next() -> MaskWipeDirection {
+        let picked = MaskWipeDirection.random(excluding: lastDirection)
+        lastDirection = picked
+        return picked
+    }
+}
+
+/// 图层在本次擦除中的语义角色。
+enum MaskWipePhaseRole: Equatable, Sendable {
+    /// 退场旧页：`progress = 0` 全可见 → `progress = 1` 完全擦除。
+    case outgoing
+    /// 入场新页：`progress = 0` 全隐藏 → `progress = 1` 完整露出。
+    case incoming
+}
+
+/// 沿擦除轴的线性蒙版单个色标（纯数据，便于验证边界值与互补和恒为 1）。
+struct MaskWipeStop: Equatable {
+    let opacity: Double
+    let location: CGFloat
+}
+
+/// 互补柔边蒙版擦除的色标计算（统一支持左右与上下四个方向）。
+///
+/// 渐变轴沿 `direction.startPoint → direction.endPoint` 归一化到 `[0, 1]`：
+/// - `u = 0` 是擦除起边（新页最先露出），`u = 1` 是对边（旧页最后被擦掉）；
+/// - 对任意位置 `u ∈ [0, 1]`，`.incoming` 与 `.outgoing` 的 alpha 之和恒为 `1`；
+/// - 两层全程零位移（`translate = 0`）、零缩放，透明页面共用底层整窗氛围图时无重影；
+/// - `featherWidth > 0` 时边界为柔边羽化带；`featherWidth == 0` 退化为纯硬边。
+enum MaskWipeGeometry {
+    static func stops(
+        progress: CGFloat,
+        role: MaskWipePhaseRole,
+        span: CGFloat,
+        featherWidth: CGFloat
+    ) -> [MaskWipeStop] {
+        let p = min(max(progress, 0), 1)
+        let s = max(span, 1)
+        let f = max(0, min(featherWidth, s * 0.25))
+
+        // 柔边带 [bandStart, bandEnd]（宽 f）沿 startPoint → endPoint 推进：
+        // - p = 0：位于 [-f, 0]（incoming 全 0，outgoing 全 1）
+        // - p = 1：位于 [s, s + f]（incoming 全 1，outgoing 全 0）
+        let bandStart = -f + p * (s + f)
+        let bandEnd = bandStart + f
+
+        let incomingStops: [MaskWipeStop]
+        if f <= 0.0001 {
+            let split = min(max(bandStart / s, 0), 1)
+            if split <= 0 {
+                incomingStops = [
+                    MaskWipeStop(opacity: 0, location: 0),
+                    MaskWipeStop(opacity: 0, location: 1),
+                ]
+            } else if split >= 1 {
+                incomingStops = [
+                    MaskWipeStop(opacity: 1, location: 0),
+                    MaskWipeStop(opacity: 1, location: 1),
+                ]
+            } else {
+                incomingStops = [
+                    MaskWipeStop(opacity: 1, location: 0),
+                    MaskWipeStop(opacity: 1, location: split),
+                    MaskWipeStop(opacity: 0, location: split),
+                    MaskWipeStop(opacity: 0, location: 1),
+                ]
+            }
+        } else {
+            // incoming alpha(d) = clamp((bandEnd - d) / f, 0, 1)
+            let alpha0 = Double(min(max(bandEnd / f, 0), 1))
+            let alpha1 = Double(min(max((bandEnd - s) / f, 0), 1))
+            var built: [MaskWipeStop] = [MaskWipeStop(opacity: alpha0, location: 0)]
+            if bandStart > 0 && bandStart < s {
+                built.append(MaskWipeStop(opacity: 1, location: bandStart / s))
+            }
+            if bandEnd > 0 && bandEnd < s {
+                built.append(MaskWipeStop(opacity: 0, location: bandEnd / s))
+            }
+            built.append(MaskWipeStop(opacity: alpha1, location: 1))
+            incomingStops = built
+        }
+
+        switch role {
+        case .incoming:
+            return incomingStops
+        case .outgoing:
+            return incomingStops.map { MaskWipeStop(opacity: 1 - $0.opacity, location: $0.location) }
+        }
+    }
+}
+
+// MARK: - 活跃导航页环境键（macOS 工具栏 / 搜索框隔离）
+
+extension EnvironmentValues {
+    /// 当前页面是否是 macOS 导航栈最顶层的活跃页面。
+    ///
+    /// macOS 用纯 SwiftUI `ZStack` 承载蒙版擦除栈，被盖住的下层页面必须保持挂载以保留
+    /// 滚动位置与 `@State`，但只有最顶层页面可以向窗口工具栏贡献 `.toolbar`、
+    /// `.searchable`、`.navigationTitle` 与 `.navigationSubtitle`。
+    /// 默认 `true`（iOS、独立 sheet、预览均按活跃页正常渲染）。
+    @Entry var isMacActiveNavigationPage: Bool = true
+}
+
+// MARK: - macOS 活跃页工具栏 / 搜索框 / 标题门控（不破坏视图结构身份）
+
+private struct ActiveMacToolbarModifier<ToolbarBody: ToolbarContent>: ViewModifier {
+    @Environment(\.isMacActiveNavigationPage) private var isActive
+    let removingTitle: Bool
+    @ToolbarContentBuilder let toolbarBody: () -> ToolbarBody
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content.background {
+            if isActive {
+                if removingTitle {
+                    Color.clear
+                        .toolbar(removing: .title)
+                        .toolbar(content: toolbarBody)
+                } else {
+                    Color.clear
+                        .toolbar(content: toolbarBody)
+                }
+            }
+        }
+        #else
+        if removingTitle {
+            content
+                .toolbar(removing: .title)
+                .toolbar(content: toolbarBody)
+        } else {
+            content
+                .toolbar(content: toolbarBody)
+        }
+        #endif
+    }
+}
+
+private struct ActiveMacTitleRemovingModifier: ViewModifier {
+    @Environment(\.isMacActiveNavigationPage) private var isActive
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content.background {
+            if isActive {
+                Color.clear.toolbar(removing: .title)
+            }
+        }
+        #else
+        content.toolbar(removing: .title)
+        #endif
+    }
+}
+
+private struct ActiveMacNavigationTitleModifier: ViewModifier {
+    @Environment(\.isMacActiveNavigationPage) private var isActive
+    let title: String
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content.background {
+            if isActive {
+                Color.clear.navigationTitle(title)
+            }
+        }
+        #else
+        content.navigationTitle(title)
+        #endif
+    }
+}
+
+private struct ActiveMacNavigationSubtitleModifier: ViewModifier {
+    @Environment(\.isMacActiveNavigationPage) private var isActive
+    let subtitle: String
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content.background {
+            if isActive {
+                Color.clear.navigationSubtitle(subtitle)
+            }
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+private struct ActiveMacSearchableModifier: ViewModifier {
+    @Environment(\.isMacActiveNavigationPage) private var isActive
+    @Binding var text: String
+    let prompt: Text
+    let onSubmit: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content.background {
+            if isActive {
+                if let onSubmit {
+                    Color.clear
+                        .searchable(text: $text, prompt: prompt)
+                        .onSubmit(of: .search, onSubmit)
+                } else {
+                    Color.clear
+                        .searchable(text: $text, prompt: prompt)
+                }
+            }
+        }
+        #else
+        if let onSubmit {
+            content
+                .searchable(text: $text, prompt: prompt)
+                .onSubmit(of: .search, onSubmit)
+        } else {
+            content
+                .searchable(text: $text, prompt: prompt)
+        }
+        #endif
+    }
+}
+
+extension View {
+    /// 仅在当前页面为 macOS 栈顶活跃页时挂载工具栏内容（通过 `.background` 承载，
+    /// 切换活跃态不改变主体视图的结构身份，滚动位置与 `@State` 完整保留）。iOS 直通原生 `.toolbar`。
+    func activeMacToolbar<Content: ToolbarContent>(
+        removingTitle: Bool = false,
+        @ToolbarContentBuilder content: @escaping () -> Content
+    ) -> some View {
+        modifier(ActiveMacToolbarModifier(removingTitle: removingTitle, toolbarBody: content))
+    }
+
+    /// 仅在当前页面为 macOS 栈顶活跃页时隐藏系统标题；iOS 直通 `.toolbar(removing: .title)`。
+    func activeMacToolbarRemovingTitle() -> some View {
+        modifier(ActiveMacTitleRemovingModifier())
+    }
+
+    /// 仅在当前页面为 macOS 栈顶活跃页时发布窗口标题；iOS 直通 `.navigationTitle`。
+    func activeMacNavigationTitle(_ title: String) -> some View {
+        modifier(ActiveMacNavigationTitleModifier(title: title))
+    }
+
+    /// 仅在当前页面为 macOS 栈顶活跃页时发布窗口副标题；iOS 无操作。
+    func activeMacNavigationSubtitle(_ subtitle: String) -> some View {
+        modifier(ActiveMacNavigationSubtitleModifier(subtitle: subtitle))
+    }
+
+    /// 仅在当前页面为 macOS 栈顶活跃页时挂载搜索框（与可选回车提交回调）；iOS 直通原生 `.searchable`。
+    func activeMacSearchable(
+        text: Binding<String>,
+        prompt: Text,
+        onSubmit: (() -> Void)? = nil
+    ) -> some View {
+        modifier(ActiveMacSearchableModifier(text: text, prompt: prompt, onSubmit: onSubmit))
+    }
+
+    func activeMacSearchable(
+        text: Binding<String>,
+        prompt: String,
+        onSubmit: (() -> Void)? = nil
+    ) -> some View {
+        modifier(ActiveMacSearchableModifier(text: text, prompt: Text(prompt), onSubmit: onSubmit))
+    }
+}
+
+// MARK: - 柔边蒙版擦除修饰符
+
+/// 页面在蒙版擦除容器中的可见角色。
+private enum WipeLayerRole: Equatable {
+    /// 静止显示（当前最顶层且不在转场中）。
+    case visible
+    /// 被盖住的静止下层（保活不合成、不拦截点击）。
+    case hidden
+    /// 参与当前转场，正在被擦除的旧页。
+    case outgoing(MaskWipeDirection)
+    /// 参与当前转场，正在露出的新页。
+    case incoming(MaskWipeDirection)
+}
+
+/// 可动画的四向柔边蒙版擦除修饰符。
+///
+/// 始终保持 `.mask` 挂载在视图链中：静止态使用 `Rectangle().ignoresSafeArea()`，
+/// macOS 26 SwiftUI 会将其完全优化掉（零额外离屏层、不隔离 Liquid Glass 采样），
+/// 同时切换转场态不改变主体视图的结构身份，不丢失滚动位置与 `@State`。
+private struct MaskWipeLayerModifier: ViewModifier, @MainActor Animatable {
+    var progress: CGFloat
+    let role: WipeLayerRole
+    let featherWidth: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    private var isHidden: Bool {
+        role == .hidden
+    }
+
+    private var isInteractive: Bool {
+        role == .visible
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isHidden ? 0 : 1)
+            .allowsHitTesting(isInteractive)
+            .accessibilityHidden(isHidden)
+            .mask {
+                switch role {
+                case .visible, .hidden:
+                    Rectangle()
+                        .ignoresSafeArea()
+                case .outgoing(let direction):
+                    wipeGradient(direction: direction, phaseRole: .outgoing)
+                case .incoming(let direction):
+                    wipeGradient(direction: direction, phaseRole: .incoming)
+                }
+            }
+    }
+
+    private func wipeGradient(direction: MaskWipeDirection, phaseRole: MaskWipePhaseRole) -> some View {
+        GeometryReader { proxy in
+            let stops = MaskWipeGeometry.stops(
+                progress: progress,
+                role: phaseRole,
+                span: direction.span(in: proxy.size),
+                featherWidth: featherWidth
+            )
+            LinearGradient(
+                stops: stops.map {
+                    Gradient.Stop(color: .black.opacity($0.opacity), location: $0.location)
+                },
+                startPoint: direction.startPoint,
+                endPoint: direction.endPoint
+            )
+        }
+        .ignoresSafeArea()
+    }
+}
+
+#if os(macOS)
+
+// MARK: - macOS 共享路由栈（蒙版擦除容器）
+
+/// 栈帧身份：同一 `Route`（例如详情 → 相似影片 → 同部影片）在栈中出现多次时各自独立。
+private struct MacStackFrame<Route: Equatable>: Identifiable {
+    let id: UUID
+    let route: Route
+}
+
+/// 正在进行的单次擦除转场快照。
+private struct MacActiveWipe: Equatable {
+    let token: UUID
+    let direction: MaskWipeDirection
+    /// 正在退场的旧页帧 ID（`nil` 表示栈根 `Root`）。
+    let outgoingID: UUID?
+    /// 正在入场的新页帧 ID（`nil` 表示栈根 `Root`）。
+    let incomingID: UUID?
+}
+
+/// macOS 专用蒙版擦除导航栈：替代系统 `NavigationStack`，为全部 push/pop 路由提供
+/// 两层零位移、四边随机方向、柔边羽化的互补蒙版擦除转场。
+///
+/// - **滚动位置与状态保活**：已推入的底层页面保留在同一 `ForEach` 分支中，push/pop
+///   不会重建下层视图；pop 时被弹出的顶层帧也原地保留在 `renderedFrames` 末尾直到擦除
+///   完成再卸载，避免退出动画中途重载图片或丢失滚动位置。
+/// - **工具栏隔离**：`isMacActiveNavigationPage` 只在当前语义栈顶为 `true`，下层与退场页
+///   自动让出窗口工具栏、搜索框与标题。
+struct MacWipeNavigationStack<Route: Equatable, Section: Equatable, Root: View, Destination: View>: View {
+    let path: [Route]
+    let section: Section
+    var featherWidth: CGFloat = Motion.wipeFeatherWidth
+    @ViewBuilder let root: () -> Root
+    @ViewBuilder let destination: (Route) -> Destination
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isMacActiveNavigationPage) private var isParentActive
+
+    @State private var frames: [MacStackFrame<Route>] = []
+    @State private var exitingFrame: MacStackFrame<Route>?
+    @State private var activeWipe: MacActiveWipe?
+    @State private var wipeProgress: CGFloat = 1
+    @State private var cleanupTask: Task<Void, Never>?
+    @State private var lastSection: Section?
+
+    /// 渲染帧列表：pop 擦除期间将退场帧原地保留在末尾，避免视图身份迁移导致重载。
+    private var renderedFrames: [MacStackFrame<Route>] {
+        if let exitingFrame {
+            return frames + [exitingFrame]
+        }
+        return frames
+    }
+
+    var body: some View {
+        ZStack {
+            root()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.isMacActiveNavigationPage, isParentActive && frames.isEmpty)
+                .modifier(MaskWipeLayerModifier(
+                    progress: wipeProgress,
+                    role: role(for: nil),
+                    featherWidth: featherWidth
+                ))
+
+            ForEach(renderedFrames) { frame in
+                destination(frame.route)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .environment(\.isMacActiveNavigationPage, isParentActive && frames.last?.id == frame.id)
+                    .modifier(MaskWipeLayerModifier(
+                        progress: wipeProgress,
+                        role: role(for: frame.id),
+                        featherWidth: featherWidth
+                    ))
+            }
+        }
+        .onAppear {
+            lastSection = section
+            if frames.isEmpty && !path.isEmpty {
+                frames = path.map { MacStackFrame(id: UUID(), route: $0) }
+            }
+        }
+        .onChange(of: section) { _, newSection in
+            guard lastSection != newSection else { return }
+            lastSection = newSection
+            resetForSectionSwitch(to: path)
+        }
+        .onChange(of: path) { _, newPath in
+            syncPath(to: newPath)
+        }
+        .onDisappear {
+            cleanupTask?.cancel()
+            cleanupTask = nil
+        }
+    }
+
+    private func role(for frameID: UUID?) -> WipeLayerRole {
+        if let wipe = activeWipe {
+            if frameID == wipe.outgoingID {
+                return .outgoing(wipe.direction)
+            }
+            if frameID == wipe.incomingID {
+                return .incoming(wipe.direction)
+            }
+            return .hidden
+        }
+        let currentTopID = frames.last?.id
+        return frameID == currentTopID ? .visible : .hidden
+    }
+
+    private func resetForSectionSwitch(to newPath: [Route]) {
+        cleanupTask?.cancel()
+        cleanupTask = nil
+        exitingFrame = nil
+        activeWipe = nil
+        wipeProgress = 1
+        frames = newPath.map { MacStackFrame(id: UUID(), route: $0) }
+    }
+
+    private func syncPath(to newPath: [Route]) {
+        // 切分区时 `selectedSection.didSet` 会同步清空 `path`：由 `onChange(of: section)`
+        // 负责无擦除复位，这里避免在旧分区和空栈之间误触 pop 擦除。
+        if lastSection != section {
+            lastSection = section
+            resetForSectionSwitch(to: newPath)
+            return
+        }
+
+        let oldFrames = frames
+        let oldCount = oldFrames.count
+        let newCount = newPath.count
+
+        // 计算公共前缀，复用既有栈帧 UUID 以保活下层页面。
+        var prefix = 0
+        while prefix < oldCount && prefix < newCount && oldFrames[prefix].route == newPath[prefix] {
+            prefix += 1
+        }
+        if prefix == oldCount && prefix == newCount { return }
+
+        var nextFrames = Array(oldFrames.prefix(prefix))
+        if prefix < newCount {
+            for route in newPath[prefix...] {
+                nextFrames.append(MacStackFrame(id: UUID(), route: route))
+            }
+        }
+
+        let oldTop = oldFrames.last
+        let newTop = nextFrames.last
+
+        guard !reduceMotion else {
+            cleanupTask?.cancel()
+            cleanupTask = nil
+            frames = nextFrames
+            exitingFrame = nil
+            activeWipe = nil
+            wipeProgress = 1
+            return
+        }
+
+        let direction = MaskWipeDirectionPicker.next()
+        let token = UUID()
+        cleanupTask?.cancel()
+
+        frames = nextFrames
+        if let oldTop, !nextFrames.contains(where: { $0.id == oldTop.id }) {
+            exitingFrame = oldTop
+        } else {
+            exitingFrame = nil
+        }
+        activeWipe = MacActiveWipe(
+            token: token,
+            direction: direction,
+            outgoingID: oldTop?.id,
+            incomingID: newTop?.id
+        )
+
+        // 先提交一帧 progress = 0 的起始态，再在下一拍驱动动画到 1，确保新挂载页面有 from-state。
+        var noAnim = Transaction(animation: nil)
+        noAnim.disablesAnimations = true
+        withTransaction(noAnim) {
+            wipeProgress = 0
+        }
+
+        cleanupTask = Task { @MainActor in
+            // 留出 1 帧让新挂载页面先以 progress = 0 完成首次布局与提交，
+            // 避免同帧起播被 SwiftUI 合并成直接跳到 progress = 1。
+            try? await Task.sleep(for: .milliseconds(16))
+            guard !Task.isCancelled, activeWipe?.token == token else { return }
+            withAnimation(Motion.wipe) {
+                wipeProgress = 1
+            }
+            try? await Task.sleep(for: .seconds(Motion.wipeSeconds + 0.04))
+            guard !Task.isCancelled, activeWipe?.token == token else { return }
+            activeWipe = nil
+            exitingFrame = nil
+            wipeProgress = 1
+        }
+    }
+}
+
+// MARK: - macOS 呈现式叶子页（替代 navigationDestination(isPresented:)）
+
+/// 为呈现式页面（管理服务器 / 开源许可证 / 下载管理 / 资源搜索 / 观看记录）提供
+/// 与路由栈一致的四边随机柔边蒙版擦除转场。
+private struct MacWipeDestinationModifier<Destination: View>: ViewModifier {
+    @Binding var isPresented: Bool
+    var featherWidth: CGFloat = Motion.wipeFeatherWidth
+    @ViewBuilder let destination: () -> Destination
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isMacActiveNavigationPage) private var isParentActive
+
+    @State private var isMounted = false
+    @State private var activeTransition: (direction: MaskWipeDirection, presenting: Bool)?
+    @State private var wipeProgress: CGFloat = 1
+    @State private var wipeToken = UUID()
+    @State private var cleanupTask: Task<Void, Never>?
+
+    private var hostRole: WipeLayerRole {
+        if let active = activeTransition {
+            return active.presenting ? .outgoing(active.direction) : .incoming(active.direction)
+        }
+        return isPresented ? .hidden : .visible
+    }
+
+    private var destinationRole: WipeLayerRole {
+        if let active = activeTransition {
+            return active.presenting ? .incoming(active.direction) : .outgoing(active.direction)
+        }
+        return isPresented ? .visible : .hidden
+    }
+
+    func body(content: Content) -> some View {
+        ZStack {
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.isMacActiveNavigationPage, isParentActive && !isPresented)
+                .modifier(MaskWipeLayerModifier(
+                    progress: wipeProgress,
+                    role: hostRole,
+                    featherWidth: featherWidth
+                ))
+
+            if isMounted {
+                destination()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .environment(\.isMacActiveNavigationPage, isParentActive && isPresented)
+                    .modifier(MaskWipeLayerModifier(
+                        progress: wipeProgress,
+                        role: destinationRole,
+                        featherWidth: featherWidth
+                    ))
+            }
+        }
+        .onAppear {
+            if isPresented {
+                isMounted = true
+                activeTransition = nil
+                wipeProgress = 1
+            }
+        }
+        .onChange(of: isPresented) { _, presented in
+            handlePresentationChange(presented)
+        }
+        .onDisappear {
+            cleanupTask?.cancel()
+            cleanupTask = nil
+        }
+    }
+
+    private func handlePresentationChange(_ presented: Bool) {
+        cleanupTask?.cancel()
+
+        guard !reduceMotion else {
+            isMounted = presented
+            activeTransition = nil
+            wipeProgress = 1
+            return
+        }
+
+        let token = UUID()
+        wipeToken = token
+
+        if presented {
+            isMounted = true
+            activeTransition = (MaskWipeDirectionPicker.next(), true)
+        } else {
+            guard isMounted else {
+                activeTransition = nil
+                wipeProgress = 1
+                return
+            }
+            activeTransition = (MaskWipeDirectionPicker.next(), false)
+        }
+
+        var noAnim = Transaction(animation: nil)
+        noAnim.disablesAnimations = true
+        withTransaction(noAnim) {
+            wipeProgress = 0
+        }
+
+        cleanupTask = Task { @MainActor in
+            // 留出 1 帧让目标页以 progress = 0 提交首帧，再起播蒙版擦除。
+            try? await Task.sleep(for: .milliseconds(16))
+            guard !Task.isCancelled, wipeToken == token else { return }
+            withAnimation(Motion.wipe) {
+                wipeProgress = 1
+            }
+            try? await Task.sleep(for: .seconds(Motion.wipeSeconds + 0.04))
+            guard !Task.isCancelled, wipeToken == token else { return }
+            activeTransition = nil
+            wipeProgress = 1
+            if !isPresented {
+                isMounted = false
+            }
+        }
+    }
+}
+
+#endif
+
+extension View {
+    /// 跨平台呈现式子页入口：
+    /// - iOS：原生 `navigationDestination(isPresented:)`（保留系统推入与交互式右滑返回）；
+    /// - macOS：四边随机柔边蒙版擦除（与 `MacWipeNavigationStack` 同源节奏与方向池）。
+    @ViewBuilder
+    func appNavigationDestination<Destination: View>(
+        isPresented: Binding<Bool>,
+        @ViewBuilder destination: @escaping () -> Destination
+    ) -> some View {
+        #if os(macOS)
+        modifier(MacWipeDestinationModifier(isPresented: isPresented, destination: destination))
+        #else
+        navigationDestination(isPresented: isPresented, destination: destination)
+        #endif
+    }
+}

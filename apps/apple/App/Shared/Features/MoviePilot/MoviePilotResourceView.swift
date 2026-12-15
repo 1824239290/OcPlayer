@@ -106,7 +106,7 @@ struct MoviePilotResourceView: View {
                 .padding(.bottom, 48)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .navigationTitle(media.title ?? "资源搜索")
+            .activeMacNavigationTitle(media.title ?? "资源搜索")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -116,7 +116,7 @@ struct MoviePilotResourceView: View {
             // （`OCPLAYER_MOVIEPILOT_TORRENTS=<条数>`，见 `installTorrentFixtureIfRequested`）。
             .task { installTorrentFixtureIfRequested() }
             #endif
-            .navigationDestination(isPresented: $navigateToDownloads) {
+            .appNavigationDestination(isPresented: $navigateToDownloads) {
                 MoviePilotDownloadsView()
                     // 与 MoviePilot 首页那个入口同款顶栏（此前只有系统返回键，
                     // 常规布局下与其它页不一致）。

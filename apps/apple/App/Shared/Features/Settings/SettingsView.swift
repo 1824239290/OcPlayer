@@ -55,7 +55,7 @@ struct SettingsView: View {
 
             TMDbAttributionFooter()
         }
-        .navigationTitle("设置")
+        .activeMacNavigationTitle("设置")
         #if !os(macOS)
         // iPhone / iPad：Tab 根页不挂大标题——「设置」已写在底部 Tab 上，顶部再挂
         // 一遍只白占一截（与首页同一口径，见 HomeView 顶部注释）。子页不受影响：

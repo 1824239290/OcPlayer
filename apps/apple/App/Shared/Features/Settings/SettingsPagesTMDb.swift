@@ -103,7 +103,7 @@ struct TMDbSettingsView: View {
                 serverSettings
             }
         }
-        .navigationTitle("TMDB")
+        .activeMacNavigationTitle("TMDB")
         .confirmationDialog(
             "移除 TMDB 凭据？",
             isPresented: $confirmRemoveKey,

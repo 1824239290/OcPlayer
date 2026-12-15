@@ -109,10 +109,10 @@ struct JellyfinSettingsView: View {
             // 同一条路，不另开呈现路径；消费即清（一次性）。
             if app.pendingPresentedLeaf == .servers {
                 app.pendingPresentedLeaf = nil
-                app.pushPresented { showServers = true }
+                showServers = true
             }
         }
-        .navigationDestination(isPresented: $showServers) {
+        .appNavigationDestination(isPresented: $showServers) {
             ServersView()
                 .appShellBackChrome(title: "管理服务器", presented: $showServers)
         }

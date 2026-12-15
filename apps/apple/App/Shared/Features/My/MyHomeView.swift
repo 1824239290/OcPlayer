@@ -120,12 +120,12 @@ struct MyHomeView: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .navigationTitle(ViewingNavigation.pageTitle)
+        .activeMacNavigationTitle(ViewingNavigation.pageTitle)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(removing: .title)
         #endif
-        .toolbar {
+        .activeMacToolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Menu {
                     if bangumiEnabled {
@@ -172,11 +172,11 @@ struct MyHomeView: View {
         .onChange(of: isOverviewVisible) { _, visible in
             if visible { Task { await refreshAll() } }
         }
-        .navigationDestination(isPresented: $showDownloads) {
+        .appNavigationDestination(isPresented: $showDownloads) {
             MoviePilotDownloadsView()
                 .appShellBackChrome(title: "下载管理", presented: $showDownloads)
         }
-        .navigationDestination(isPresented: $showHistory) {
+        .appNavigationDestination(isPresented: $showHistory) {
             MyViewingHistoryList(history: history, localRecords: localHistory) { app.openSeriesDetail(for: $0) }
                 .appShellBackChrome(title: "观看记录", presented: $showHistory)
         }

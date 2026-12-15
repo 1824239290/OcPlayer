@@ -50,7 +50,7 @@ struct BangumiCollectionListView: View {
             .frame(maxWidth: .infinity)
         }
         .id(collectionType)
-        .navigationTitle("\(subjectType.description)片单")
+        .activeMacNavigationTitle("\(subjectType.description)片单")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -61,7 +61,7 @@ struct BangumiCollectionListView: View {
                 .frame(maxWidth: 1120)
                 .frame(maxWidth: .infinity)
         }
-        .toolbar {
+        .activeMacToolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     Task { await refresh() }

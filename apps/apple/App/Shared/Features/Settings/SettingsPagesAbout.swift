@@ -45,7 +45,7 @@ struct AboutSettingsView: View {
                 .buttonStyle(.plain)
             }
         }
-        .navigationDestination(isPresented: $showLicenses) {
+        .appNavigationDestination(isPresented: $showLicenses) {
             OpenSourceLicensesView()
                 .appShellBackChrome(title: "开源许可证", presented: $showLicenses)
         }
@@ -63,7 +63,7 @@ struct AboutSettingsView: View {
             // 的标记由宿主页（本页）消费并展开，走与手动点击同一条 pushPresented。
             if app.pendingPresentedLeaf == .licenses {
                 app.pendingPresentedLeaf = nil
-                app.pushPresented { showLicenses = true }
+                showLicenses = true
             }
         }
     }
