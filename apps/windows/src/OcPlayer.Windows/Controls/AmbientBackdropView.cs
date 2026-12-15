@@ -44,14 +44,22 @@ public sealed class AmbientBackdropView : Grid, IDisposable
         public void Dispose() { Clear(); foreach (var visual in Visuals) visual.Dispose(); Root.Dispose(); }
     }
 
+    private static readonly Color OpaqueMask = Color.FromArgb(255, 255, 255, 255);
+    private static readonly Color TransparentMask = Color.FromArgb(0, 255, 255, 255);
+
     private readonly Dictionary<string, (LoadedImageSurface Surface, Task<bool> Ready)> _cache = [];
     private readonly Scene[] _scenes;
     private readonly ContainerVisual _container;
     private readonly Compositor _compositor;
     private readonly CompositionEffectFactory? _blur;
     private readonly CompositionEasingFunction _maskEasing;
+    private BackdropWipeSession? _wipe;
+    private (string Source, bool Animate, bool Detail)? _pendingAfterWipe;
+    private CancellationTokenSource? _pendingWipeCts;
     private int _front;
     private bool _dark = true, _expanded, _animations = true, _disposed;
+
+    internal bool IsWiping => _wipe is not null;
 
     public AmbientBackdropView()
     {
@@ -88,12 +96,26 @@ public sealed class AmbientBackdropView : Grid, IDisposable
         _container.Size = new Vector2((float)ActualWidth, (float)ActualHeight);
         foreach (var scene in _scenes)
         {
-            scene.Root.Size = _container.Size;
-            foreach (var visual in scene.Visuals) visual.Size = _container.Size;
-            if (scene.BlurSource is not null)
-                scene.BlurSource.TransformMatrix = Matrix3x2.CreateScale(1.22f, _container.Size / 2);
-            if (scene.Mask is not null) UpdateMask(scene, false);
+            if (_wipe is not null && ReferenceEquals(scene, _scenes[_wipe.OutgoingIndex]))
+            {
+                scene.Root.Size = _container.Size;
+                foreach (var visual in scene.Visuals) visual.Size = _container.Size;
+                if (scene.BlurSource is not null)
+                    scene.BlurSource.TransformMatrix = Matrix3x2.CreateScale(1.22f, _container.Size / 2);
+                continue;
+            }
+            ResizeScene(scene);
         }
+        _wipe?.Resize(_container.Size);
+    }
+
+    private void ResizeScene(Scene scene)
+    {
+        scene.Root.Size = _container.Size;
+        foreach (var visual in scene.Visuals) visual.Size = _container.Size;
+        if (scene.BlurSource is not null)
+            scene.BlurSource.TransformMatrix = Matrix3x2.CreateScale(1.22f, _container.Size / 2);
+        if (scene.Mask is not null) UpdateMask(scene, false);
     }
 
     public void SetStyle(bool dark, bool expanded = false)
@@ -106,6 +128,7 @@ public sealed class AmbientBackdropView : Grid, IDisposable
         foreach (var scene in _scenes)
         {
             if (scene.Key is null) continue;
+            if (_wipe is not null && ReferenceEquals(scene, _scenes[_wipe.OutgoingIndex])) continue;
             if (changedTheme) StyleScene(scene);
             // Header/data refreshes can apply the same style during a flip.
             // Only a page change should replace the running mask animation.
@@ -280,28 +303,32 @@ public sealed class AmbientBackdropView : Grid, IDisposable
         if (_disposed) return false;
         var key = Key(source, pixels);
         if (!_cache.TryGetValue(key, out var entry)) return false;
+
+        if (_wipe is { } wipe)
+        {
+            if (wipe.AnimationStarted && wipe.IncomingPopulated)
+            {
+                // The synchronized wipe is already sweeping with a stable entry backdrop;
+                // defer the late-arriving artwork until the wipe settles so it never pops mid-sweep.
+                _pendingAfterWipe = (source, animate, detail);
+                return true;
+            }
+            var incoming = _scenes[wipe.IncomingIndex];
+            incoming.Root.StopAnimation("Opacity");
+            PopulateScene(incoming, key, entry.Surface, detail);
+            incoming.Root.Opacity = 1;
+            wipe.IncomingPopulated = true;
+            Visibility = Visibility.Visible;
+            return true;
+        }
+
+        CancelPendingAfterWipe();
         if (_scenes[_front].Key == key) return true;
         var previous = _scenes[_front];
         _front = 1 - _front;
-        var scene = _scenes[_front]; scene.Clear(); scene.Detail = detail; scene.Key = key;
+        var scene = _scenes[_front];
         foreach (var current in _scenes) current.Root.StopAnimation("Opacity");
-        CompositionSurfaceBrush ImageBrush()
-        {
-            var brush = _compositor.CreateSurfaceBrush(entry.Surface); brush.Stretch = CompositionStretch.UniformToFill;
-            scene.Brushes.Add(brush); return brush;
-        }
-        scene.BlurSource = ImageBrush();
-        scene.Effect = _blur!.CreateBrush(); scene.Effect.SetSourceParameter("Image", scene.BlurSource); scene.Brushes.Add(scene.Effect);
-        if (detail)
-        {
-            scene.Sharp.Brush = ImageBrush();
-            scene.Mask = Gradient(scene, new Vector2(1, 0), (0, Microsoft.UI.Colors.White), (1, Microsoft.UI.Colors.Transparent));
-            scene.Mask.MappingMode = CompositionMappingMode.Absolute;
-            var masked = _compositor.CreateMaskBrush(); masked.Source = scene.Effect; masked.Mask = scene.Mask;
-            scene.Brushes.Add(masked); scene.Blurred.Brush = masked;
-        }
-        else scene.Blurred.Brush = scene.Effect;
-        Resize(); StyleScene(scene);
+        PopulateScene(scene, key, entry.Surface, detail);
         _container.Children.Remove(scene.Root); _container.Children.InsertAtTop(scene.Root);
         Visibility = Visibility.Visible;
         if (animate && previous.Key is not null)
@@ -316,7 +343,7 @@ public sealed class AmbientBackdropView : Grid, IDisposable
             batch.End();
             batch.Completed += (_, _) =>
             {
-                if (!_disposed && ReferenceEquals(_scenes[_front], scene) && !ReferenceEquals(previous, scene))
+                if (!_disposed && _wipe is null && ReferenceEquals(_scenes[_front], scene) && !ReferenceEquals(previous, scene))
                     previous.Clear();
                 batch.Dispose();
             };
@@ -325,12 +352,139 @@ public sealed class AmbientBackdropView : Grid, IDisposable
         return true;
     }
 
+    private void PopulateScene(Scene scene, string key, LoadedImageSurface surface, bool detail)
+    {
+        scene.Clear();
+        scene.Detail = detail;
+        scene.Key = key;
+        CompositionSurfaceBrush ImageBrush()
+        {
+            var brush = _compositor.CreateSurfaceBrush(surface); brush.Stretch = CompositionStretch.UniformToFill;
+            scene.Brushes.Add(brush); return brush;
+        }
+        scene.BlurSource = ImageBrush();
+        scene.Effect = _blur!.CreateBrush(); scene.Effect.SetSourceParameter("Image", scene.BlurSource); scene.Brushes.Add(scene.Effect);
+        if (detail)
+        {
+            scene.Sharp.Brush = ImageBrush();
+            scene.Mask = Gradient(scene, new Vector2(1, 0), (0, Microsoft.UI.Colors.White), (1, Microsoft.UI.Colors.Transparent));
+            scene.Mask.MappingMode = CompositionMappingMode.Absolute;
+            var masked = _compositor.CreateMaskBrush(); masked.Source = scene.Effect; masked.Mask = scene.Mask;
+            scene.Brushes.Add(masked); scene.Blurred.Brush = masked;
+        }
+        else scene.Blurred.Brush = scene.Effect;
+        ResizeScene(scene); StyleScene(scene);
+    }
+
+    internal void BeginWipe(MaskWipeDirection direction)
+    {
+        if (_disposed || !_animations) return;
+        CancelPendingAfterWipe();
+        if (_wipe is not null) EndWipe();
+        var width = (float)ActualWidth;
+        var height = (float)ActualHeight;
+        if (width <= 0 || height <= 0) return;
+
+        var outgoingIndex = _front;
+        var incomingIndex = 1 - _front;
+        var outgoing = _scenes[outgoingIndex];
+        var incoming = _scenes[incomingIndex];
+        outgoing.Root.StopAnimation("Opacity");
+        incoming.Root.StopAnimation("Opacity");
+        outgoing.Root.Opacity = outgoing.Key is not null ? 1f : 0f;
+        incoming.Clear();
+        incoming.Root.Opacity = 0f;
+
+        _container.Children.Remove(outgoing.Root);
+        _container.Children.Remove(incoming.Root);
+
+        var session = new BackdropWipeSession(
+            _compositor,
+            _maskEasing,
+            outgoing.Root,
+            incoming.Root,
+            outgoingIndex,
+            incomingIndex,
+            direction,
+            width,
+            height);
+        _wipe = session;
+        _container.Children.InsertAtTop(session.ScenesHolder);
+        _container.Children.InsertAtTop(session.Overlay);
+    }
+
+    internal void StartWipeAnimation(float width, float height)
+    {
+        if (_disposed || _wipe is null) return;
+        _wipe.StartAnimation(width, height);
+    }
+
+    internal void EndWipe()
+    {
+        if (_wipe is not { } wipe) return;
+        _wipe = null;
+
+        _container.Children.Remove(wipe.Overlay);
+        _container.Children.Remove(wipe.ScenesHolder);
+        wipe.DetachScenes(_scenes[wipe.OutgoingIndex].Root, _scenes[wipe.IncomingIndex].Root);
+        _container.Children.InsertAtTop(_scenes[wipe.OutgoingIndex].Root);
+        _container.Children.InsertAtTop(_scenes[wipe.IncomingIndex].Root);
+        wipe.Dispose();
+
+        if (wipe.IncomingPopulated)
+        {
+            _front = wipe.IncomingIndex;
+            _scenes[wipe.OutgoingIndex].Clear();
+            _scenes[_front].Root.Opacity = 1f;
+            _container.Children.Remove(_scenes[_front].Root);
+            _container.Children.InsertAtTop(_scenes[_front].Root);
+            Visibility = Visibility.Visible;
+        }
+        else
+        {
+            _scenes[wipe.OutgoingIndex].Clear();
+            _scenes[wipe.IncomingIndex].Clear();
+            Visibility = Visibility.Collapsed;
+        }
+
+        if (_pendingAfterWipe is { } pending && !_disposed)
+        {
+            _pendingAfterWipe = null;
+            _pendingWipeCts = new CancellationTokenSource();
+            var token = _pendingWipeCts.Token;
+            _ = ApplyPendingAfterWipeAsync(pending.Source, pending.Animate, pending.Detail, token);
+        }
+    }
+
+    private async Task ApplyPendingAfterWipeAsync(string source, bool animate, bool detail, CancellationToken token)
+    {
+        try { await ShowAsync(source, animate, token, detail); }
+        catch (OperationCanceledException) { }
+        catch (Exception) { }
+    }
+
+    private void CancelPendingAfterWipe()
+    {
+        _pendingAfterWipe = null;
+        _pendingWipeCts?.Cancel();
+        _pendingWipeCts?.Dispose();
+        _pendingWipeCts = null;
+    }
+
     public Task<bool> ShowCachedAsync(string source, CancellationToken token)
         => _cache.TryGetValue(Key(source, 256), out var entry) && entry.Ready.IsCompletedSuccessfully && entry.Ready.Result
             ? ShowAsync(source, false, token) : Task.FromResult(false);
 
     public void Hide(bool clearCache = false)
     {
+        CancelPendingAfterWipe();
+        if (!clearCache && _wipe is { } wipe)
+        {
+            _scenes[wipe.IncomingIndex].Clear();
+            wipe.IncomingPopulated = false;
+            return;
+        }
+        if (_wipe is not null) EndWipe();
         Visibility = Visibility.Collapsed;
         foreach (var scene in _scenes) scene.Clear();
         if (!clearCache) return;
@@ -341,6 +495,8 @@ public sealed class AmbientBackdropView : Grid, IDisposable
     {
         _animations = enabled;
         if (enabled) return;
+        CancelPendingAfterWipe();
+        if (_wipe is not null) EndWipe();
         foreach (var scene in _scenes) { scene.Root.StopAnimation("Opacity"); if (scene.Detail) UpdateMask(scene, false); }
         _scenes[_front].Root.Opacity = 1; _scenes[1 - _front].Clear();
     }
@@ -355,5 +511,209 @@ public sealed class AmbientBackdropView : Grid, IDisposable
         foreach (var scene in _scenes) scene.Dispose();
         _maskEasing.Dispose();
         _container.Dispose(); _blur?.Dispose();
+    }
+
+    private sealed class BackdropWipeSession : IDisposable
+    {
+        private readonly Compositor _compositor;
+        private readonly CompositionEasingFunction _easing;
+        private readonly MaskWipeDirection _direction;
+        private readonly CompositionVisualSurface _outgoingSurface;
+        private readonly CompositionVisualSurface _incomingSurface;
+        private readonly CompositionSurfaceBrush _outgoingBrush;
+        private readonly CompositionSurfaceBrush _incomingBrush;
+        private readonly CompositionLinearGradientBrush _outgoingGradient;
+        private readonly CompositionLinearGradientBrush _incomingGradient;
+        private readonly CompositionMaskBrush _outgoingMask;
+        private readonly CompositionMaskBrush _incomingMask;
+        private readonly SpriteVisual _outgoingSprite;
+        private readonly SpriteVisual _incomingSprite;
+        private readonly CompositionClip _overlayClip;
+        private bool _disposed;
+
+        public int OutgoingIndex { get; }
+        public int IncomingIndex { get; }
+        public bool AnimationStarted { get; private set; }
+        public bool IncomingPopulated { get; set; }
+        public ContainerVisual ScenesHolder { get; }
+        public ContainerVisual Overlay { get; }
+
+        public BackdropWipeSession(
+            Compositor compositor,
+            CompositionEasingFunction easing,
+            ContainerVisual outgoingRoot,
+            ContainerVisual incomingRoot,
+            int outgoingIndex,
+            int incomingIndex,
+            MaskWipeDirection direction,
+            float width,
+            float height)
+        {
+            _compositor = compositor;
+            _easing = easing;
+            _direction = direction;
+            OutgoingIndex = outgoingIndex;
+            IncomingIndex = incomingIndex;
+
+            var size = new Vector2(Math.Max(width, 1), Math.Max(height, 1));
+            var startBand = MaskWipeGeometry.BandEndpoints(direction, size.X, size.Y, PageMotion.WipeFeatherWidth, 0);
+
+            ScenesHolder = compositor.CreateContainerVisual();
+            ScenesHolder.Size = size;
+            ScenesHolder.Opacity = 0f;
+            ScenesHolder.Children.InsertAtTop(outgoingRoot);
+            ScenesHolder.Children.InsertAtTop(incomingRoot);
+
+            _outgoingSurface = compositor.CreateVisualSurface();
+            _outgoingSurface.SourceVisual = outgoingRoot;
+            _outgoingSurface.SourceOffset = Vector2.Zero;
+            _outgoingSurface.SourceSize = size;
+
+            _incomingSurface = compositor.CreateVisualSurface();
+            _incomingSurface.SourceVisual = incomingRoot;
+            _incomingSurface.SourceOffset = Vector2.Zero;
+            _incomingSurface.SourceSize = size;
+
+            _outgoingBrush = compositor.CreateSurfaceBrush(_outgoingSurface);
+            _outgoingBrush.Stretch = CompositionStretch.Fill;
+            _outgoingBrush.HorizontalAlignmentRatio = 0f;
+            _outgoingBrush.VerticalAlignmentRatio = 0f;
+
+            _incomingBrush = compositor.CreateSurfaceBrush(_incomingSurface);
+            _incomingBrush.Stretch = CompositionStretch.Fill;
+            _incomingBrush.HorizontalAlignmentRatio = 0f;
+            _incomingBrush.VerticalAlignmentRatio = 0f;
+
+            _outgoingGradient = CreateGradient(compositor, startBand, MaskWipePhaseRole.Outgoing);
+            _incomingGradient = CreateGradient(compositor, startBand, MaskWipePhaseRole.Incoming);
+
+            _outgoingMask = compositor.CreateMaskBrush();
+            _outgoingMask.Source = _outgoingBrush;
+            _outgoingMask.Mask = _outgoingGradient;
+
+            _incomingMask = compositor.CreateMaskBrush();
+            _incomingMask.Source = _incomingBrush;
+            _incomingMask.Mask = _incomingGradient;
+
+            _outgoingSprite = compositor.CreateSpriteVisual();
+            _outgoingSprite.Size = size;
+            _outgoingSprite.Brush = _outgoingMask;
+
+            _incomingSprite = compositor.CreateSpriteVisual();
+            _incomingSprite.Size = size;
+            _incomingSprite.Brush = _incomingMask;
+
+            _overlayClip = compositor.CreateInsetClip();
+            Overlay = compositor.CreateContainerVisual();
+            Overlay.Size = size;
+            Overlay.Clip = _overlayClip;
+            Overlay.Children.InsertAtTop(_outgoingSprite);
+            Overlay.Children.InsertAtTop(_incomingSprite);
+        }
+
+        public void Resize(Vector2 size)
+        {
+            if (_disposed) return;
+            var clamped = new Vector2(Math.Max(size.X, 1), Math.Max(size.Y, 1));
+            ScenesHolder.Size = clamped;
+            Overlay.Size = clamped;
+            _outgoingSurface.SourceSize = clamped;
+            _incomingSurface.SourceSize = clamped;
+            _outgoingSprite.Size = clamped;
+            _incomingSprite.Size = clamped;
+        }
+
+        public void StartAnimation(float width, float height)
+        {
+            if (_disposed || AnimationStarted) return;
+            AnimationStarted = true;
+            var size = new Vector2(Math.Max(width, 1), Math.Max(height, 1));
+            Resize(size);
+
+            var startBand = MaskWipeGeometry.BandEndpoints(_direction, size.X, size.Y, PageMotion.WipeFeatherWidth, 0);
+            var endBand = MaskWipeGeometry.BandEndpoints(_direction, size.X, size.Y, PageMotion.WipeFeatherWidth, 1);
+
+            _outgoingGradient.StartPoint = startBand.StartPoint;
+            _outgoingGradient.EndPoint = startBand.EndPoint;
+            _incomingGradient.StartPoint = startBand.StartPoint;
+            _incomingGradient.EndPoint = startBand.EndPoint;
+
+            AnimatePoint(_outgoingGradient, "StartPoint", startBand.StartPoint, endBand.StartPoint);
+            AnimatePoint(_outgoingGradient, "EndPoint", startBand.EndPoint, endBand.EndPoint);
+            AnimatePoint(_incomingGradient, "StartPoint", startBand.StartPoint, endBand.StartPoint);
+            AnimatePoint(_incomingGradient, "EndPoint", startBand.EndPoint, endBand.EndPoint);
+        }
+
+        public void DetachScenes(ContainerVisual outgoingRoot, ContainerVisual incomingRoot)
+        {
+            ScenesHolder.Children.Remove(outgoingRoot);
+            ScenesHolder.Children.Remove(incomingRoot);
+        }
+
+        private void AnimatePoint(CompositionLinearGradientBrush target, string property, Vector2 from, Vector2 to)
+        {
+            using var animation = _compositor.CreateVector2KeyFrameAnimation();
+            animation.Duration = PageMotion.Wipe;
+            animation.InsertKeyFrame(0f, from);
+            animation.InsertKeyFrame(1f, to, _easing);
+            target.StartAnimation(property, animation);
+        }
+
+        private static CompositionLinearGradientBrush CreateGradient(
+            Compositor compositor,
+            MaskWipeBand band,
+            MaskWipePhaseRole role)
+        {
+            var brush = compositor.CreateLinearGradientBrush();
+            brush.MappingMode = CompositionMappingMode.Absolute;
+            brush.ExtendMode = CompositionGradientExtendMode.Clamp;
+            brush.StartPoint = band.StartPoint;
+            brush.EndPoint = band.EndPoint;
+            if (role == MaskWipePhaseRole.Incoming)
+            {
+                brush.ColorStops.Add(compositor.CreateColorGradientStop(0f, OpaqueMask));
+                brush.ColorStops.Add(compositor.CreateColorGradientStop(1f, TransparentMask));
+            }
+            else
+            {
+                brush.ColorStops.Add(compositor.CreateColorGradientStop(0f, TransparentMask));
+                brush.ColorStops.Add(compositor.CreateColorGradientStop(1f, OpaqueMask));
+            }
+            return brush;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _outgoingGradient.StopAnimation("StartPoint");
+            _outgoingGradient.StopAnimation("EndPoint");
+            _incomingGradient.StopAnimation("StartPoint");
+            _incomingGradient.StopAnimation("EndPoint");
+            _outgoingSprite.Brush = null;
+            _incomingSprite.Brush = null;
+            _outgoingMask.Source = null;
+            _outgoingMask.Mask = null;
+            _incomingMask.Source = null;
+            _incomingMask.Mask = null;
+            _outgoingSurface.SourceVisual = null;
+            _incomingSurface.SourceVisual = null;
+            Overlay.Clip = null;
+            Overlay.Children.RemoveAll();
+            ScenesHolder.Children.RemoveAll();
+            _outgoingSprite.Dispose();
+            _incomingSprite.Dispose();
+            _outgoingMask.Dispose();
+            _incomingMask.Dispose();
+            _outgoingGradient.Dispose();
+            _incomingGradient.Dispose();
+            _outgoingBrush.Dispose();
+            _incomingBrush.Dispose();
+            _outgoingSurface.Dispose();
+            _incomingSurface.Dispose();
+            _overlayClip.Dispose();
+            Overlay.Dispose();
+            ScenesHolder.Dispose();
+        }
     }
 }
