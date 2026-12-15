@@ -245,66 +245,62 @@ final class AppModelLifecycleTests: XCTestCase {
     }
 
     #if os(macOS)
-    func testCompactPushAndBackWaitForFadeAndPreserveOtherTabs() async throws {
+    func testCompactPushAndBackLandImmediatelyWithWipeGuardAndPreserveOtherTabs() async throws {
         let app = AppModel()
         app.setCompact(true)
         app.selectedSection = .my
         app.setNavPath([.bangumiCalendar], for: .home)
 
         app.openBangumiProfile()
-        XCTAssertTrue(app.routeExiting)
-        XCTAssertTrue(app.navPath(for: .my).isEmpty, "淡出完成前不应启动系统 push")
-        app.openBangumiCalendar() // 退场中重复点击必须被忽略。
-        try await waitForRouteLanding(app)
+        XCTAssertTrue(app.routeExiting, "擦除期间需保持防连点守卫")
+        XCTAssertEqual(app.navPath(for: .my), [.bangumiProfile], "蒙版擦除立即落地新路由，当帧挂载右侧页面")
+        app.openBangumiCalendar() // 擦除中重复点击必须被忽略。
         XCTAssertEqual(app.navPath(for: .my), [.bangumiProfile])
+        try await waitForRouteLanding(app)
 
         app.back()
         XCTAssertTrue(app.routeExiting)
-        XCTAssertEqual(app.navPath(for: .my), [.bangumiProfile], "返回先淡出，再弹栈")
+        XCTAssertTrue(app.navPath(for: .my).isEmpty, "返回立即弹栈，由栈容器保活退场帧完成擦回")
         try await waitForRouteLanding(app)
-        XCTAssertTrue(app.navPath(for: .my).isEmpty)
         XCTAssertEqual(app.navPath(for: .home), [.bangumiCalendar])
         XCTAssertTrue(app.path.isEmpty)
     }
 
-    func testCompactTabSwitchWaitsForFadeAndKeepsEachStack() async throws {
+    func testSectionSwitchUpdatesImmediatelyWithoutWaitingForWipeGuard() {
         let app = AppModel()
         app.setCompact(true)
         app.setNavPath([.bangumiCalendar], for: .home)
         app.setNavPath([.bangumiProfile], for: .my)
 
         XCTAssertTrue(app.switchSection(.my))
-        XCTAssertEqual(app.selectedSection, .home)
-        XCTAssertTrue(app.routeExiting)
-        XCTAssertFalse(app.switchSection(.settings), "淡出中第二次切换不能覆盖落点")
-        try await waitForRouteLanding(app)
-
         XCTAssertEqual(app.selectedSection, .my)
+        XCTAssertFalse(app.routeExiting, "顶层分区切换不占用 push/pop 蒙版擦除守卫")
+        XCTAssertTrue(app.switchSection(.settings))
+        XCTAssertEqual(app.selectedSection, .settings)
         XCTAssertEqual(app.navPath(for: .home), [.bangumiCalendar])
         XCTAssertEqual(app.navPath(for: .my), [.bangumiProfile])
     }
 
-    func testCompactSystemPopAndPresentedPagesUseSharedFade() async throws {
+    func testCompactSystemPopAndPresentedPagesUseWipeGuard() async throws {
         let app = AppModel()
         app.setCompact(true)
         app.selectedSection = .my
         app.setNavPath([.bangumiProfile, .bangumiCalendar], for: .my)
 
         app.handleNavPathChange([.bangumiProfile], for: .my)
-        XCTAssertEqual(app.navPath(for: .my).count, 2)
+        XCTAssertEqual(app.navPath(for: .my), [.bangumiProfile])
         XCTAssertTrue(app.routeExiting)
         try await waitForRouteLanding(app)
-        XCTAssertEqual(app.navPath(for: .my), [.bangumiProfile])
 
         var presented = false
         app.pushPresented { presented = true }
-        XCTAssertFalse(presented)
-        try await waitForRouteLanding(app)
         XCTAssertTrue(presented)
+        XCTAssertTrue(app.routeExiting)
+        try await waitForRouteLanding(app)
         app.popPresented { presented = false }
-        XCTAssertTrue(presented)
-        try await waitForRouteLanding(app)
         XCTAssertFalse(presented)
+        XCTAssertTrue(app.routeExiting)
+        try await waitForRouteLanding(app)
     }
 
     #else
@@ -388,7 +384,7 @@ final class AppModelLifecycleTests: XCTestCase {
         XCTAssertTrue(app.routeExiting)
 
         app.signOut()
-        try await Task.sleep(for: .seconds(Motion.exitSeconds + Motion.restoreDelay + Motion.standardSeconds))
+        try await Task.sleep(for: .seconds(Motion.wipeSeconds + Motion.standardSeconds))
         XCTAssertTrue(app.navPath(for: .my).isEmpty)
         XCTAssertFalse(app.routeExiting)
         XCTAssertEqual(app.selectedSection, .home)

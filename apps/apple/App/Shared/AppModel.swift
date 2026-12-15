@@ -844,7 +844,8 @@ final class AppModel {
         beginRouteExit(land: dismiss)
     }
 
-    /// 分区切换：iOS 当帧切换；macOS 保留当前页淡出后落地的节奏。
+    /// 分区切换：iOS 当帧切换；macOS 立即落地目标分区并由 `MacWipeNavigationStack`
+    /// 驱动四边随机柔边蒙版擦除（不占用 push/pop 防连点守卫，快速切分区可即时打断）。
     @discardableResult
     func switchSection(_ section: Section) -> Bool {
         #if os(iOS)
@@ -855,9 +856,13 @@ final class AppModel {
             selectedSection = section
             return true
         }
-        return beginRouteExit { [weak self] in
-            self?.selectedSection = section
+        invalidatePendingRouteExit()
+        if reduceMotion {
+            landWithoutAnimation { selectedSection = section }
+        } else {
+            selectedSection = section
         }
+        return true
         #endif
     }
 
@@ -936,9 +941,10 @@ final class AppModel {
     }
 
     /// push、pop 和呈现式页面的统一落地入口。
-    /// iOS 立即修改导航状态，保留系统缩放及交互式返回；macOS 先淡出再落地。
-    /// 减少动态效果时直接禁动画落地。
-    /// - Returns: 请求被接受时为 true；macOS 淡出期间的新请求返回 false。
+    /// iOS 立即修改导航状态，保留系统缩放及交互式返回；macOS 立即落地新状态并由
+    /// `MacWipeNavigationStack` / `appNavigationDestination` 驱动柔边蒙版擦除，同时在
+    /// 擦除窗口期内保持防连点守卫。减少动态效果时直接禁动画落地。
+    /// - Returns: 请求被接受时为 true；macOS 擦除转场进行中的重复请求返回 false。
     @discardableResult
     func beginRouteExit(land: @escaping @MainActor () -> Void) -> Bool {
         #if os(iOS)
@@ -953,18 +959,14 @@ final class AppModel {
         }
         guard !routeExiting else { return false }
         routeExiting = true
-        // 会话代次快照：淡出期间若发生登出/换服/401（`resetBrowseState` 会自增），
-        // 这次换页的意图属于**旧会话**，落地必须作废——否则旧服务器的
-        // `.detail(item)` 会被 append 进新会话的空栈，表现为"刚登录就弹出一个
-        // 不存在于这台服务器的详情页"。`routeExiting` 由重置清掉，不会卡住。
+        // 立即落地路由状态，让 MacWipeNavigationStack / MacWipeDestinationModifier
+        // 当帧就能把新页挂载到蒙版擦除的右侧，不再有旧版两段式淡出的 450ms 空等。
+        landWithoutAnimation(land)
+        // 会话代次快照：擦除期间若发生登出 / 换服 / 切分区（`invalidatePendingRouteExit`
+        // 会自增代次），旧计时器退出时不再误清状态。
         let generation = routeExitGeneration
         Task { @MainActor in
-            try? await Task.sleep(for: .seconds(Motion.exitSeconds))
-            guard generation == routeExitGeneration else { return }
-            landWithoutAnimation(land)
-            // 恢复前留出前置拍：新页（push 落地新建的视图）必须先以隐藏态
-            // 提交一帧，routeExiting 复位的淡入才有 from-state。
-            try? await Task.sleep(for: .seconds(Motion.restoreDelay))
+            try? await Task.sleep(for: .seconds(Motion.wipeSeconds + 0.04))
             guard generation == routeExitGeneration else { return }
             routeExiting = false
         }

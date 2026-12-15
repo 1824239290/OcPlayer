@@ -149,7 +149,7 @@ struct LibraryView: View {
             }
         }
         .motion(Motion.standard, value: isLoading)
-        .searchable(text: $searchText, prompt: Text("搜索本库"))
+        .activeMacSearchable(text: $searchText, prompt: Text("搜索本库"))
         .onChange(of: searchText) { _, _ in
             searchDebounce?.cancel()
             // 立刻把取页键切到新词：不切的话这 350 ms 里网格会继续读旧词的格子，
@@ -170,11 +170,11 @@ struct LibraryView: View {
                 await reloadFromFirstPageCancellable()
             }
         }
-        .navigationTitle(resolvedLibraryName)
+        .activeMacNavigationTitle(resolvedLibraryName)
         #if os(macOS)
-        .navigationSubtitle(subtitleText)
+        .activeMacNavigationSubtitle(subtitleText)
         #endif
-        .toolbar {
+        .activeMacToolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 sortToolbarButton
                 if app.isFileLibraryActive {

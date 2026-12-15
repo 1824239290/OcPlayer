@@ -70,7 +70,7 @@ struct ServersView: View {
         // 氛围底：本页是**呈现式叶子页**（`navigationDestination(isPresented:)`），
         // 不在 `appRouteView` 上，所以要单独挂（统一入口，iOS 自垫 / macOS 靠整窗层）。
         .pageAmbience(AmbienceTarget.sessionPool(app))
-        .navigationTitle("管理服务器")
+        .activeMacNavigationTitle("管理服务器")
         .confirmationDialog(
             "删除服务器？",
             isPresented: Binding(

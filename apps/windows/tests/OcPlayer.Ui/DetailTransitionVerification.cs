@@ -83,7 +83,10 @@ public sealed partial class MainWindow
                         "hero-to-body starts without snapping the mask to its expanded endpoint");
                     await Task.Delay(250);
                     CheckMaskAnimation(completion, "hero-to-body midpoint");
-                    Check(hero.Opacity is > 0 and < 1 && body.Opacity == 0, "real detail flip fades the hero before revealing the body");
+                    Check(_transitions.IsTransitioning && _transitions.LastWipeDirection == MaskWipeDirection.LeftToRight
+                        && hero.Opacity == 1 && body.Opacity == 1 && !hero.IsHitTestVisible && !body.IsHitTestVisible
+                        && ElementCompositionPreview.GetElementChildVisual(PageHost) is ContainerVisual,
+                        "real detail flip wipes hero to body left-to-right alongside blur expansion");
                     _ambient.Update();
                     await Task.Delay(50);
                     CheckMaskAnimation(completion, "same-route backdrop refresh");
@@ -100,6 +103,8 @@ public sealed partial class MainWindow
                     Navigate("detail");
                     batch.End();
                     Check(ReferenceEquals(_transitions.Content, hero), "return flip restores the cached hero");
+                    Check(_transitions.LastWipeDirection == MaskWipeDirection.RightToLeft,
+                        "return flip wipes body to hero right-to-left alongside blur collapse");
                     await Task.Delay(300);
                     CheckMaskAnimation(completion, "body-to-hero midpoint");
                     Ambience.SetStyle(!_model.DarkTheme);

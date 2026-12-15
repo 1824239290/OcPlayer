@@ -461,7 +461,7 @@ struct MyViewingHistoryList: View {
             .padding(.horizontal, contentLeading).padding(.vertical, 20)
             .frame(maxWidth: 1000).frame(maxWidth: .infinity)
         }
-        .navigationTitle("观看记录")
+        .activeMacNavigationTitle("观看记录")
     }
 }
 

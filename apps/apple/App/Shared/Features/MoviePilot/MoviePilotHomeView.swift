@@ -94,9 +94,9 @@ struct MoviePilotHomeView: View {
             integrationGatedContent
             #endif
         }
-        .navigationTitle("MoviePilot")
+        .activeMacNavigationTitle("MoviePilot")
         #if os(macOS)
-        .navigationSubtitle(navigationSubtitleText)
+        .activeMacNavigationSubtitle(navigationSubtitleText)
         #else
         // iPhone / iPad：Tab 根页不挂大标题（与首页同一口径，见 HomeView 顶部
         // 注释）；macOS 是窗口工具栏标题 + 副标题，本来就不占版面，保持原样。
@@ -210,7 +210,7 @@ struct MoviePilotHomeView: View {
             if externalSearchQuery != nil { resultContent }
             else { internalSearchContent }
         }
-        .toolbar {
+        .activeMacToolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
                     sheetMedia = nil
@@ -248,11 +248,11 @@ struct MoviePilotHomeView: View {
                 }
             }
         }
-        .navigationDestination(isPresented: $showDownloads) {
+        .appNavigationDestination(isPresented: $showDownloads) {
             MoviePilotDownloadsView()
                 .appShellBackChrome(title: "下载管理", presented: $showDownloads)
         }
-        .navigationDestination(isPresented: $showResource) {
+        .appNavigationDestination(isPresented: $showResource) {
             if let resourceMedia {
                 MoviePilotResourceView(media: resourceMedia)
                     .appShellBackChrome(
@@ -333,8 +333,7 @@ struct MoviePilotHomeView: View {
     private var internalSearchContent: some View {
         resultContent
         .motion(Motion.slide, value: isSearchingMode)
-        .searchable(text: $keyword, prompt: Text("搜索电影、电视剧、番剧…"))
-        .onSubmit(of: .search) {
+        .activeMacSearchable(text: $keyword, prompt: Text("搜索电影、电视剧、番剧…")) {
             let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
                 submittedKeyword = ""

@@ -305,7 +305,7 @@ extension View {
     @ViewBuilder
     func appShellChrome() -> some View {
         #if os(macOS)
-        toolbar {
+        activeMacToolbar {
             AppShellNavigationToolbarContent()
         }
         .toolbarBackgroundVisibility(.automatic, for: .windowToolbar)

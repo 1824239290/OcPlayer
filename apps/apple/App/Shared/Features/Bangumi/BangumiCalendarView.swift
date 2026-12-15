@@ -206,7 +206,7 @@ struct BangumiCalendarView: View {
                 contentView
             }
         }
-        .searchable(text: $searchKeyword, prompt: "在每日放送中搜索番剧")
+        .activeMacSearchable(text: $searchKeyword, prompt: "在每日放送中搜索番剧")
         // `P2-11`：关键词变化时才重算过滤结果（原先挂在 body 里，每个按键至少两趟全表）。
         //
         // 两条 `.task(id:)` 分工：数据变了重建小写索引，关键词变了重算过滤。
@@ -230,11 +230,11 @@ struct BangumiCalendarView: View {
             if searchableIndex.isEmpty, !days.isEmpty { rebuildSearchableIndex() }
             recomputeFilteredDays()
         }
-        .navigationTitle("每日放送")
+        .activeMacNavigationTitle("每日放送")
         #if os(macOS)
-        .navigationSubtitle(subtitleText)
+        .activeMacNavigationSubtitle(subtitleText)
         #endif
-        .toolbar { toolbar }
+        .activeMacToolbar { toolbar }
         .task { await loadCalendar() }
         .onReceive(NotificationCenter.default.publisher(for: BangumiProgressInvalidation.notificationName)) { _ in
             Task { await reloadLocalInterests() }

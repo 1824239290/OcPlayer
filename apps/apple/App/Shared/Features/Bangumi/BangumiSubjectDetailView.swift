@@ -137,11 +137,11 @@ struct BangumiSubjectDetailView: View {
             .padding(.top, 16)
             .padding(.bottom, 48)
         }
-        .navigationTitle(displayedSubjectName)
+        .activeMacNavigationTitle(displayedSubjectName)
         #if os(macOS)
-        .navigationSubtitle(originalSubjectName ?? "")
+        .activeMacNavigationSubtitle(originalSubjectName ?? "")
         #endif
-        .toolbar { toolbar }
+        .activeMacToolbar { toolbar }
         .task(id: "\(subjectID)-\(bangumi.isAuthenticated)-\(bangumi.isDatabaseReady)") {
             await load()
         }

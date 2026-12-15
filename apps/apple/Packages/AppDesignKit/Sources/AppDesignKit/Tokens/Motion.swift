@@ -26,6 +26,12 @@ public enum Motion {
     /// 落地后的恢复前置拍：新页必须先以「隐藏态」提交至少一帧，透明度恢复
     /// 才有 from-state 可动画（同帧出生即恢复 = 硬切无动画）。
     public static let restoreDelay: Double = 0.05
+    /// macOS 蒙版擦除转场时长（push 右→左擦除，pop 左→右擦回）。
+    public static let wipeSeconds: Double = 0.36
+    /// macOS 蒙版擦除动效曲线：两层零位移、零缩放，仅边界平滑扫过。
+    public static let wipe = Animation.easeInOut(duration: wipeSeconds)
+    /// 蒙版擦除边界的柔边羽化宽度（pt）；设 0 即为纯硬边。
+    public static let wipeFeatherWidth: CGFloat = 44
     /// 沉浸/氛围：仅氛围层（首页轮播），交互不用。
     public static let ambient = Animation.easeInOut(duration: 1.6)
     /// 外观/主题切换（深浅色）的柔和短淡变。

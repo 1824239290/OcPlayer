@@ -64,7 +64,7 @@ struct HomeView: View {
             }
         }
         .motion(Motion.slide, value: isSearching)
-        .navigationTitle("首页")
+        .activeMacNavigationTitle("首页")
         .alert(
             "重命名分类",
             isPresented: Binding(
@@ -128,7 +128,7 @@ struct HomeView: View {
             FileLibraryDetailMatchHost(sourceID: target.sourceID, itemID: target.itemID)
         }
         #if os(macOS)
-        .navigationSubtitle(app.hasActiveMediaSource ? app.activeSourceLabel : "未连接")
+        .activeMacNavigationSubtitle(app.hasActiveMediaSource ? app.activeSourceLabel : "未连接")
         // 常规布局的搜索入口：窗口工具栏搜索框。iOS 走底部放大镜 Tab。
         .unifiedSearchField(query: $searchText, source: $searchSource)
         #else
@@ -140,7 +140,7 @@ struct HomeView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(removing: .title)
         #endif
-        .toolbar {
+        .activeMacToolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 openMediaMenu
                 refreshToolbarButton

@@ -80,7 +80,7 @@ public sealed partial class MainWindow : Window
         };
         RestoreWindowPlacement();
         _ambient = new AmbientBackdropController(Ambience, _model);
-        _transitions = new PageTransitionController(PageHost);
+        _transitions = new PageTransitionController(PageHost, Ambience);
         _scrollEdgeFade = new Controls.ScrollEdgeFade(ScrollEdgeHost, _pageLayout);
         _windowBoundsAnimator = new WindowBoundsAnimator(AppWindow);
         _transitions.ContentChanged += page => _scrollEdgeFade.SetPage(page, _model.Route != "detail");
@@ -226,12 +226,24 @@ public sealed partial class MainWindow : Window
         HeaderActions.Visibility = !serverConnectionPage && (route is "home" or "library") ? Visibility.Visible : Visibility.Collapsed;
         ViewingActions.Visibility = route == "viewing" ? Visibility.Visible : Visibility.Collapsed;
         NavGroup.Visibility = !serverConnectionPage && (route is "home" or "settings" or "viewing") ? Visibility.Visible : Visibility.Collapsed;
-        // When the focused back button disappears, keep focus on the selected section.
-        // SelectionFollowsFocus would otherwise select the first (home) item on return.
-        if (restoreNavigationFocus && NavGroup.Visibility == Visibility.Visible && MainNavigation.SelectedItem is Control navigationItem)
+        // When the focused back button disappears or programmatic navigation leaves focus on
+        // another section item, keep focus on the selected section so SelectionFollowsFocus
+        // cannot later jump back to a stale tab (for example, when closing playback).
+        var staleNavigationFocus = Root.XamlRoot is not null
+            && Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(Root.XamlRoot) is NavigationViewItem focusedNavigationItem
+            && !ReferenceEquals(focusedNavigationItem, MainNavigation.SelectedItem);
+        if ((restoreNavigationFocus || staleNavigationFocus) && NavGroup.Visibility == Visibility.Visible && MainNavigation.SelectedItem is Control navigationItem)
             navigationItem.Focus(FocusState.Programmatic);
         ServerButton.Visibility = route == "home" && !serverConnectionPage ? Visibility.Visible : Visibility.Collapsed;
         if (serverConnectionPage) { Notice.IsOpen = false; Notice.Visibility = Visibility.Collapsed; }
+        var transition = previous == route && !(changedDetail && route is "detail" or "detail-info") ? PageTransitionKind.None : detailFlip ? PageTransitionKind.DetailFlip
+            : (previous is "home" or "viewing" or "settings") && (route is "home" or "viewing" or "settings") ? PageTransitionKind.Section
+            : PageTransitionKind.Route;
+        var wasBackdropOverride = previous is "detail" or "detail-info" || previous.StartsWith("viewing:resources");
+        var isBackdropOverride = route is "detail" or "detail-info" || route.StartsWith("viewing:resources");
+        var syncBackdropWipe = transition == PageTransitionKind.Route
+            && (wasBackdropOverride != isBackdropOverride || (isBackdropOverride && (changedDetail || previous != route)));
+        if (syncBackdropWipe) _transitions.PrepareBackdropWipe();
         _ambient.Update();
         UpdateAmbientActivity();
         if (_searchSource == "bangumi" && !_model.BangumiEnabled || _searchSource == "moviepilot" && !_model.MoviePilotEnabled) _searchSource = "library";
@@ -262,10 +274,10 @@ public sealed partial class MainWindow : Window
             : !App.DemoMode && route == "viewing" ? _integrationPages.Dashboard()
             : route.StartsWith("settings:") ? _pages.SettingsSubpage(route[9..]) : route switch { "library" => _pages.Library(), "detail" => _pages.Detail(), "detail-info" => _pages.DetailInformation(),
                 "viewing" => _pages.Viewing(), "settings" => _pages.Settings(), _ => _pages.Home() };
-        var transition = previous == route ? PageTransitionKind.None : detailFlip ? PageTransitionKind.DetailFlip
-            : (previous is "home" or "viewing" or "settings") && (route is "home" or "viewing" or "settings") ? PageTransitionKind.Section
-            : PageTransitionKind.Route;
-        _transitions.Show(page, transition);
+        MaskWipeDirection? detailFlipDirection = detailFlip
+            ? (route == "detail-info" ? MaskWipeDirection.LeftToRight : MaskWipeDirection.RightToLeft)
+            : null;
+        _transitions.Show(page, transition, detailFlipDirection);
         ApplyIntegrationHeader();
         _detailPageEpisode = _model.SelectedEpisode;
         _navigating = false;

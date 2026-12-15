@@ -107,7 +107,7 @@ struct BangumiHomeView: View {
                 }
             } else {
                 BangumiLoginView()
-                    .navigationTitle("Bangumi")
+                    .activeMacNavigationTitle("Bangumi")
                     #if !os(macOS)
                     // Tab 根页不挂大标题（与首页同一口径，见 HomeView 顶部注释）。
                     .navigationBarTitleDisplayMode(.inline)
@@ -157,8 +157,7 @@ struct BangumiHomeView: View {
             }
         }
         .motion(Motion.slide, value: submittedSearchKeyword.isEmpty)
-        .searchable(text: $searchKeyword, prompt: "搜索 Bangumi 条目")
-        .onSubmit(of: .search) {
+        .activeMacSearchable(text: $searchKeyword, prompt: "搜索 Bangumi 条目") {
             let trimmed = searchKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
                 exitSearchMode()
@@ -172,16 +171,16 @@ struct BangumiHomeView: View {
                 exitSearchMode()
             }
         }
-        .navigationTitle("Bangumi")
+        .activeMacNavigationTitle("Bangumi")
         #if os(macOS)
-        .navigationSubtitle(progressSubtitle)
+        .activeMacNavigationSubtitle(progressSubtitle)
         #else
         // Tab 根页不挂大标题（与首页同一口径，见 HomeView 顶部注释）；macOS 是
         // 窗口工具栏标题 + 副标题，本来就不占版面，保持原样。
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(removing: .title)
         #endif
-        .toolbar { toolbar }
+        .activeMacToolbar { toolbar }
     }
 
     @ViewBuilder
