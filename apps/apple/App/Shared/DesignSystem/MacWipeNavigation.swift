@@ -319,7 +319,7 @@ extension View {
 // MARK: - 柔边蒙版擦除修饰符
 
 /// 页面在蒙版擦除容器中的可见角色。
-private enum WipeLayerRole: Equatable {
+enum WipeLayerRole: Equatable, Sendable {
     /// 静止显示（当前最顶层且不在转场中）。
     case visible
     /// 被盖住的静止下层（保活不合成、不拦截点击）。
@@ -337,12 +337,17 @@ private enum WipeLayerRole: Equatable {
 /// 同时切换转场态不改变主体视图的结构身份，不丢失滚动位置与 `@State`。
 private struct MaskWipeLayerModifier: ViewModifier, @MainActor Animatable {
     var progress: CGFloat
+    var reversed: Bool = false
     let role: WipeLayerRole
     let featherWidth: CGFloat
 
     var animatableData: CGFloat {
         get { progress }
         set { progress = newValue }
+    }
+
+    private var effectiveProgress: CGFloat {
+        reversed ? (1 - progress) : progress
     }
 
     private var isHidden: Bool {
@@ -374,7 +379,7 @@ private struct MaskWipeLayerModifier: ViewModifier, @MainActor Animatable {
     private func wipeGradient(direction: MaskWipeDirection, phaseRole: MaskWipePhaseRole) -> some View {
         GeometryReader { proxy in
             let stops = MaskWipeGeometry.stops(
-                progress: progress,
+                progress: effectiveProgress,
                 role: phaseRole,
                 span: direction.span(in: proxy.size),
                 featherWidth: featherWidth
@@ -388,6 +393,23 @@ private struct MaskWipeLayerModifier: ViewModifier, @MainActor Animatable {
             )
         }
         .ignoresSafeArea()
+    }
+}
+
+extension View {
+    /// 通用四向柔边蒙版擦除层修饰符：供导航栈、呈现式子页及详情页翻页复用。
+    func maskWipeLayer(
+        progress: CGFloat,
+        reversed: Bool = false,
+        role: WipeLayerRole,
+        featherWidth: CGFloat = Motion.wipeFeatherWidth
+    ) -> some View {
+        modifier(MaskWipeLayerModifier(
+            progress: progress,
+            reversed: reversed,
+            role: role,
+            featherWidth: featherWidth
+        ))
     }
 }
 

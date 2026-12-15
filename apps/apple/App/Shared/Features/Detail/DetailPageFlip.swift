@@ -72,10 +72,33 @@ final class DetailPagePager {
     var bodyVisible = false
     /// 模糊块扩张开关:false = 覆盖左侧 68%;true = 扩张到越出右缘(整幅全糊)
     var blurExpanded = false
+    /// 前景蒙版擦除连续进度：`0` 表示完全处于封面页，`1` 表示完全处于正文页；
+    /// 与 `blurExpanded` 在同一 `withAnimation` 事务中同步插值。
+    var bodyRevealProgress: CGFloat = 0
+    /// 正在进行中的翻页擦除方向（`nil` 表示静止态，未启用蒙版）。
+    private(set) var activeWipeDirection: MaskWipeDirection?
+    /// 是否正在从正文翻回封面（`bodyRevealProgress` 由 `1 → 0` 反向插值）。
+    private(set) var isReturningToArt = false
+    /// 翻页是否纵向（iPhone 竖屏为 true，macOS / iPad 宽屏为 false）。
+    var vertical = false
     /// 正文滚动偏移；iOS 只记录顶部 0 / 离开顶部 3，macOS 记录实际值。
     var bodyOffsetY: CGFloat = 0
     /// 系统「降低动态效果」:整套编排压成硬切
     var reduceMotion = false
+
+    var artWipeRole: WipeLayerRole {
+        if let direction = activeWipeDirection {
+            return isReturningToArt ? .incoming(direction) : .outgoing(direction)
+        }
+        return page == .art ? .visible : .hidden
+    }
+
+    var bodyWipeRole: WipeLayerRole {
+        if let direction = activeWipeDirection {
+            return isReturningToArt ? .outgoing(direction) : .incoming(direction)
+        }
+        return page == .body ? .visible : .hidden
+    }
 
     @ObservationIgnored private var bodyPullBeganAtTop = false
     @ObservationIgnored private var bodyPullCrossedThreshold = false
@@ -181,34 +204,45 @@ final class DetailPagePager {
         .easeInOut(duration: duration(seconds)).delay(duration(delay))
     }
 
+    /// 详情页翻页时长：背景模糊遮罩扩张与前景方向性蒙版擦除同频同步。
+    private static let flipSeconds: Double = 0.55
+
     // MARK: - 翻页
 
     func flipToBody() {
         guard page == .art, !isTransitioning else { return }
-        beginTransition()
         page = .body
         // 进第二页时等于「刚到位」：第一下上滚不该立刻把它顶回去
         wasBodyAtTop = true
         topEntryToken = true
         flipArmed = false
         upAccum = 0
-        transitioningUntil = Date().addingTimeInterval(duration(1.0) + 0.05)
-        withAnimation(anim(0.45)) { artForegroundVisible = false }
-        withAnimation(anim(0.55, delay: 0.05)) { blurExpanded = true }
-        withAnimation(anim(0.40, delay: 0.60)) { bodyVisible = true }
+        artForegroundVisible = false
+        bodyVisible = true
+        isReturningToArt = false
+        activeWipeDirection = reduceMotion ? nil : (vertical ? .bottomToTop : .leftToRight)
+        beginTransition()
+        withAnimation(anim(Self.flipSeconds)) {
+            blurExpanded = true
+            bodyRevealProgress = 1
+        }
     }
 
     func flipToArt() {
         guard page == .body, !isTransitioning else { return }
-        beginTransition()
         page = .art
         upAccum = 0
         topEntryToken = true
         flipArmed = false
-        transitioningUntil = Date().addingTimeInterval(duration(1.0) + 0.05)
-        withAnimation(anim(0.45)) { bodyVisible = false }
-        withAnimation(anim(0.55, delay: 0.20)) { blurExpanded = false }
-        withAnimation(anim(0.40, delay: 0.60)) { artForegroundVisible = true }
+        artForegroundVisible = true
+        bodyVisible = false
+        isReturningToArt = true
+        activeWipeDirection = reduceMotion ? nil : (vertical ? .topToBottom : .rightToLeft)
+        beginTransition()
+        withAnimation(anim(Self.flipSeconds)) {
+            blurExpanded = false
+            bodyRevealProgress = 0
+        }
     }
 
     /// 换条目时复位(详情页会按 `.id(item.id)` 重建,这里兜一次 hot reload 场景)。
@@ -220,6 +254,9 @@ final class DetailPagePager {
         artForegroundVisible = true
         bodyVisible = false
         blurExpanded = false
+        bodyRevealProgress = 0
+        activeWipeDirection = nil
+        isReturningToArt = false
         bodyOffsetY = 0
         bodyPullBeganAtTop = false
         bodyPullCrossedThreshold = false
@@ -229,13 +266,17 @@ final class DetailPagePager {
     }
 
     private func beginTransition() {
+        let interval = duration(Self.flipSeconds) + 0.05
         isTransitioning = true
+        transitioningUntil = Date().addingTimeInterval(interval)
         transitionTask?.cancel()
-        let interval = duration(1.0) + 0.05
         transitionTask = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(interval)) }
             catch { return }
-            self?.isTransitioning = false
+            guard let self else { return }
+            self.activeWipeDirection = nil
+            self.isReturningToArt = false
+            self.isTransitioning = false
         }
     }
 

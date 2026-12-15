@@ -322,16 +322,30 @@ internal sealed class PageTransitionVerification : Window
                 third = refreshed;
 
                 var fourth = Page("Detail body");
-                transitions.Show(fourth, PageTransitionKind.DetailFlip);
-                await Task.Delay(420);
-                Sample("detail-background-only", third, fourth);
-                Check(third.Opacity == 0 && fourth.Opacity == 0, "detail leaves a foreground-free interval for mask expansion");
+                transitions.Show(fourth, PageTransitionKind.DetailFlip, MaskWipeDirection.LeftToRight);
                 await Task.Delay(220);
-                Sample("detail-reveal", third, fourth);
-                Check(fourth.Opacity is > 0 and < 1 && !fourth.IsHitTestVisible, "detail body fades in while repeated input is blocked");
-                await Task.Delay(300);
-                Check(host.Children.Count == 1 && transitions.StageChildCount == 1 && fourth.Opacity == 1 && fourth.IsHitTestVisible,
-                    "detail restores input after reveal");
+                Sample("detail-flip-midpoint", third, fourth);
+                var detailWipeVisual = ElementCompositionPreview.GetElementChildVisual(host) as ContainerVisual;
+                Check(transitions.IsTransitioning && transitions.LastWipeDirection == MaskWipeDirection.LeftToRight
+                    && third.Opacity == 1 && fourth.Opacity == 1 && !third.IsHitTestVisible && !fourth.IsHitTestVisible
+                    && detailWipeVisual?.Children.Count == 2,
+                    "detail flip wipes hero to body left-to-right with input blocked");
+                await Task.Delay(450);
+                Check(host.Children.Count == 1 && transitions.StageChildCount == 1
+                    && ElementCompositionPreview.GetElementChildVisual(host) is null
+                    && fourth.Opacity == 1 && fourth.IsHitTestVisible && !transitions.IsTransitioning,
+                    "detail restores input after directional wipe");
+
+                transitions.Show(third, PageTransitionKind.DetailFlip, MaskWipeDirection.RightToLeft);
+                await Task.Delay(220);
+                Check(transitions.IsTransitioning && transitions.LastWipeDirection == MaskWipeDirection.RightToLeft
+                    && !third.IsHitTestVisible && !fourth.IsHitTestVisible,
+                    "detail return wipes body to hero right-to-left with input blocked");
+                await Task.Delay(450);
+                Check(host.Children.Count == 1 && transitions.StageChildCount == 1
+                    && ElementCompositionPreview.GetElementChildVisual(host) is null
+                    && third.Opacity == 1 && third.IsHitTestVisible && !transitions.IsTransitioning,
+                    "detail return restores input after reverse wipe");
 
                 transitions.Show(first, PageTransitionKind.Route);
                 await Task.Delay(100);

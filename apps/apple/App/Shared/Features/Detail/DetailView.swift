@@ -146,12 +146,13 @@ struct DetailView: View {
             let size = geo.size
             ZStack(alignment: .top) {
                 detailScroll
-                    .opacity(pager.bodyVisible ? 1 : 0)
-                    .allowsHitTesting(pager.page == .body && !pager.isTransitioning)
-                    .accessibilityHidden(pager.page != .body || pager.isTransitioning)
+                    .maskWipeLayer(
+                        progress: pager.bodyRevealProgress,
+                        reversed: pager.isReturningToArt,
+                        role: pager.bodyWipeRole
+                    )
 
                 artPage(size: size)
-                    .opacity(pager.artForegroundVisible ? 1 : 0)
                     #if os(iOS)
                     .contentShape(Rectangle())
                     .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
@@ -159,9 +160,12 @@ struct DetailView: View {
                     })
                     .accessibilityAction(named: Text("查看详细信息")) { pager.flipToBody() }
                     #endif
-                    // 放在手势外层：隐藏的封面连同手势一起退出命中测试。
-                    .allowsHitTesting(pager.page == .art && !pager.isTransitioning)
-                    .accessibilityHidden(pager.page != .art || pager.isTransitioning)
+                    // 放在手势外层：隐藏与转场中的封面连同手势一起退出命中测试。
+                    .maskWipeLayer(
+                        progress: pager.bodyRevealProgress,
+                        reversed: pager.isReturningToArt,
+                        role: pager.artWipeRole
+                    )
             }
             .frame(width: size.width, height: size.height)
             .background {
@@ -279,6 +283,7 @@ struct DetailView: View {
         }
         .onChange(of: reduceMotion, initial: true) { _, newValue in
             pager.reduceMotion = newValue
+            pager.vertical = isPhoneDevice
         }
         .onChange(of: detailLayoutStyle) { _, _ in
             pager.reset()

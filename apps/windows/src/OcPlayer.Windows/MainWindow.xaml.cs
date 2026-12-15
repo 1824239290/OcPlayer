@@ -265,7 +265,10 @@ public sealed partial class MainWindow : Window
             : !App.DemoMode && route == "viewing" ? _integrationPages.Dashboard()
             : route.StartsWith("settings:") ? _pages.SettingsSubpage(route[9..]) : route switch { "library" => _pages.Library(), "detail" => _pages.Detail(), "detail-info" => _pages.DetailInformation(),
                 "viewing" => _pages.Viewing(), "settings" => _pages.Settings(), _ => _pages.Home() };
-        _transitions.Show(page, transition);
+        MaskWipeDirection? detailFlipDirection = detailFlip
+            ? (route == "detail-info" ? MaskWipeDirection.LeftToRight : MaskWipeDirection.RightToLeft)
+            : null;
+        _transitions.Show(page, transition, detailFlipDirection);
         ApplyIntegrationHeader();
         _detailPageEpisode = _model.SelectedEpisode;
         _navigating = false;

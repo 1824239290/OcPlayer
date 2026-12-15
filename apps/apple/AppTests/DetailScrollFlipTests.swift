@@ -162,6 +162,38 @@ final class DetailScrollFlipTests: XCTestCase {
         pager.reset()
     }
 
+    func testFlipUsesDirectionalWipeAlignedWithBlurMask() async throws {
+        let wide = DetailPagePager()
+        wide.vertical = false
+        wide.flipToBody()
+        XCTAssertEqual(wide.activeWipeDirection, .leftToRight)
+        XCTAssertFalse(wide.isReturningToArt)
+        XCTAssertEqual(wide.bodyRevealProgress, 1)
+        XCTAssertEqual(wide.artWipeRole, .outgoing(.leftToRight))
+        XCTAssertEqual(wide.bodyWipeRole, .incoming(.leftToRight))
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertNil(wide.activeWipeDirection)
+        XCTAssertEqual(wide.bodyWipeRole, .visible)
+        XCTAssertEqual(wide.artWipeRole, .hidden)
+
+        wide.flipToArt()
+        XCTAssertEqual(wide.activeWipeDirection, .rightToLeft)
+        XCTAssertTrue(wide.isReturningToArt)
+        XCTAssertEqual(wide.bodyRevealProgress, 0)
+        XCTAssertEqual(wide.bodyWipeRole, .outgoing(.rightToLeft))
+        XCTAssertEqual(wide.artWipeRole, .incoming(.rightToLeft))
+        wide.reset()
+
+        let phone = DetailPagePager()
+        phone.vertical = true
+        phone.flipToBody()
+        XCTAssertEqual(phone.activeWipeDirection, .bottomToTop)
+        try await Task.sleep(for: .milliseconds(700))
+        phone.flipToArt()
+        XCTAssertEqual(phone.activeWipeDirection, .topToBottom)
+        phone.reset()
+    }
+
     private func target(_ page: DetailPagePager.Page, dx: CGFloat, dy: CGFloat,
                         atTop: Bool = true) -> DetailPagePager.Page? {
         DetailPagePager.swipeTarget(page: page, translation: CGSize(width: dx, height: dy),

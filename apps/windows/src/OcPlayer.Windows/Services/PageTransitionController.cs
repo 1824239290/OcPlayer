@@ -21,7 +21,7 @@ internal static class PageMotion
     public static readonly TimeSpan DetailRevealDelay = TimeSpan.FromSeconds(.48);
     public static readonly TimeSpan DetailReveal = TimeSpan.FromSeconds(.32);
     public static readonly TimeSpan DetailMask = TimeSpan.FromSeconds(.55);
-    public static TimeSpan DetailMaskDelay(bool expanded) => TimeSpan.FromSeconds(expanded ? .05 : .2);
+    public static TimeSpan DetailMaskDelay(bool expanded) => TimeSpan.Zero;
 }
 
 // Owns both foregrounds until the outgoing animation completes. The fixed
@@ -41,6 +41,7 @@ internal sealed class PageTransitionController : IDisposable
     private Storyboard? _storyboard;
     private WipeSession? _wipe;
     private MaskWipeDirection? _preparedWipeDirection;
+    private MaskWipeDirection? _lastWipeDirection;
     private bool _backdropWipeActive;
     private UIElement? _pendingContent;
     private bool _animations = true;
@@ -49,7 +50,7 @@ internal sealed class PageTransitionController : IDisposable
     public UIElement? Content { get; private set; }
     public event Action<UIElement>? ContentChanged;
     public bool IsTransitioning => _storyboard is not null || _wipe is not null;
-    internal MaskWipeDirection? LastWipeDirection => _directionPicker.LastDirection;
+    internal MaskWipeDirection? LastWipeDirection => _lastWipeDirection;
     internal int StageChildCount => _stage.Children.Count;
 
     public PageTransitionController(Grid host, Controls.AmbientBackdropView? backdrop = null)
@@ -72,7 +73,7 @@ internal sealed class PageTransitionController : IDisposable
         _backdrop.BeginWipe(direction);
     }
 
-    public void Show(UIElement content, PageTransitionKind kind)
+    public void Show(UIElement content, PageTransitionKind kind, MaskWipeDirection? fixedDirection = null)
     {
         if (_disposed || ReferenceEquals(content, Content))
         {
@@ -105,8 +106,12 @@ internal sealed class PageTransitionController : IDisposable
             return;
         }
 
+        if (kind == PageTransitionKind.DetailFlip
+            && TryStartMaskWipe(outgoing, outgoingSlot, content, fixedDirection ?? MaskWipeDirection.LeftToRight, PageMotion.DetailMask))
+            return;
+
         if (kind is PageTransitionKind.Route or PageTransitionKind.Section
-            && TryStartMaskWipe(outgoing, outgoingSlot, content, preparedDirection))
+            && TryStartMaskWipe(outgoing, outgoingSlot, content, fixedDirection ?? preparedDirection, PageMotion.Wipe))
             return;
 
         EndBackdropWipe();
@@ -138,14 +143,15 @@ internal sealed class PageTransitionController : IDisposable
         storyboard.Begin();
     }
 
-    private bool TryStartMaskWipe(UIElement outgoing, Grid outgoingSlot, UIElement incoming, MaskWipeDirection? preparedDirection)
+    private bool TryStartMaskWipe(UIElement outgoing, Grid outgoingSlot, UIElement incoming, MaskWipeDirection? explicitDirection, TimeSpan duration)
     {
         var width = _host.ActualWidth;
         var height = _host.ActualHeight;
         if (width <= 0 || height <= 0 || !_host.IsLoaded)
             return false;
 
-        var direction = preparedDirection ?? _directionPicker.Next();
+        var direction = explicitDirection ?? _directionPicker.Next();
+        _lastWipeDirection = direction;
         outgoing.Opacity = 1;
         outgoing.IsHitTestVisible = false;
         incoming.Opacity = 1;
@@ -158,7 +164,6 @@ internal sealed class PageTransitionController : IDisposable
         _activeSlot = incomingSlot;
         _stage.Children.Add(incomingSlot);
         ContentChanged?.Invoke(incoming);
-        _host.UpdateLayout();
 
         var compositor = ElementCompositionPreview.GetElementVisual(_host).Compositor;
         var stageVisual = ElementCompositionPreview.GetElementVisual(_stage);
@@ -167,6 +172,7 @@ internal sealed class PageTransitionController : IDisposable
             outgoingSlot,
             incomingSlot,
             direction,
+            duration,
             (float)_host.ActualWidth,
             (float)_host.ActualHeight);
 
@@ -309,6 +315,7 @@ internal sealed class PageTransitionController : IDisposable
     {
         private readonly Compositor _compositor;
         private readonly MaskWipeDirection _direction;
+        private readonly TimeSpan _duration;
         private readonly CompositionVisualSurface _outgoingSurface;
         private readonly CompositionVisualSurface _incomingSurface;
         private readonly CompositionSurfaceBrush _outgoingBrush;
@@ -333,11 +340,13 @@ internal sealed class PageTransitionController : IDisposable
             UIElement outgoing,
             UIElement incoming,
             MaskWipeDirection direction,
+            TimeSpan duration,
             float width,
             float height)
         {
             _compositor = compositor;
             _direction = direction;
+            _duration = duration;
             var size = new Vector2(Math.Max(width, 1), Math.Max(height, 1));
             var startBand = MaskWipeGeometry.BandEndpoints(direction, size.X, size.Y, PageMotion.WipeFeatherWidth, 0);
 
@@ -399,7 +408,7 @@ internal sealed class PageTransitionController : IDisposable
             if (dispatcherQueue is not null)
             {
                 var timer = dispatcherQueue.CreateTimer();
-                timer.Interval = PageMotion.Wipe + TimeSpan.FromMilliseconds(250);
+                timer.Interval = _duration + TimeSpan.FromMilliseconds(250);
                 timer.IsRepeating = false;
                 timer.Tick += (_, _) =>
                 {
@@ -454,7 +463,7 @@ internal sealed class PageTransitionController : IDisposable
         private void AnimatePoint(CompositionLinearGradientBrush target, string property, Vector2 from, Vector2 to)
         {
             using var animation = _compositor.CreateVector2KeyFrameAnimation();
-            animation.Duration = PageMotion.Wipe;
+            animation.Duration = _duration;
             animation.InsertKeyFrame(0f, from);
             animation.InsertKeyFrame(1f, to, _easing);
             target.StartAnimation(property, animation);
