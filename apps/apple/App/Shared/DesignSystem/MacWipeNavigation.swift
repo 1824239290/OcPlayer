@@ -161,12 +161,15 @@ extension EnvironmentValues {
 private struct ActiveMacToolbarModifier<ToolbarBody: ToolbarContent>: ViewModifier {
     @Environment(\.isMacActiveNavigationPage) private var isActive
     let removingTitle: Bool
+    /// 宿主页下面展开了 `appNavigationDestination` 呈现式子页时，撤下宿主自己的
+    /// 返回键 / 标题工具项，只留子页那套（否则两个返回键会并排显示）。
+    let isSuppressed: Bool
     @ToolbarContentBuilder let toolbarBody: () -> ToolbarBody
 
     func body(content: Content) -> some View {
         #if os(macOS)
         content.background {
-            if isActive {
+            if isActive && !isSuppressed {
                 if removingTitle {
                     Color.clear
                         .toolbar(removing: .title)
@@ -278,9 +281,14 @@ extension View {
     /// 切换活跃态不改变主体视图的结构身份，滚动位置与 `@State` 完整保留）。iOS 直通原生 `.toolbar`。
     func activeMacToolbar<Content: ToolbarContent>(
         removingTitle: Bool = false,
+        isSuppressed: Bool = false,
         @ToolbarContentBuilder content: @escaping () -> Content
     ) -> some View {
-        modifier(ActiveMacToolbarModifier(removingTitle: removingTitle, toolbarBody: content))
+        modifier(ActiveMacToolbarModifier(
+            removingTitle: removingTitle,
+            isSuppressed: isSuppressed,
+            toolbarBody: content
+        ))
     }
 
     /// 仅在当前页面为 macOS 栈顶活跃页时隐藏系统标题；iOS 直通 `.toolbar(removing: .title)`。
@@ -659,15 +667,17 @@ struct MacWipeNavigationStack<Route: Equatable, Section: Equatable, Root: View, 
             // 避免同帧起播被 SwiftUI 合并成直接跳到 progress = 1。
             try? await Task.sleep(for: .milliseconds(16))
             guard !Task.isCancelled, activeWipe?.token == token else { return }
-            withAnimation(Motion.wipe) {
+            // 以动画自己的完成回调收尾，而不是再睡一个「时长 + 缓冲」的固定时长：
+            // 慢帧 / 主线程拥堵时不会在蒙版扫完之前提前撤掉退场层。
+            withAnimation(Motion.wipe, completionCriteria: .logicallyComplete) {
+                wipeProgress = 1
+            } completion: {
+                guard activeWipe?.token == token else { return }
+                activeWipe = nil
+                exitingRoot = nil
+                exitingFrame = nil
                 wipeProgress = 1
             }
-            try? await Task.sleep(for: .seconds(Motion.wipeSeconds + 0.04))
-            guard !Task.isCancelled, activeWipe?.token == token else { return }
-            activeWipe = nil
-            exitingRoot = nil
-            exitingFrame = nil
-            wipeProgress = 1
         }
     }
 }
@@ -805,15 +815,16 @@ private struct MacWipeDestinationModifier<Destination: View>: ViewModifier {
             // 留出 1 帧让目标页以 progress = 0 提交首帧，再起播蒙版擦除。
             try? await Task.sleep(for: .milliseconds(16))
             guard !Task.isCancelled, wipeToken == token else { return }
-            withAnimation(Motion.wipe) {
+            // 与栈内擦除一致：由动画完成回调收尾，避免掉帧时提前卸载目标页。
+            withAnimation(Motion.wipe, completionCriteria: .logicallyComplete) {
                 wipeProgress = 1
-            }
-            try? await Task.sleep(for: .seconds(Motion.wipeSeconds + 0.04))
-            guard !Task.isCancelled, wipeToken == token else { return }
-            activeTransition = nil
-            wipeProgress = 1
-            if !isPresented {
-                isMounted = false
+            } completion: {
+                guard wipeToken == token else { return }
+                activeTransition = nil
+                wipeProgress = 1
+                if !isPresented {
+                    isMounted = false
+                }
             }
         }
     }

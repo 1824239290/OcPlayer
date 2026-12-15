@@ -232,6 +232,10 @@ struct BangumiHomeView: View {
                     .refreshable { await refresh(force: false) }
                 }
             }
+            // 骨架 → 内容 / 失败 / 空态的原位切换走默认透明度过渡；
+            // loader 的这两个字段变化就是状态切换的时点。
+            .motion(Motion.standard, value: loader.items.isEmpty)
+            .motion(Motion.standard, value: loader.isLoading)
         } else {
             skeletonView
         }
@@ -319,6 +323,8 @@ struct BangumiHomeView: View {
                         }
                     }
                 }
+                .motion(Motion.standard, value: loader.items.isEmpty)
+                .motion(Motion.standard, value: loader.isLoading)
             } else {
                 searchSkeletonView
             }

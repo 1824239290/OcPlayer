@@ -1546,7 +1546,7 @@ private struct DetailHeroEpisodeThumb: View {
         }
         .shadow(color: .black.opacity(hovering ? 0.28 : 0.14), radius: hovering ? 12 : 6, y: hovering ? 5 : 2)
         .scaleEffect(hovering && isPlayable ? 1.03 : 1)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hovering)
+        .motion(Motion.fast, value: hovering)
         .opacity(isPlayable ? 1 : 0.72)
     }
 

@@ -36,6 +36,8 @@ public enum Motion {
     public static let ambient = Animation.easeInOut(duration: 1.6)
     /// 外观/主题切换（深浅色）的柔和短淡变。
     public static let theme = Animation.easeInOut(duration: 0.5)
+    /// 背景图替换（详情头图 / 氛围图）的交叉淡变。
+    public static let backdrop = Animation.easeInOut(duration: 0.35)
     /// 卡片/对象抬升的轻弹簧（悬停 lift、选集高亮）。
     public static let lift = Animation.spring(response: 0.34, dampingFraction: 0.84, blendDuration: 0.12)
     /// 玻璃 / Liquid 形变（HUD 面板）。

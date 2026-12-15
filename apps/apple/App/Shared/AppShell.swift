@@ -559,6 +559,9 @@ struct AppShellBackButton: View {
 private struct RegularBackChrome: ViewModifier {
     @Environment(AppModel.self) private var app
     @Environment(\.horizontalSizeClass) private var sizeClass
+    /// 本页内部又展开了 `appNavigationDestination` 呈现式子页时，宿主页的
+    /// 返回键 / 标题要和子页自己的 chrome 二选一，避免顶栏并排出现两套返回键。
+    @State private var hasPresentedDescendant = false
     let title: String?
     var libraryID: MediaLibrary.ID? = nil
     /// 非 nil 表示本页由 `navigationDestination(isPresented:)` 呈现：返回键改走
@@ -589,13 +592,18 @@ private struct RegularBackChrome: ViewModifier {
             } else if title != nil {
                 content
                     .navigationBarBackButtonHidden(true)
-                    .activeMacToolbar(removingTitle: true) { toolbarItem }
+                    .activeMacToolbar(removingTitle: true, isSuppressed: hasPresentedDescendant) { toolbarItem }
             } else {
                 content
                     .navigationBarBackButtonHidden(true)
-                    .activeMacToolbar { toolbarItem }
+                    .activeMacToolbar(isSuppressed: hasPresentedDescendant) { toolbarItem }
             }
         }
+        #if os(macOS)
+        .onPreferenceChange(MacHasPresentedDestinationKey.self) { hasPresented in
+            hasPresentedDescendant = hasPresented
+        }
+        #endif
         #if os(macOS)
         // Each destination owns its edge state; returning to the root must not
         // leave the destination's material over the previous page.

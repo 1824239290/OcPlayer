@@ -102,7 +102,7 @@ struct BackdropAmbienceView: View {
                 )
             }
         }
-        .animation(Motion.theme, value: colorScheme)
+        .motion(Motion.theme, value: colorScheme)
     }
 }
 
