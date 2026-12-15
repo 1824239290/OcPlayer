@@ -72,7 +72,7 @@ struct AmbientBackdropCarousel: View {
                     .transition(.section)
                 }
             }
-            .animation(Motion.ambient, value: app.ambienceIndex)
+            .motion(Motion.ambient, value: app.ambienceIndex)
         }
     }
 }

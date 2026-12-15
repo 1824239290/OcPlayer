@@ -8,8 +8,6 @@ struct DetailBackdropView: View {
     /// nil 为全页氛围版式；翻页版式只动画模糊遮罩的扩张。
     var expanded: Bool? = nil
     var vertical = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     var body: some View {
         ZStack {
             Color.pageBackground
@@ -38,7 +36,7 @@ struct DetailBackdropView: View {
         }
         .frame(width: viewport.width, height: viewport.height)
         .clipped()
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: artwork.content?.target.url)
+        .motion(Motion.backdrop, value: artwork.content?.target.url)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }

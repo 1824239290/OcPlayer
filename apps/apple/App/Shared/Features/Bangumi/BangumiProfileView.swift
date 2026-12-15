@@ -148,7 +148,7 @@ private struct CollectionSection: View {
             }
         }
         .motion(Motion.standard, value: selected)
-        .animation(Motion.standard, value: subjects.count)
+        .motion(Motion.standard, value: subjects.count)
         .task(id: "\(subjectType.rawValue)-\(selected.rawValue)") {
             await load()
         }

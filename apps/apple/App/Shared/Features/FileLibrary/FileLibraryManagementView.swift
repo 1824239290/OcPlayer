@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 /// 把文件夹、扫描与刮削状态收拢在同一处，不再按任务类型重复罗列分类。
 struct FileLibraryManagementView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
     let sourceID: String
 
@@ -607,7 +608,7 @@ struct FileLibraryManagementView: View {
                 if unmatchedItems.count > Self.unmatchedPreviewLimit {
                     ManagementInsetDivider()
                     Button {
-                        withAnimation(.snappy) { showsAllUnmatched.toggle() }
+                        withAnimation(reduceMotion ? nil : Motion.standard) { showsAllUnmatched.toggle() }
                     } label: {
                         HStack(spacing: 4) {
                             Text(showsAllUnmatched ? "收起" : "显示全部 \(unmatchedItems.count) 项")

@@ -401,6 +401,7 @@ struct MoviePilotHomeView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .motion(Motion.standard, value: selectedCategory)
+            .motion(Motion.standard, value: isLoadingSubscribes)
         }
         .contentMargins(.horizontal, 0, for: .scrollContent)
         .scrollBounceBehavior(.basedOnSize)
@@ -597,6 +598,9 @@ struct MoviePilotHomeView: View {
                 .scrollBounceBehavior(.basedOnSize)
             }
         }
+        // 首次搜索的「转圈 → 结果 / 失败 / 空态」同拍淡变（已有结果时换词
+        // 只更新列表内容，不触发这层整块过渡）。
+        .motion(Motion.standard, value: isSearching)
     }
 
     /// 「这一条媒体是否已订阅」的 O(1) 索引（`P2-13`）。

@@ -64,6 +64,10 @@ struct HomeView: View {
             }
         }
         .motion(Motion.slide, value: isSearching)
+        // 骨架 / 失败 / 空态 / 内容四态同拍交叉淡变（与 LibraryView 的
+        // `.motion(..., value: isLoading)` 同构）；否则首载慢于启动动画时，
+        // 骨架撤下会直接硬切到成品页。
+        .motion(Motion.standard, value: app.homePresentation)
         .activeMacNavigationTitle("首页")
         .alert(
             "重命名分类",
@@ -555,6 +559,22 @@ struct HomeSearchContent: View {
     @State private var activeSearchID: UUID?
     private static let searchPageSize = 100
 
+    /// 搜索区当前展示的根级状态。用来只在该状态真正切换时驱动一次过渡，
+    /// 避免旧结果换新结果时整页跟着动画。
+    private enum SearchPhase: Equatable {
+        case loading
+        case failure(String)
+        case empty
+        case results
+    }
+
+    private var searchPhase: SearchPhase {
+        if searchResults.isEmpty && (isSearchLoading || !searchLanded) { return .loading }
+        if let searchError, searchResults.isEmpty { return .failure(searchError) }
+        if searchResults.isEmpty { return .empty }
+        return .results
+    }
+
     var body: some View {
         searchContent
             .task(id: "\(app.sessionGeneration)#\(query)") { await queryChanged() }
@@ -671,6 +691,7 @@ struct HomeSearchContent: View {
                 .motion(Motion.standard, value: searchResults.count)
             }
         }
+        .motion(Motion.standard, value: searchPhase)
     }
 
     private var searchLoadMoreFooter: some View {
