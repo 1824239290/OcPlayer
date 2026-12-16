@@ -71,9 +71,21 @@ struct LocalPlaybackProgress: Sendable {
     // 完成记录立即退出续播列表，不必等服务端回读确认；进度与已看标记仍独立保存。
     var completed = false
 
+    /// 未确认的本地末次进度不是永久锁：服务端迟迟没有回读确认时最多保护 24 小时。
+    /// 超过之后下一次刷新读到不同位置就采用远端，否则换成别的客户端继续看会
+    /// 被这份旧记录永久压住。
+    static let unconfirmedProtectionInterval: TimeInterval = 24 * 60 * 60
+    /// 本地/服务端时钟可能有偏差：只把「明显更晚」的 LastPlayedDate 当作
+    /// 另一客户端的新播放，避免日常的小时钟偏差误推翻尚未确认的本地进度。
+    static let lastPlayedClockTolerance: TimeInterval = 30
+
     static func isComplete(position: Double, duration: Double?) -> Bool {
         guard let duration, duration > 0 else { return false }
         return position >= max(0, duration - 2)
+    }
+
+    func isExpired(now: Date) -> Bool {
+        confirmedAt == nil && now.timeIntervalSince(recordedAt) >= Self.unconfirmedProtectionInterval
     }
 
     func protects(requestStartedAt: Date) -> Bool {
@@ -83,7 +95,15 @@ struct LocalPlaybackProgress: Sendable {
     mutating func observe(_ remote: MediaItem, requestStartedAt: Date, now: Date) {
         guard let local = item.playState, let remote = remote.playState else { return }
         let samePosition = abs(local.positionSeconds - remote.positionSeconds) < 1
-        if !protects(requestStartedAt: requestStartedAt) {
+        // 服务端 LastPlayedDate 晚于本地写入，说明本地停播后又有新的播放行为
+        // （典型是另一台设备继续观看）；或这份未确认记录已经过期。两者都让
+        // 新的服务端快照接管，不再等一个永远不会到来的“同位置回读”。
+        let remotePlayedLater = remote.lastPlayedAt.map {
+            $0 > recordedAt.addingTimeInterval(Self.lastPlayedClockTolerance)
+        } ?? false
+        let trustRemote = confirmedAt == nil && requestStartedAt >= recordedAt
+            && (remotePlayedLater || isExpired(now: now))
+        if !protects(requestStartedAt: requestStartedAt) || trustRemote {
             // 只把离开片尾的回退、或清零后的重新播放认作重看；向前校正及两秒内的
             // 片尾抖动仍属于完成。缺少进度字段也不能授权撤销完成状态。
             let rewound = remote.positionSeconds < local.positionSeconds - 2
@@ -93,6 +113,7 @@ struct LocalPlaybackProgress: Sendable {
                 completed = false
             }
             item.playState = remote
+            if trustRemote { confirmedAt = now }
             return
         }
         guard confirmedAt == nil, requestStartedAt >= recordedAt else { return }
@@ -218,6 +239,7 @@ extension MetadataStore {
             var ids = Set(merged.map(\.id))
             let missing = pending.values.filter {
                 !$0.completed && $0.protects(requestStartedAt: requestStartedAt)
+                    && !$0.isExpired(now: now)
                     && Self.isValidResumeItem($0.item)
                     && ($0.item.playState?.played == false || $0.confirmedAt == nil)
                     && ($0.item.playState?.positionSeconds ?? 0) > 0 && !ids.contains($0.item.id)

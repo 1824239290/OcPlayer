@@ -8,7 +8,8 @@ extension EmbyUserDataDTO {
             played: played,
             playedPercentage: playedPercentage,
             playbackPositionTicks: playbackPositionTicks,
-            unplayedItemCount: unplayedItemCount
+            unplayedItemCount: unplayedItemCount,
+            lastPlayedAt: lastPlayedDate.flatMap(EmbyServer.historyDate)
         )
     }
 }

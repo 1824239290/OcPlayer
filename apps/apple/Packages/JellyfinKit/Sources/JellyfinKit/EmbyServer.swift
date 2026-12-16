@@ -121,7 +121,7 @@ public struct EmbyServer: CoreTransportServer {
         }, totalRecordCount: result.totalRecordCount)
     }
 
-    private static func historyDate(_ value: String) -> Date? {
+    static func historyDate(_ value: String) -> Date? {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.date(from: value) ?? ISO8601DateFormatter().date(from: value)
@@ -305,7 +305,7 @@ public struct EmbyServer: CoreTransportServer {
     // MARK: - 详情
 
     public func item(_ id: String) async throws -> MediaItem {
-        try await detail(id, fields: "People,Genres,Overview,Chapters,PrimaryImageAspectRatio").domainItem
+        try await detail(id, fields: "People,Genres,Overview,Chapters,PrimaryImageAspectRatio,UserDataLastPlayedDate").domainItem
     }
 
     public func chapters(itemID: String) async throws -> [JellyfinChapter] {
@@ -483,6 +483,7 @@ public struct EmbyServer: CoreTransportServer {
             ("enableImageTypes", "Primary,Thumb,Logo"),
             ("enableUserData", "true"),
             ("sortBy", "IndexNumber"),
+            ("fields", "UserDataLastPlayedDate"),
         ]
         if let seasonID { query.append(("seasonId", seasonID)) }
         return query

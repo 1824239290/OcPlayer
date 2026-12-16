@@ -66,13 +66,17 @@ extension MediaItem.PlayState {
     /// 两家服务端的 `UserData` 字段同名同义（`IsPlayed` / `PlayedPercentage` /
     /// `PlaybackPositionTicks` / `UnplayedItemCount`），换算规则只写这一处 ——
     /// 百分数 ÷100 这条口径重复一份就是下一个 bug 要打两遍。
-    init(played: Bool?, playedPercentage: Double?, playbackPositionTicks: Int?, unplayedItemCount: Int?) {
+    init(
+        played: Bool?, playedPercentage: Double?, playbackPositionTicks: Int?,
+        unplayedItemCount: Int?, lastPlayedAt: Date? = nil
+    ) {
         self.init(
             played: played ?? false,
             // PlayedPercentage 是 0–100 的百分数；域模型统一存 0–1 比例。
             percentage: (playedPercentage ?? 0) / 100,
             positionSeconds: seconds(fromTicks: playbackPositionTicks) ?? 0,
-            unplayedCount: unplayedItemCount
+            unplayedCount: unplayedItemCount,
+            lastPlayedAt: lastPlayedAt
         )
     }
 }
@@ -85,7 +89,8 @@ extension UserItemDataDto {
             played: isPlayed,
             playedPercentage: playedPercentage,
             playbackPositionTicks: playbackPositionTicks,
-            unplayedItemCount: unplayedItemCount
+            unplayedItemCount: unplayedItemCount,
+            lastPlayedAt: lastPlayedDate
         )
     }
 }

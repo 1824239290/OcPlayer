@@ -4,6 +4,18 @@ import XCTest
 @testable import MetadataKit
 
 final class QueuedPlaybackProgressTests: XCTestCase {
+    /// 每次读取都前进一秒，模拟真实时间里「确认之后又有一次新的请求」。
+    private final class SteppingClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: TimeInterval = 30
+        func next() -> Date {
+            lock.lock()
+            defer { lock.unlock() }
+            value += 1
+            return Date(timeIntervalSince1970: value)
+        }
+    }
+
     private func item(played: Bool = false) -> MediaItem {
         MediaItem(id: "queued", name: "Movie", kind: .movie,
                   playState: .init(played: played, percentage: played ? 1 : 0, positionSeconds: 0))
@@ -80,7 +92,8 @@ final class QueuedPlaybackProgressTests: XCTestCase {
         let server = StubMediaServer(); let tenant = TenantID(profile: server.profile)
         try await store.recordPlaybackProgress(item: item(), positionSeconds: 60,
                                               durationSeconds: 100, tenant: tenant, now: date(20))
-        let repository = MediaRepository(server: server, store: store)
+        let clock = SteppingClock()
+        let repository = MediaRepository(server: server, store: store, now: { clock.next() })
         await repository.recordFinalPlaybackProgress(item: item(), positionSeconds: 42,
                                                      durationSeconds: 100, recordedAt: date(10))
         var remote = item(); remote.playState?.positionSeconds = 42

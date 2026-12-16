@@ -18,6 +18,32 @@ impl Record {
         self.confirmed_at.is_none_or(|t| started <= t)
     }
 }
+
+/// Swift `Date` 在 `JSONEncoder` 默认策略下编码成「2001-01-01 起秒数」；
+/// `lastPlayedAt` 则是服务端 ISO8601。比较前先把两者换算到同一个时间基准。
+const SWIFT_REFERENCE_DATE_UNIX_OFFSET: f64 = 978_307_200.0;
+/// 本地与服务端的时钟偏差容忍；只有明显更晚的 LastPlayedDate 才算新播放。
+const SERVER_CLOCK_TOLERANCE_SECONDS: f64 = 30.0;
+/// 未确认的本地末次进度最多保护一天；服务端长期不能同位置回读时，不能再
+/// 永久压住别的客户端后写入的进度。
+const UNCONFIRMED_PROTECTION_TTL_SECONDS: f64 = 24.0 * 60.0 * 60.0;
+
+fn server_played_unix_seconds(state: &Value) -> Option<f64> {
+    let raw = state.get("lastPlayedAt")?.as_str()?;
+    let parsed = chrono::DateTime::parse_from_rfc3339(raw).ok()?;
+    Some(parsed.timestamp() as f64 + f64::from(parsed.timestamp_subsec_nanos()) / 1_000_000_000.0)
+}
+
+fn remote_played_after_local(state: &Value, recorded_at: f64) -> bool {
+    server_played_unix_seconds(state).is_some_and(|unix| {
+        unix - SWIFT_REFERENCE_DATE_UNIX_OFFSET > recorded_at + SERVER_CLOCK_TOLERANCE_SECONDS
+    })
+}
+
+fn unconfirmed_expired(record: &Record, now: f64) -> bool {
+    record.confirmed_at.is_none() && now - record.recorded_at >= UNCONFIRMED_PROTECTION_TTL_SECONDS
+}
+
 #[derive(Default)]
 pub(super) struct Session {
     records: HashMap<String, Record>,
@@ -86,12 +112,11 @@ pub(super) fn merged(repo: &Repository, values: Vec<Value>, started: f64) -> Vec
     values
         .into_iter()
         .map(|mut item| {
-            if let Some(p) = repo
-                .progress
-                .records
-                .get(&id(&item).unwrap())
-                .filter(|p| p.protects(started) || !item["playState"].is_object())
-            {
+            if let Some(p) = repo.progress.records.get(&id(&item).unwrap()).filter(|p| {
+                let expired = p.confirmed_at.is_none()
+                    && started - p.recorded_at >= UNCONFIRMED_PROTECTION_TTL_SECONDS;
+                (p.protects(started) && !expired) || !item["playState"].is_object()
+            }) {
                 item["playState"] = p.item["playState"].clone();
             }
             item
@@ -323,7 +348,14 @@ pub(super) fn call(repo: &mut Repository, method: &str, args: &Value) -> Result<
                 let item_id = id(&remote)?;
                 if let Some(p) = repo.progress.records.get_mut(&item_id) {
                     let previous = p.item["playState"].clone();
-                    if !p.protects(started) && remote["playState"].is_object() {
+                    // 远端 LastPlayedDate 晚于本地写入，说明本地停播之后又发生了
+                    // 新的播放行为（典型是另一台设备继续看）；或未确认记录已过期。
+                    // 这两种情况不能再等一个可能永远不会到来的“同位置回读”。
+                    let trust_remote = p.confirmed_at.is_none()
+                        && started >= p.recorded_at
+                        && (remote_played_after_local(&remote["playState"], p.recorded_at)
+                            || unconfirmed_expired(p, now));
+                    if (!p.protects(started) || trust_remote) && remote["playState"].is_object() {
                         let local_position = p.item["playState"]["positionSeconds"].as_f64();
                         let remote_position = remote["playState"]["positionSeconds"].as_f64();
                         let replayed = local_position
@@ -340,6 +372,9 @@ pub(super) fn call(repo: &mut Repository, method: &str, args: &Value) -> Result<
                             p.completed = false;
                         }
                         p.item["playState"] = remote["playState"].clone();
+                        if trust_remote {
+                            p.confirmed_at = Some(now);
+                        }
                     }
                     let local = &p.item["playState"];
                     let state = &remote["playState"];
@@ -381,6 +416,7 @@ pub(super) fn call(repo: &mut Repository, method: &str, args: &Value) -> Result<
                     .filter(|p| {
                         !p.completed
                             && p.protects(started)
+                            && !unconfirmed_expired(p, now)
                             && is_valid_resume_item(&p.item)
                             && !ids.contains(&id(&p.item).unwrap())
                             && (p.item["playState"]["played"] == false || p.confirmed_at.is_none())
@@ -916,5 +952,120 @@ mod tests {
         assert_eq!(home["value"]["resume"][0]["id"], "keeper");
         assert!(home["value"]["nextUp"].as_array().unwrap().is_empty());
         assert_eq!(home["value"]["latest"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn later_server_play_and_expired_unconfirmed_progress_release_local_state() {
+        let mut r = Repository::default();
+        begin(&mut r, item("movie", 0.0), 42.0, 10.0);
+        let mut remote = item("movie", 90.0);
+        remote["playState"]["lastPlayedAt"] = json!("2026-12-15T16:50:23.7772067Z");
+        let rows = invoke(
+            &mut r,
+            "incoming",
+            json!({"incoming":[remote.clone()],"merged":[remote],"requestStartedAt":11.0,"now":20.0}),
+        );
+        assert_eq!(rows[0]["playState"]["positionSeconds"].as_f64(), Some(90.0));
+        let stats = invoke(&mut r, "stats", json!({}));
+        assert!(stats["records"][0]["confirmedAt"].as_f64().is_some());
+        // Once the newer server snapshot is adopted (and confirmed), a later
+        // remote move is accepted even without another timestamp update.
+        let changed = item("movie", 120.0);
+        let rows = invoke(
+            &mut r,
+            "incoming",
+            json!({"incoming":[changed.clone()],"merged":[changed],"requestStartedAt":21.0,"now":22.0}),
+        );
+        assert_eq!(
+            rows[0]["playState"]["positionSeconds"].as_f64(),
+            Some(120.0)
+        );
+
+        let mut r = Repository::default();
+        begin(&mut r, item("movie", 0.0), 42.0, 10.0);
+        let remote = item("movie", 90.0);
+        let expired = 10.0 + 24.0 * 60.0 * 60.0;
+        let rows = invoke(
+            &mut r,
+            "incoming",
+            json!({"incoming":[remote.clone()],"merged":[remote.clone()],"rail":"resume","requestStartedAt":11.0,"now":expired - 1.0}),
+        );
+        assert_eq!(rows[0]["playState"]["positionSeconds"].as_f64(), Some(42.0));
+        let rows = invoke(
+            &mut r,
+            "incoming",
+            json!({"incoming":[remote.clone()],"merged":[remote],"rail":"resume","requestStartedAt":11.0,"now":expired}),
+        );
+        assert_eq!(rows[0]["playState"]["positionSeconds"].as_f64(), Some(90.0));
+        let missing = invoke(
+            &mut r,
+            "incoming",
+            json!({"incoming":[],"merged":[],"rail":"resume","requestStartedAt":expired + 1.0,"now":expired + 1.0}),
+        );
+        assert!(missing.as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn expired_unconfirmed_progress_is_not_overlaid_by_merge() {
+        let mut r = Repository::default();
+        begin(&mut r, item("movie", 0.0), 42.0, 10.0);
+        let rows = invoke(
+            &mut r,
+            "merge",
+            json!({
+                "items":[item("movie", 90.0)],
+                "requestStartedAt":10.0 + 24.0 * 60.0 * 60.0
+            }),
+        );
+        assert_eq!(rows[0]["playState"]["positionSeconds"].as_f64(), Some(90.0));
+    }
+
+    #[test]
+    fn last_played_guard_respects_reference_date_tolerance_and_request_start() {
+        fn played_iso(reference_seconds: f64) -> String {
+            let unix = reference_seconds + SWIFT_REFERENCE_DATE_UNIX_OFFSET;
+            chrono::DateTime::<chrono::Utc>::from_timestamp(unix as i64, 0)
+                .unwrap()
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        }
+        let recorded = 1_000_000_000.0;
+        for (delta, expected) in [(29.0, 42.0), (31.0, 90.0)] {
+            let mut r = Repository::default();
+            begin(&mut r, item("movie", 0.0), 42.0, recorded);
+            let mut remote = item("movie", 90.0);
+            remote["playState"]["lastPlayedAt"] = json!(played_iso(recorded + delta));
+            let rows = invoke(
+                &mut r,
+                "incoming",
+                json!({
+                    "incoming":[remote.clone()],
+                    "merged":[remote],
+                    "requestStartedAt":recorded + 1.0,
+                    "now":recorded + 2.0
+                }),
+            );
+            assert_eq!(
+                rows[0]["playState"]["positionSeconds"].as_f64(),
+                Some(expected),
+                "delta={delta}: 只有超过 30 秒容差才采用远端"
+            );
+        }
+        // An in-flight reply started before the local write must not take over,
+        // even if its LastPlayedDate is newer than the local recordedAt.
+        let mut r = Repository::default();
+        begin(&mut r, item("movie", 0.0), 42.0, 10.0);
+        let mut remote = item("movie", 90.0);
+        remote["playState"]["lastPlayedAt"] = json!("2026-12-15T16:50:23.7772067Z");
+        let rows = invoke(
+            &mut r,
+            "incoming",
+            json!({
+                "incoming":[remote.clone()],
+                "merged":[remote],
+                "requestStartedAt":9.0,
+                "now":20.0
+            }),
+        );
+        assert_eq!(rows[0]["playState"]["positionSeconds"].as_f64(), Some(42.0));
     }
 }

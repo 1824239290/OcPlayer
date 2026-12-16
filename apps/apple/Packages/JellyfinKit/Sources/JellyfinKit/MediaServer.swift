@@ -38,7 +38,7 @@ public enum MediaServerAuthentication {
 public enum MediaListFields {
     /// 首页 rail / 库网格 / 合集成员统一口径。
     public static let items =
-        "Overview,Genres,CommunityRating,OfficialRating,PrimaryImageAspectRatio,ProviderIds"
+        "Overview,Genres,CommunityRating,OfficialRating,PrimaryImageAspectRatio,ProviderIds,UserDataLastPlayedDate"
 }
 
 /// 媒体库单页结果。`totalRecordCount` 来自服务端；未知时为 nil。

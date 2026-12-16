@@ -17,12 +17,23 @@ public struct MediaItem: Identifiable, Hashable, Sendable {
         /// 服务端 `PlaybackPositionTicks`（1 tick = 100 ns）换算出的秒。
         public var positionSeconds: Double
         public var unplayedCount: Int?
+        /// 服务端最近一次播放时间（Jellyfin / Emby `UserData.LastPlayedDate`）。
+        ///
+        /// 只用于进度冲突判定：它明显晚于 OcPlayer 本地末次写入的 `recordedAt`
+        /// （判定时留时钟容差），可作为本地写回之后另有播放行为发生的证据，
+        /// 此时远端进度应优先，不能被未确认的旧本地记录永久压住。缺失时回退到
+        /// 纯本地时钟的过期保护。
+        public var lastPlayedAt: Date?
 
-        public init(played: Bool, percentage: Double, positionSeconds: Double, unplayedCount: Int? = nil) {
+        public init(
+            played: Bool, percentage: Double, positionSeconds: Double,
+            unplayedCount: Int? = nil, lastPlayedAt: Date? = nil
+        ) {
             self.played = played
             self.percentage = percentage
             self.positionSeconds = positionSeconds
             self.unplayedCount = unplayedCount
+            self.lastPlayedAt = lastPlayedAt
         }
     }
 
