@@ -145,8 +145,10 @@ fn server_played_unix_seconds(state: &Value) -> Option<f64> {
     Some(parsed.timestamp() as f64 + f64::from(parsed.timestamp_subsec_nanos()) / 1_000_000_000.0)
 }
 
-fn unconfirmed_expired(record: &LocalProgress, now: f64) -> bool {
-    record.confirmed.is_none() && now - record.recorded >= UNCONFIRMED_PROTECTION_TTL_SECONDS
+/// 按请求发起时刻判断过期，避免超时回包本身按“处理时刻”取得接管资格。
+fn unconfirmed_expired(record: &LocalProgress, request_started: f64) -> bool {
+    record.confirmed.is_none()
+        && request_started - record.recorded >= UNCONFIRMED_PROTECTION_TTL_SECONDS
 }
 
 fn local_records(
@@ -216,7 +218,7 @@ fn reconcile(
             && started >= record.recorded
             && (server_played_unix_seconds(&remote)
                 .is_some_and(|t| t > record.recorded + SERVER_CLOCK_TOLERANCE_SECONDS)
-                || unconfirmed_expired(record, now));
+                || unconfirmed_expired(record, started));
         if (!record.protects(started) || trust_remote) && remote.is_object() {
             let replayed = local["positionSeconds"]
                 .as_f64()
@@ -269,7 +271,7 @@ fn reconcile(
             .filter(|r| {
                 !r.completed
                     && r.protects(started)
-                    && !unconfirmed_expired(r, now)
+                    && !unconfirmed_expired(r, started)
                     && is_valid_resume_item(&r.item)
                     && (r.item["playState"]["played"] == false || r.confirmed.is_none())
                     && r.item["playState"]["positionSeconds"]
@@ -955,22 +957,32 @@ mod tests {
             .cache_call(
                 "cache.recordPlaybackProgress",
                 &json!({"tenantId":"t","item":first,"positionSeconds":42.0,"durationSeconds":100.0,"now":10.0}),
-            )
+        )
             .unwrap();
         let expired = 10.0 + 24.0 * 60.0 * 60.0;
+        let changed = json!({"id":"other","name":"Other","kind":"movie",
+            "playState":{"played":false,"percentage":0.9,"positionSeconds":90.0}});
+        let late = store
+            .cache_call(
+                "cache.saveItems",
+                &json!({"tenantId":"t","items":[changed.clone()],"now":expired + 30.0,"requestStartedAt":expired - 1.0}),
+            )
+            .unwrap();
+        assert_eq!(
+            late[0]["playState"]["positionSeconds"], 42.0,
+            "a reply started before expiry must retain the unconfirmed local boundary"
+        );
         let missing = store
             .cache_call(
                 "cache.saveItems",
-                &json!({"tenantId":"t","items":[],"rail":"resume","now":expired,"requestStartedAt":11.0}),
+                &json!({"tenantId":"t","items":[],"rail":"resume","now":expired,"requestStartedAt":expired}),
             )
             .unwrap();
         assert!(missing.as_array().unwrap().is_empty());
-        let changed = json!({"id":"other","name":"Other","kind":"movie",
-            "playState":{"played":false,"percentage":0.9,"positionSeconds":90.0}});
         let merged = store
             .cache_call(
                 "cache.saveItems",
-                &json!({"tenantId":"t","items":[changed],"now":expired,"requestStartedAt":11.0}),
+                &json!({"tenantId":"t","items":[changed],"now":expired,"requestStartedAt":expired}),
             )
             .unwrap();
         assert_eq!(merged[0]["playState"]["positionSeconds"], 90.0);

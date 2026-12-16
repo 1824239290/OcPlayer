@@ -40,8 +40,10 @@ fn remote_played_after_local(state: &Value, recorded_at: f64) -> bool {
     })
 }
 
-fn unconfirmed_expired(record: &Record, now: f64) -> bool {
-    record.confirmed_at.is_none() && now - record.recorded_at >= UNCONFIRMED_PROTECTION_TTL_SECONDS
+/// 按请求发起时刻判断过期，避免超时回包本身按“处理时刻”取得接管资格。
+fn unconfirmed_expired(record: &Record, request_started: f64) -> bool {
+    record.confirmed_at.is_none()
+        && request_started - record.recorded_at >= UNCONFIRMED_PROTECTION_TTL_SECONDS
 }
 
 #[derive(Default)]
@@ -354,7 +356,7 @@ pub(super) fn call(repo: &mut Repository, method: &str, args: &Value) -> Result<
                     let trust_remote = p.confirmed_at.is_none()
                         && started >= p.recorded_at
                         && (remote_played_after_local(&remote["playState"], p.recorded_at)
-                            || unconfirmed_expired(p, now));
+                            || unconfirmed_expired(p, started));
                     if (!p.protects(started) || trust_remote) && remote["playState"].is_object() {
                         let local_position = p.item["playState"]["positionSeconds"].as_f64();
                         let remote_position = remote["playState"]["positionSeconds"].as_f64();
@@ -416,7 +418,7 @@ pub(super) fn call(repo: &mut Repository, method: &str, args: &Value) -> Result<
                     .filter(|p| {
                         !p.completed
                             && p.protects(started)
-                            && !unconfirmed_expired(p, now)
+                            && !unconfirmed_expired(p, started)
                             && is_valid_resume_item(&p.item)
                             && !ids.contains(&id(&p.item).unwrap())
                             && (p.item["playState"]["played"] == false || p.confirmed_at.is_none())
@@ -991,18 +993,28 @@ mod tests {
             json!({"incoming":[remote.clone()],"merged":[remote.clone()],"rail":"resume","requestStartedAt":11.0,"now":expired - 1.0}),
         );
         assert_eq!(rows[0]["playState"]["positionSeconds"].as_f64(), Some(42.0));
-        let rows = invoke(
-            &mut r,
-            "incoming",
-            json!({"incoming":[remote.clone()],"merged":[remote],"rail":"resume","requestStartedAt":11.0,"now":expired}),
-        );
-        assert_eq!(rows[0]["playState"]["positionSeconds"].as_f64(), Some(90.0));
         let missing = invoke(
             &mut r,
             "incoming",
-            json!({"incoming":[],"merged":[],"rail":"resume","requestStartedAt":expired + 1.0,"now":expired + 1.0}),
+            json!({"incoming":[],"merged":[],"rail":"resume","requestStartedAt":expired,"now":expired}),
         );
         assert!(missing.as_array().unwrap().is_empty());
+        let rows = invoke(
+            &mut r,
+            "incoming",
+            json!({"incoming":[remote.clone()],"merged":[remote.clone()],"rail":"resume","requestStartedAt":expired - 1.0,"now":expired + 30.0}),
+        );
+        assert_eq!(
+            rows[0]["playState"]["positionSeconds"].as_f64(),
+            Some(42.0),
+            "a reply started before expiry must retain the unconfirmed local boundary"
+        );
+        let rows = invoke(
+            &mut r,
+            "incoming",
+            json!({"incoming":[remote.clone()],"merged":[remote],"rail":"resume","requestStartedAt":expired,"now":expired}),
+        );
+        assert_eq!(rows[0]["playState"]["positionSeconds"].as_f64(), Some(90.0));
     }
 
     #[test]

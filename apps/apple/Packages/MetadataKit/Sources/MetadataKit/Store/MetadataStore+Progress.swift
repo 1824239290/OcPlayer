@@ -84,8 +84,11 @@ struct LocalPlaybackProgress: Sendable {
         return position >= max(0, duration - 2)
     }
 
-    func isExpired(now: Date) -> Bool {
-        confirmedAt == nil && now.timeIntervalSince(recordedAt) >= Self.unconfirmedProtectionInterval
+    /// 按**请求发起时刻**判断是否过期：过期前发出的请求仍按原保护边界处理，
+    /// 不能因为回包晚到就凭空获得“过期后新请求”的接管权力。
+    func isExpired(at requestStartedAt: Date) -> Bool {
+        confirmedAt == nil
+            && requestStartedAt.timeIntervalSince(recordedAt) >= Self.unconfirmedProtectionInterval
     }
 
     func protects(requestStartedAt: Date) -> Bool {
@@ -102,7 +105,7 @@ struct LocalPlaybackProgress: Sendable {
             $0 > recordedAt.addingTimeInterval(Self.lastPlayedClockTolerance)
         } ?? false
         let trustRemote = confirmedAt == nil && requestStartedAt >= recordedAt
-            && (remotePlayedLater || isExpired(now: now))
+            && (remotePlayedLater || isExpired(at: requestStartedAt))
         if !protects(requestStartedAt: requestStartedAt) || trustRemote {
             // 只把离开片尾的回退、或清零后的重新播放认作重看；向前校正及两秒内的
             // 片尾抖动仍属于完成。缺少进度字段也不能授权撤销完成状态。
@@ -239,7 +242,7 @@ extension MetadataStore {
             var ids = Set(merged.map(\.id))
             let missing = pending.values.filter {
                 !$0.completed && $0.protects(requestStartedAt: requestStartedAt)
-                    && !$0.isExpired(now: now)
+                    && !$0.isExpired(at: requestStartedAt)
                     && Self.isValidResumeItem($0.item)
                     && ($0.item.playState?.played == false || $0.confirmedAt == nil)
                     && ($0.item.playState?.positionSeconds ?? 0) > 0 && !ids.contains($0.item.id)

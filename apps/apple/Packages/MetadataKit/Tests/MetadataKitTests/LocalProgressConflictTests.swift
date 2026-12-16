@@ -314,24 +314,28 @@ final class LocalProgressConflictTests: XCTestCase {
         try await store.recordPlaybackProgress(
             item: item(0), positionSeconds: 42, durationSeconds: 100,
             tenant: tenant, now: date(10))
+        let expiration = 10 + LocalPlaybackProgress.unconfirmedProtectionInterval
 
         let almostExpired = try await store.saveItems(
             [item(90)], tenant: tenant,
-            now: date(10 + LocalPlaybackProgress.unconfirmedProtectionInterval - 1),
-            requestStartedAt: date(11))
+            now: date(expiration - 1), requestStartedAt: date(expiration - 1))
         XCTAssertEqual(almostExpired.first?.playState?.positionSeconds, 42,
                        "保护期内仍以未确认的本地末次进度为准")
 
+        let lateReply = try await store.saveItems(
+            [item(90)], tenant: tenant,
+            now: date(expiration + 60), requestStartedAt: date(expiration - 1))
+        XCTAssertEqual(lateReply.first?.playState?.positionSeconds, 42,
+                       "过期前发出的迟到回包仍按原保护边界处理")
+
         let emptyResume = try await store.saveItemsAndRail(
             [], rail: "resume", tenant: tenant,
-            now: date(10 + LocalPlaybackProgress.unconfirmedProtectionInterval),
-            requestStartedAt: date(11))
+            now: date(expiration), requestStartedAt: date(expiration))
         XCTAssertTrue(emptyResume.isEmpty, "已过期的未确认记录不应补回继续观看列表")
 
         let expired = try await store.saveItems(
             [item(90)], tenant: tenant,
-            now: date(10 + LocalPlaybackProgress.unconfirmedProtectionInterval),
-            requestStartedAt: date(11))
+            now: date(expiration), requestStartedAt: date(expiration))
         XCTAssertEqual(expired.first?.playState?.positionSeconds, 90,
                        "没有 LastPlayedDate 时，超时保护也不能永久压住远端进度")
     }
@@ -366,6 +370,33 @@ final class LocalProgressConflictTests: XCTestCase {
         let expired = try await expiredRepository.refreshItem(itemID: "item")
         XCTAssertEqual(expired.playState?.positionSeconds, 90,
                        "没有 LastPlayedDate 时，过期保护也应让远端接管")
+    }
+
+    func testMemoryFallbackAdoptsLaterServerPlayAndExpiredPendingProgress() async throws {
+        let server = StubMediaServer()
+        let clock = TestClock(Date(timeIntervalSince1970: 100))
+        let repository = MediaRepository(
+            server: server, store: nil, now: { clock.now() },
+            rustCoreLibraryPath: nil, useSharedCore: false)
+        await repository.recordFinalPlaybackProgress(
+            item: item(0), positionSeconds: 42, durationSeconds: 100)
+        clock.set(Date(timeIntervalSince1970: 200))
+        server.itemResult = .success(item(90, lastPlayedAt: Date(timeIntervalSince1970: 160)))
+        let adopted = try await repository.refreshItem(itemID: "item")
+        XCTAssertEqual(adopted.playState?.positionSeconds, 90)
+
+        let expiredServer = StubMediaServer()
+        let expiredClock = TestClock(Date(timeIntervalSince1970: 100))
+        let expiredRepository = MediaRepository(
+            server: expiredServer, store: nil, now: { expiredClock.now() },
+            rustCoreLibraryPath: nil, useSharedCore: false)
+        await expiredRepository.recordFinalPlaybackProgress(
+            item: item(0), positionSeconds: 42, durationSeconds: 100)
+        expiredClock.set(
+            Date(timeIntervalSince1970: 100 + LocalPlaybackProgress.unconfirmedProtectionInterval))
+        expiredServer.itemResult = .success(item(90))
+        let expired = try await expiredRepository.refreshItem(itemID: "item")
+        XCTAssertEqual(expired.playState?.positionSeconds, 90)
     }
 
     func testLastPlayedDateToleranceAndInflightBoundary() async throws {
