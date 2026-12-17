@@ -5,6 +5,17 @@ import MetadataKit
 import OcPlayerCore
 import SwiftUI
 
+/// 详情页「同系列」轨道的一项：TMDB 合集里的 part 与它在本地片库里的条目。
+///
+/// `part` 始终来自 TMDB；`item` 是该片在当前片库里的可播放条目。片库没入库的
+/// 电影 `item == nil`，仍由 TMDB 的标题 / 简介 / 海报显示为「未入库」占位卡。
+/// 是否可播由 `item != nil` 决定，不能把占位卡当成可点的本地条目。
+struct MovieCollectionEntry: Identifiable, Equatable, Sendable {
+    var part: TMDbCollectionPart
+    var item: MediaItem?
+    var id: String { item?.id ?? "tmdb:\(part.id)" }
+}
+
 /// 详情页的数据面视图模型：详情/季/集/类似的加载、缓存与选中态。
 ///
 /// 从 `DetailView` 抽出（原 19 个 @State + 5 个加载方法摊在视图里）。
@@ -66,6 +77,17 @@ final class DetailViewModel {
     var isLoadingMembers = false
     var membersLoadError: String?
     private var membersNextStartIndex = 0
+
+    /// 当前电影所属 TMDB 合集里的电影（含当前条目），按上映日期排序。
+    ///
+    /// 与 `collectionMembers`（服务端 BoxSet 的成员，用于合集详情页）是两件事：
+    /// 这里是**电影详情页**的「同系列电影」轨道，数据来自电影 overlay 的
+    /// `collectionID` → `/collection/{id}` 的 `parts`，再按每条 `movie/{id}` 反查
+    /// 本地片库条目。**所有 part 都进入这个数组**：映射不到本地条目的 part 是
+    /// 「未入库」占位，不能因为片库里没有就把它从 TMDB 的系列列表里删掉。
+    private(set) var movieCollectionEntries: [MovieCollectionEntry] = []
+    /// TMDB 合集名（如「福音战士新剧场版（系列）」）。nil = 不是合集 / 还没拉到。
+    private(set) var movieCollectionTitle: String?
 
     var selectedSeasonID: String?
     var selectedEpisodeID: MediaItem.ID?
@@ -266,6 +288,76 @@ final class DetailViewModel {
         guard let tmdbOverlay else { return shown.cast }
         return tmdbOverlay.displayCast(serverValue: shown.cast,
                                        preferTMDb: app?.tmdb.preferText ?? true)
+    }
+
+    // MARK: - 同系列电影（TMDB 合集）
+
+    /// 至少有两部电影时才叫「同系列」，否则保留原来的单片「正片」卡。
+    /// 成员可以是未入库的 TMDB 占位（用户可在开启 TMDB 时看到完整系列）。
+    var hasMovieCollection: Bool { movieCollectionEntries.count > 1 }
+
+    /// 同系列轨道的标题：合集名优先，缺名时用「系列电影」兜底。
+    var movieCollectionSectionTitle: String {
+        let title = movieCollectionTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return title.isEmpty ? "系列电影" : title
+    }
+
+    /// 轨道项对应的最新本地条目；nil = 片库没有这部电影（TMDB 占位项）。
+    ///
+    /// 当前这一项必须读 `shown`（详情 / 已看状态 / 播放进度会刷新它），不能用建表时
+    /// 抓的 `entry.item` 快照，否则播完返回后卡片上的进度会停在旧值。
+    func movieCollectionItem(for entry: MovieCollectionEntry) -> MediaItem? {
+        guard let item = entry.item else { return nil }
+        return item.id == shown.id ? shown : item
+    }
+
+    /// 电影卡标题。与详情页主标题同一套文本策略：TMDB 优先可关，关掉只补空。
+    func movieCollectionDisplayTitle(for entry: MovieCollectionEntry) -> String {
+        let serverTitle = movieCollectionItem(for: entry)?.name ?? ""
+        let tmdbTitle = entry.part.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let tmdbTitle, !tmdbTitle.isEmpty else {
+            let fallback = serverTitle.isEmpty
+                ? (entry.part.originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+                : serverTitle
+            return fallback.isEmpty ? "未命名影片" : fallback
+        }
+        if app?.tmdb.preferText ?? true { return tmdbTitle }
+        return serverTitle.isEmpty ? tmdbTitle : serverTitle
+    }
+
+    /// 电影卡 tooltip 简介。规则同标题。
+    func movieCollectionOverview(for entry: MovieCollectionEntry) -> String? {
+        let serverOverview = movieCollectionItem(for: entry)?.overview
+        let tmdbOverview = entry.part.overview?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let tmdbOverview, !tmdbOverview.isEmpty else { return serverOverview }
+        if app?.tmdb.preferText ?? true { return tmdbOverview }
+        return (serverOverview?.isEmpty == false) ? serverOverview : tmdbOverview
+    }
+
+    /// 电影卡 16:9 横版图：TMDB 合集 part 的 backdrop → 本地条目的横版图。
+    ///
+    /// 与详情页背景同一个图片策略：默认 TMDB 优先（`replaceExistingImages`），
+    /// 关掉时服务端已有图就不换。TMDB 图免鉴权，不能带服务端凭证。
+    func movieCollectionThumbTarget(
+        for entry: MovieCollectionEntry, width: Int
+    ) -> (url: URL?, authHeader: String?) {
+        let serverTarget = movieCollectionItem(for: entry)?
+            .homeStillImageTarget(app?.server, width: width)
+            ?? (url: nil, authHeader: nil)
+        let policy = app?.tmdbImagePolicy ?? TMDbImagePolicy()
+        guard let tmdbURL = TMDbImageSize.url(path: entry.part.backdropPath, requestedWidth: width)
+        else {
+            // 未入库的占位没有本地条目兜底：背景缺图时用 TMDB 竖版海报填上 16:9 卡位。
+            if entry.item == nil,
+               let posterURL = TMDbImageSize.url(path: entry.part.posterPath, requestedWidth: width) {
+                return (posterURL, nil)
+            }
+            return serverTarget
+        }
+        if policy.replacesExisting || serverTarget.url == nil {
+            return (tmdbURL, nil)
+        }
+        return serverTarget
     }
 
     /// 海报取图目标：服务端缺图（或用户允许顶替）时回落到 TMDB。
@@ -704,6 +796,159 @@ final class DetailViewModel {
         )
     }
 
+    // MARK: - 同系列电影（电影所属 TMDB 合集 → 本地条目 / 未入库占位）
+
+    /// 读电影所属的 TMDB 合集（缓存优先、后台补齐）并把 parts 映射成轨道项。
+    ///
+    /// 触发点在电影自己的 overlay 落地之后（见 `loadTMDbOverlay` / 文件库详情加载）：
+    /// 那时 `collectionID` 才是确定的。没有合集 / 不是电影 / 还没拿到 overlay 时
+    /// 清空轨道，退回单片「正片」卡。
+    private func loadMovieCollectionIfNeeded() async {
+        guard let app, shown.kind == .movie, let collectionID = tmdbOverlay?.collectionID else {
+            movieCollectionEntries = []
+            movieCollectionTitle = nil
+            return
+        }
+        guard !Task.isCancelled else { return }
+
+        if let cached = await app.tmdbCollectionOverlay(id: collectionID) {
+            guard !Task.isCancelled else { return }
+            await applyMovieCollectionOverlay(cached)
+        } else {
+            movieCollectionEntries = []
+            movieCollectionTitle = nil
+        }
+        guard !Task.isCancelled else { return }
+        let didFetch = await app.refreshTMDbCollection(id: collectionID)
+        guard didFetch, !Task.isCancelled else { return }
+        if let fresh = await app.tmdbCollectionOverlay(id: collectionID) {
+            await applyMovieCollectionOverlay(fresh)
+        }
+    }
+
+    private func applyMovieCollectionOverlay(_ overlay: TMDbOverlay) async {
+        movieCollectionTitle = overlay.title
+        let parts = overlay.collectionParts
+        guard !parts.isEmpty else {
+            movieCollectionEntries = []
+            return
+        }
+        movieCollectionEntries = await resolveMovieCollectionEntries(parts)
+    }
+
+    /// parts →（按上映日期排序）轨道项。逐条解析并去重；找不到本地条目的 part
+    /// 仍保留为「未入库」占位（`item == nil`），由 TMDB 数据补全展示。
+    private func resolveMovieCollectionEntries(
+        _ parts: [TMDbCollectionPart]
+    ) async -> [MovieCollectionEntry] {
+        guard let app else { return [] }
+        // 合集 parts 的接口顺序不保证是上映顺序；按 `release_date` 升序排，
+        // 日期缺失的排最后，日期相同用 id 兜底保证稳定。
+        let ordered = parts.sorted { lhs, rhs in
+            switch (lhs.releaseDate, rhs.releaseDate) {
+            case let (left?, right?) where left != right: return left < right
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return lhs.id < rhs.id
+            }
+        }
+        var entries: [MovieCollectionEntry] = []
+        var seenParts = Set<Int>()
+        for part in ordered {
+            guard !Task.isCancelled else { return [] }
+            guard seenParts.insert(part.id).inserted else { continue }
+            let item = await localMovie(for: part, app: app)
+            entries.append(MovieCollectionEntry(part: part, item: item))
+        }
+        return entries
+    }
+
+    /// 一个 TMDB 合集 part 在本地片库中的电影。当前条目直接返回 `shown`。
+    private func localMovie(for part: TMDbCollectionPart, app: AppModel) async -> MediaItem? {
+        if tmdbOverlay?.entityKey == .movie(part.id) { return shown }
+        if app.activeFileSourceID != nil {
+            return await localFileLibraryMovie(for: part, app: app)
+        }
+        return await localServerMovie(for: part, app: app)
+    }
+
+    /// 服务端来源：先用 `tmdb_link` 反查（`movie/{id}` → item id），再读仓储缓存 /
+    /// 刷新单条。最后才用标题搜片库，按 `tmdbID` 精确确认。
+    ///
+    /// 后一条兜底只会在「片库批量补全尚未跑过、对应关系还没建立」时走到：
+    /// 没有它，刚配好 key 的用户第一次打开合集里的一部电影，同系列里明明在库的
+    /// 电影也会被误显示为「未入库」占位、点不进去。
+    /// 搜到的结果**必须** `tmdbID == part.id`；名字相同不算，避免同名重拍片串进来。
+    private func localServerMovie(
+        for part: TMDbCollectionPart, app: AppModel
+    ) async -> MediaItem? {
+        let linkedIDs = await app.tmdbLinkedItemIDs(for: .movie(part.id))
+        guard !Task.isCancelled else { return nil }
+        for id in linkedIDs {
+            guard !Task.isCancelled else { return nil }
+            if id == shown.id { return shown }
+            if let cached = await app.metadata.cachedItem(itemID: id),
+               cached.value.kind == .movie {
+                return cached.value
+            }
+            if let refreshed = try? await app.metadata.refreshItem(itemID: id),
+               refreshed.kind == .movie {
+                return refreshed
+            }
+        }
+        return await searchServerMovie(for: part, app: app)
+    }
+
+    private func searchServerMovie(
+        for part: TMDbCollectionPart, app: AppModel
+    ) async -> MediaItem? {
+        guard let server = app.server else { return nil }
+        let target = String(part.id)
+        var terms: [String] = []
+        for candidate in [part.title, part.originalTitle] {
+            guard let term = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !term.isEmpty, !terms.contains(term) else { continue }
+            terms.append(term)
+        }
+        for term in terms {
+            guard let page = try? await server.itemsPage(
+                parentID: nil, kinds: [.movie], recursive: true,
+                startIndex: 0, limit: 12, sort: nil, watchState: nil, searchTerm: term
+            ) else { continue }
+            guard !Task.isCancelled else { return nil }
+            if let match = page.items.first(where: { $0.kind == .movie && $0.tmdbID == target }) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    /// 文件媒体库来源：在 `Library.sqlite` 的电影库里按 TMDB 标题搜（查询本身会
+    /// 同时匹配条目名与 TMDB 元数据标题），再用条目的 `tmdbID` 精确确认。
+    private func localFileLibraryMovie(
+        for part: TMDbCollectionPart, app: AppModel
+    ) async -> MediaItem? {
+        guard let sourceID = app.activeFileSourceID, fileLibraryItem != nil else { return nil }
+        let target = String(part.id)
+        var terms: [String] = []
+        for candidate in [part.title, part.originalTitle] {
+            guard let term = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !term.isEmpty, !terms.contains(term) else { continue }
+            terms.append(term)
+        }
+        for term in terms {
+            guard let page = try? await app.fileLibrary.page(.init(
+                sourceId: sourceID, type: .movies, search: term, limit: 20
+            )) else { continue }
+            guard !Task.isCancelled else { return nil }
+            for raw in page.items {
+                let item = FileLibraryProjection.mediaItem(raw)
+                if item.kind == .movie, item.tmdbID == target { return item }
+            }
+        }
+        return nil
+    }
+
     /// 合集成员：仓储恢复累计页，翻页只请求新窗口。
     func loadMembers(reset: Bool) async {
         guard let app, shown.kind == .boxSet else { return }
@@ -766,6 +1011,7 @@ final class DetailViewModel {
             apply: { self.tmdbOverlay = $0 },
             onRefreshed: { prepareBackdrop() }
         )
+        await loadMovieCollectionIfNeeded()
     }
 
     /// 单次加载后提交像素。来源锁定与像素就绪是两个阶段，不把 URL 当作图片已显示。
@@ -840,6 +1086,7 @@ final class DetailViewModel {
             prepareBackdrop()
             similar = []
             await loadSeasonOverlay()
+            await loadMovieCollectionIfNeeded()
         } catch is CancellationError {
             isLoading = false
             return

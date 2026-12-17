@@ -316,6 +316,83 @@ struct EpisodePlaceholderCard: View {
     }
 }
 
+// MARK: - TMDB 同系列电影占位（片库未入库）
+
+/// 电影详情页「同系列」轨道里的未入库卡：TMDB 合集有这部电影，但当前片库没有。
+///
+/// 与 `EpisodePlaceholderCard` 同一条底线：**不是 Button**，不响应点击、不带
+/// `.isButton` trait——没有可播条目时不能让用户点进一个播不了的结果。
+/// 标题 / 简介 / 横图都来自 TMDB，用户仍能看见完整系列而不是被静默裁掉。
+/// 与 `EpisodeSelectCard` 同宽同高同文字块高度（不显示额外的行，年份压在图上）。
+struct MovieCollectionPlaceholderCard: View {
+    let title: String
+    let year: Int?
+    let overview: String?
+    let thumbTarget: (url: URL?, authHeader: String?)
+
+    private var cardWidth: CGFloat { Metrics.episodeCardWidth }
+    private var thumbHeight: CGFloat { Metrics.episodeThumbHeight }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack(alignment: .topLeading) {
+                RemoteImage(url: thumbTarget.url, authHeader: thumbTarget.authHeader, maxPixelSize: 400)
+                    .aspectRatio(16 / 9, contentMode: .fill)
+                    .frame(width: cardWidth, height: thumbHeight)
+                    .clipped()
+
+                LinearGradient(
+                    colors: [.black.opacity(0.62), .clear],
+                    startPoint: .bottom,
+                    endPoint: .center
+                )
+
+                Text("未入库")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(.black.opacity(0.45), in: Capsule())
+                    .padding(8)
+
+                if let year {
+                    Text(String(year))
+                        .font(.caption2.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 6)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                }
+            }
+            .frame(width: cardWidth, height: thumbHeight)
+            .clipShape(.rect(cornerRadius: Metrics.episodeCardRadius))
+
+            Text(title)
+                .font(.footnote)
+                .foregroundStyle(.primary)
+                .lineLimit(2, reservesSpace: true)
+                .frame(width: cardWidth, alignment: .leading)
+                .multilineTextAlignment(.leading)
+        }
+        .frame(width: cardWidth, alignment: .topLeading)
+        .help(helpText)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabelText)
+    }
+
+    private var helpText: String {
+        let text = overview?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return text.isEmpty ? "片库未收录，暂时无法播放" : text
+    }
+
+    private var accessibilityLabelText: String {
+        var parts = [title, "未入库"]
+        if let year { parts.append(String(year)) }
+        return parts.joined(separator: "，")
+    }
+}
+
 // MARK: - 每 30 集一个分区（分区选择条）
 
 /// 详情页选集的分区条：一季超过 30 集时出现在轨道上方，配合「轨道只渲染当前分区」使用。

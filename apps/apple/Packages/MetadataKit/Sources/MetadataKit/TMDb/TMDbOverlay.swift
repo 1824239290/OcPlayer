@@ -50,6 +50,15 @@ public struct TMDbOverlay: Sendable, Equatable {
     /// 是否已过缓存期（展示仍可用，只是提示可能要更新）。
     public var isExpired: Bool
 
+    /// 电影所属的 TMDB 合集 id（`belongs_to_collection.id`）。nil = 不属于合集。
+    ///
+    /// 电影详情页靠它找到「同一系列的其他电影」：先读这个 id 对应的合集 overlay，
+    /// 再把其中的 `collectionParts` 反查成本地片库里的 `MediaItem`。
+    public var collectionID: Int?
+
+    /// TMDB 合集里的电影列表（只有合集 overlay 有；电影/剧集/季为空）。
+    public var collectionParts: [TMDbCollectionPart]
+
     public init(
         source: TMDbLinkSource,
         confidence: Double,
@@ -66,7 +75,9 @@ public struct TMDbOverlay: Sendable, Equatable {
         backdropPath: String? = nil,
         episodes: [EpisodeEntry] = [],
         fetchedAt: Date = Date(),
-        isExpired: Bool = false
+        isExpired: Bool = false,
+        collectionID: Int? = nil,
+        collectionParts: [TMDbCollectionPart] = []
     ) {
         self.source = source
         self.confidence = confidence
@@ -84,6 +95,8 @@ public struct TMDbOverlay: Sendable, Equatable {
         self.episodes = episodes
         self.fetchedAt = fetchedAt
         self.isExpired = isExpired
+        self.collectionID = collectionID
+        self.collectionParts = collectionParts
     }
 
     /// 从一份实体数据构造。
@@ -107,6 +120,8 @@ public struct TMDbOverlay: Sendable, Equatable {
         self.episodes = []
         self.fetchedAt = fetchedAt
         self.isExpired = isExpired
+        self.collectionID = entity.collectionID
+        self.collectionParts = entity.parts ?? []
     }
 
     /// 从一季数据构造（季只有自己的简介与海报，没有演员/评分）。
@@ -127,6 +142,8 @@ public struct TMDbOverlay: Sendable, Equatable {
         self.episodes = season.episodes
         self.fetchedAt = fetchedAt
         self.isExpired = isExpired
+        self.collectionID = nil
+        self.collectionParts = []
     }
 
     // MARK: - 分集（季叠加层专属）

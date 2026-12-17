@@ -222,6 +222,16 @@ struct DetailView: View {
             onPlayEpisode: { episode in
                 model.selectEpisode(episode)
                 app.play(episode, resumeSeconds: episode.playState?.positionSeconds)
+            },
+            onSelectMovie: { item in
+                guard item.id != model.shown.id else { return }
+                _ = app.replaceDetail(with: item)
+            },
+            onPlayMovie: { item in
+                if item.id != model.shown.id {
+                    _ = app.replaceDetail(with: item)
+                }
+                app.play(item, resumeSeconds: item.playState?.positionSeconds)
             }
         )
         .frame(width: size.width, height: size.height)
@@ -958,24 +968,87 @@ struct DetailView: View {
 
     private var movieEpisodeSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("选集")
-                .font(.title3.weight(.bold))
+            HStack(spacing: 10) {
+                Text(model.hasMovieCollection ? model.movieCollectionSectionTitle : "选集")
+                    .font(.title3.weight(.bold))
+                    .lineLimit(1)
+                if model.hasMovieCollection {
+                    Text("共 \(model.movieCollectionEntries.count) 部")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, detailHorizontalInset)
+
+            if model.hasMovieCollection {
+                // 与剧集选集同一条轨道：点卡只切当前电影（不新增返回层级），
+                // 双击直接播；当前项用 `shown`（进度刷新后仍是最新值）。
+                HoverArrowHScroll(
+                    items: model.movieCollectionEntries,
+                    scrollStep: 2,
+                    contentLeading: contentLeading,
+                    edgeReserve: 28,
+                    verticalPadding: 10,
+                    arrowYOffset: -18,
+                    scrollToID: model.shown.id
+                ) { entry in
+                    movieCollectionCard(entry)
+                }
+            } else {
+                EpisodeSelectCard(
+                    episode: model.shown,
+                    server: app.server,
+                    displayTitle: "正片 · \(model.displayName)",
+                    displayOverview: model.shown.overview,
+                    thumbTarget: model.hasBackdrop
+                        ? model.backdropTarget(width: 400)
+                        : model.shown.homeStillImageTarget(app.server, width: 400),
+                    isSelected: true,
+                    // 电影自身已是当前播放条目，无需切换选择。
+                    onSelect: {},
+                    onPlay: playCurrent
+                )
+                .padding(.horizontal, detailHorizontalInset)
+            }
+        }
+        .padding(.top, 20)
+        // 同系列成员是异步补上来的（TMDB 合集 → 本地映射 / 未入库占位）。到达后整块不做硬切。
+        .motion(Motion.standard, value: model.movieCollectionEntries.count)
+    }
+
+    /// 同系列轨道里的电影卡。抽成方法是为了让 ViewBuilder 闭包只承载一张卡，
+    /// 也把「展示值一律从 VM 取」收在一处。
+    @ViewBuilder
+    private func movieCollectionCard(_ entry: MovieCollectionEntry) -> some View {
+        if let item = model.movieCollectionItem(for: entry) {
             EpisodeSelectCard(
-                episode: model.shown,
+                episode: item,
                 server: app.server,
-                displayTitle: "正片 · \(model.displayName)",
-                displayOverview: model.shown.overview,
-                thumbTarget: model.hasBackdrop
-                    ? model.backdropTarget(width: 400)
-                    : model.shown.homeStillImageTarget(app.server, width: 400),
-                isSelected: true,
-                // 电影自身已是当前播放条目，无需切换选择。
-                onSelect: {},
-                onPlay: playCurrent
+                displayTitle: model.movieCollectionDisplayTitle(for: entry),
+                displayOverview: model.movieCollectionOverview(for: entry),
+                thumbTarget: model.movieCollectionThumbTarget(for: entry, width: 400),
+                isSelected: item.id == model.shown.id,
+                onSelect: {
+                    guard item.id != model.shown.id else { return }
+                    _ = app.replaceDetail(with: item)
+                },
+                onPlay: {
+                    if item.id != model.shown.id {
+                        _ = app.replaceDetail(with: item)
+                    }
+                    app.play(item, resumeSeconds: item.playState?.positionSeconds)
+                }
+            )
+        } else {
+            MovieCollectionPlaceholderCard(
+                title: model.movieCollectionDisplayTitle(for: entry),
+                year: entry.part.year,
+                overview: model.movieCollectionOverview(for: entry),
+                thumbTarget: model.movieCollectionThumbTarget(for: entry, width: 400)
             )
         }
-        .padding(.horizontal, detailHorizontalInset)
-        .padding(.top, 20)
     }
 
     // MARK: - 剧集：季 + 按 30 集分段的横向选集

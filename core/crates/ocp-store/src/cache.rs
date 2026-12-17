@@ -31,6 +31,7 @@ impl Store {
                 | "cache.tmdbPayload"
                 | "cache.tmdbLink"
                 | "cache.tmdbLinkCount"
+                | "cache.tmdbLinkedItemIDs"
         );
         // IMMEDIATE serializes read/modify/write with other SQLite clients (GRDB).
         let tx = rusqlite::Transaction::new_unchecked(
@@ -660,6 +661,11 @@ fn dispatch(db: &Connection, method: &str, args: &Value) -> Result<Value, StoreE
             Ok(Value::Null)
         }
         "cache.tmdbLink" => Ok(db.query_row("SELECT entity_key,source,confidence,linked_at FROM tmdb_link WHERE tenant_id=?1 AND item_id=?2",params![tenant,str_arg(args,"itemId")?],|r|Ok(json!({"entityKey":r.get::<_,String>(0)?,"source":r.get::<_,String>(1)?,"confidence":r.get::<_,f64>(2)?,"linkedAt":r.get::<_,i64>(3)?}))).optional()?.unwrap_or(Value::Null)),
+        "cache.tmdbLinkedItemIDs" => {
+            let mut stmt=db.prepare("SELECT item_id FROM tmdb_link WHERE tenant_id=?1 AND entity_key=?2 ORDER BY linked_at ASC, item_id ASC")?;
+            let rows=stmt.query_map(params![tenant,str_arg(args,"entityKey")?],|r|r.get::<_,String>(0))?;
+            Ok(json!(rows.collect::<Result<Vec<_>,_>>()?))
+        }
         "cache.removeTMDbLink" => { db.execute("DELETE FROM tmdb_link WHERE tenant_id=?1 AND item_id=?2",params![tenant,str_arg(args,"itemId")?])?; Ok(Value::Null) }
         "cache.tmdbLinkCount" => Ok(json!(db.query_row("SELECT COUNT(*) FROM tmdb_link WHERE tenant_id=?1",[tenant],|r|r.get::<_,i64>(0))?)),
         "cache.evictExpiredTMDb" => { let count=db.execute("DELETE FROM tmdb_entity WHERE expires_at<=?1",[now()? as i64])?; Ok(json!(count)) }
@@ -1045,5 +1051,46 @@ mod tests {
             late[0]["playState"]["positionSeconds"], 42.0,
             "a reply started before the local write must not adopt a newer LastPlayedDate"
         );
+    }
+
+    #[test]
+    fn tmdb_link_reverse_lookup_is_tenant_scoped_and_ordered() {
+        let store = Store::open(":memory:").unwrap();
+        for (tenant, item, linked_at) in [
+            ("t", "later", 20.0),
+            ("t", "earlier", 10.0),
+            ("other", "other-tenant", 5.0),
+        ] {
+            store
+                .cache_call(
+                    "cache.saveTMDbLink",
+                    &json!({
+                        "tenantId": tenant, "itemId": item, "entityKey": "movie/603",
+                        "source": "providerID", "confidence": 1.0, "now": linked_at,
+                    }),
+                )
+                .unwrap();
+        }
+        let ids = store
+            .cache_call(
+                "cache.tmdbLinkedItemIDs",
+                &json!({"tenantId": "t", "entityKey": "movie/603"}),
+            )
+            .unwrap();
+        assert_eq!(ids, json!(["earlier", "later"]));
+        let other = store
+            .cache_call(
+                "cache.tmdbLinkedItemIDs",
+                &json!({"tenantId": "other", "entityKey": "movie/603"}),
+            )
+            .unwrap();
+        assert_eq!(other, json!(["other-tenant"]));
+        let none = store
+            .cache_call(
+                "cache.tmdbLinkedItemIDs",
+                &json!({"tenantId": "t", "entityKey": "movie/999"}),
+            )
+            .unwrap();
+        assert_eq!(none, json!([]));
     }
 }

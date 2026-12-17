@@ -97,6 +97,12 @@ final class TMDbClientTests: XCTestCase {
         XCTAssertEqual(entity.backdropPath, "/eva-backdrop.jpg")
         XCTAssertEqual(entity.posterPath, "/eva-poster.jpg")
         XCTAssertTrue(entity.hasDisplayableContent)
+        XCTAssertEqual(entity.parts?.map(\.id), [75629, 283566])
+        XCTAssertEqual(entity.parts?.first?.title, "福音战士新剧场版：Q")
+        XCTAssertEqual(entity.parts?.first?.originalTitle, "ヱヴァンゲリヲン新劇場版：Q")
+        XCTAssertEqual(entity.parts?.first?.releaseDate, "2012-11-17")
+        XCTAssertEqual(entity.parts?.first?.year, 2012)
+        XCTAssertEqual(entity.parts?.first?.backdropPath, "/q-bd.jpg")
     }
 
     func testSeasonDecodesAllEpisodesInOneRequest() async throws {
@@ -468,7 +474,19 @@ private extension TMDbClientTests {
       "overview": "再构建作品。",
       "poster_path": "/eva-poster.jpg",
       "backdrop_path": "/eva-backdrop.jpg",
-      "parts": [{"id": 75629, "title": "福音战士新剧场版：Q"}]
+      "parts": [
+        {
+          "id": 75629,
+          "title": "福音战士新剧场版：Q",
+          "original_title": "ヱヴァンゲリヲン新劇場版：Q",
+          "overview": "Q 的简介",
+          "poster_path": "/q.jpg",
+          "backdrop_path": "/q-bd.jpg",
+          "release_date": "2012-11-17",
+          "vote_average": 7.9
+        },
+        {"id": 283566, "title": "天鹰战士：最后的冲击", "release_date": "2021-03-08"}
+      ]
     }
     """#.utf8)
 

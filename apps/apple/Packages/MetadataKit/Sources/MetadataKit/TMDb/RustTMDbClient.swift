@@ -37,7 +37,16 @@ struct RustTMDbClient: Sendable {
                           cast: raw.cast.map { CastMember(id: $0.id, name: $0.name, character: $0.character, profilePath: $0.profile_path) },
                           seasons: raw.seasons.map { SeasonSummary(seasonNumber: $0.season_number, name: $0.name, overview: $0.overview, posterPath: $0.poster_path, episodeCount: $0.episode_count) },
                           originalLanguage: raw.original_language, imdbID: raw.imdb_id,
-                          contentRating: raw.content_rating, collectionID: raw.collection_id)
+                          contentRating: raw.content_rating, collectionID: raw.collection_id,
+                          parts: (raw.parts ?? []).map { part in
+                              TMDbCollectionPart(
+                                  id: part.id, title: part.title,
+                                  originalTitle: part.original_title,
+                                  overview: part.overview, posterPath: part.poster_path,
+                                  backdropPath: part.backdrop_path,
+                                  releaseDate: part.release_date,
+                                  voteAverage: part.vote_average)
+                          })
     }
 
     func search(query: String, type: TMDbMediaType, year: Int?, key: String, endpoint: URL, language: String) async throws -> [TMDbSearchResult] {
@@ -70,9 +79,15 @@ struct RustTMDbClient: Sendable {
         let title, original_title, name, original_name, overview, poster_path, textless_poster_path, backdrop_path, original_language, imdb_id, content_rating: String?
         let vote_average: Double?
         let collection_id: Int?
+        let parts: [CollectionPart]?
         let genres: [String]
         let cast: [Cast]
         let seasons: [SeasonSummaryRaw]
+    }
+    private struct CollectionPart: Decodable {
+        let id: Int
+        let title, original_title, overview, poster_path, backdrop_path, release_date: String?
+        let vote_average: Double?
     }
     private struct Cast: Decodable {
         let id: Int

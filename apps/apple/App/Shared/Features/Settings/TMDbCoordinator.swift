@@ -188,6 +188,25 @@ final class TMDbCoordinator {
         return await enricher.refreshSeason(seriesLink: seriesLink, seasonNumber: seasonNumber)
     }
 
+    /// 取一个 TMDB 合集的缓存（不发网络）：电影详情页的同系列轨道用。
+    func collectionOverlay(id: Int) async -> TMDbOverlay? {
+        guard let enricher else { return nil }
+        return await enricher.collectionOverlay(id: id)
+    }
+
+    /// 后台补齐一个 TMDB 合集（缺失则拉、过期则刷）。返回是否拉到新数据。
+    @discardableResult
+    func refreshCollection(id: Int) async -> Bool {
+        guard let enricher else { return false }
+        return await enricher.refreshCollection(id: id)
+    }
+
+    /// 反查对应到某个 TMDB 实体的本地条目（当前租户）。
+    func linkedItemIDs(for key: TMDbEntityKey, tenant: TenantID) async -> [String] {
+        guard let enricher else { return [] }
+        return await enricher.linkedItemIDs(for: key, tenant: tenant)
+    }
+
     /// 确保**服务端合集**（Jellyfin / Emby 的 BoxSet）的 TMDB 合集数据可用。
     ///
     /// 定位靠成员电影的 `belongs_to_collection`（合集自己没有可用的 TMDB id），

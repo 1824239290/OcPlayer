@@ -789,6 +789,31 @@ final class AppModel {
         push(.detail(item, source: source))
     }
 
+    /// 电影详情页的同系列选集：切到另一部电影时**替换栈顶的详情路由**，不增加返回层级。
+    ///
+    /// 不直接改 `DetailViewModel.item`：详情页的 `.id(item.id)` 会重建页面状态
+    /// （背景来源锁、TMDB overlay、播放进度都以当前条目为准），栈顶路由换成新条目
+    /// 是最小且与 push 同一套的更新方式；返回仍落在进详情前的列表页。
+    /// 当前仍用 `beginRouteExit` 走与 push/pop 相同的转场守卫。
+    @discardableResult
+    func replaceDetail(with item: MediaItem) -> Bool {
+        let routes = isCompact ? navPath(for: selectedSection) : path
+        guard let last = routes.last, case .detail = last else { return false }
+        prefetchDetail(for: item)
+        return beginRouteExit { [weak self] in
+            guard let self else { return }
+            if self.isCompact {
+                var routes = self.navPath(for: self.selectedSection)
+                guard let index = routes.indices.last, case .detail = routes[index] else { return }
+                routes[index] = .detail(item)
+                self.setNavPath(routes, for: self.selectedSection)
+            } else {
+                guard let index = self.path.indices.last, case .detail = self.path[index] else { return }
+                self.path[index] = .detail(item)
+            }
+        }
+    }
+
     /// 首页「媒体库」栏入口：push 到当前栈（`.library` 路由已在 `appRoutes()` 注册）。
     func openLibrary(_ library: MediaLibrary) {
         push(.library(library))

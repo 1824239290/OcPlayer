@@ -158,6 +158,57 @@ public actor TMDbEnricher {
         return !cached.isExpired(now:now)
     }
 
+    // MARK: - 电影所属的 TMDB 合集（同系列电影）
+
+    /// 取一个 TMDB 合集的缓存（**不发网络**）。
+    ///
+    /// 电影详情页的「同系列」轨道靠它拿到合集名与 `parts`：先用电影 overlay 里的
+    /// `collectionID` 调这里读缓存，再 `refreshCollection(id:)` 后台补齐，最后用
+    /// `linkedItemIDs(for:tenant:)` 把其中的 `movie/{id}` 反查成库内条目。
+    ///
+    /// 返回的 `TMDbOverlay` 只承载合集自身的展示字段与 parts；它没有对应的
+    /// `tmdb_link`（电影/剧才有），因此这里构造一个稳定的合成 link 供 overlay 的
+    /// `entityKey/source/confidence` 字段使用，调用方不应把它写回链接表。
+    public func collectionOverlay(id: Int) async -> TMDbOverlay? {
+        guard await client.isConfigured else { return nil }
+        let key = TMDbEntityKey.collection(id)
+        guard let cached = try? await store.tmdbPayload(key: key, language: preferences.language),
+              case .entity(let entity) = cached.payload
+        else { return nil }
+        let link = TMDbLink(itemID: key.storageKey, entityKey: key, source: .providerID,
+                            confidence: 1, linkedAt: cached.fetchedAt)
+        return TMDbOverlay(entity: entity, link: link,
+                           fetchedAt: cached.fetchedAt, isExpired: cached.isExpired())
+    }
+
+    /// 确保某个 TMDB 合集的数据可用（缺失则拉、过期则刷）。
+    ///
+    /// 与 `refreshCollection(item:members:tenant:)` 的定位路径分开：电影详情页已经
+    /// 从自己 overlay 的 `belongs_to_collection.id` 拿到了**权威**合集 id，不需要
+    /// 再通过成员电影的 `ProviderIds` 反查合集。返回是否发起了网络并成功落库。
+    @discardableResult
+    public func refreshCollection(id: Int) async -> Bool {
+        guard await client.isConfigured else { return false }
+        let key = TMDbEntityKey.collection(id)
+        if let cached = try? await store.tmdbPayload(key: key, language: preferences.language),
+           Self.isFresh(cached),
+           case .entity(let entity) = cached.payload,
+           !(entity.parts ?? []).isEmpty {
+            // 旧版本不解析 `parts`，缓存里那份合集实体没有成员列表；不能因为它
+            // 未过期就跳过回源，否则同系列电影要等到缓存过期才出现。
+            return false
+        }
+        return await fetchAndStore(key: key)
+    }
+
+    /// 反查对应到某个 TMDB 实体的本地条目 id（当前租户）。
+    ///
+    /// 用于把合集 `parts` 的 `movie/{id}` 映射回片库条目；没有这条对应就说明
+    /// 该电影尚未匹配 / 不在片库，不能凭空造一个不可播放的假条目。
+    public func linkedItemIDs(for key: TMDbEntityKey, tenant: TenantID) async -> [String] {
+        (try? await store.itemIDsLinked(to: key, tenant: tenant)) ?? []
+    }
+
     // MARK: - 合集（BoxSet）
 
     /// 服务端合集 → TMDB 合集的补全。返回是否**发起了网络并成功落库**。

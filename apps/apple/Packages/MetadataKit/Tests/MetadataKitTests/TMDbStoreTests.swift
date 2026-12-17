@@ -165,6 +165,53 @@ final class TMDbStoreTests: XCTestCase {
         XCTAssertEqual(link.confidence, 0.7, accuracy: 0.001)
     }
 
+    /// 电影详情页的同系列轨道用：`movie/{id}` → 本地 item id 的反查。
+    /// 必须按租户隔离、按链接时间稳定排序，重复链接不产生重复行。
+    func testLinkedItemIDsReverseLookupIsOrderedAndTenantScoped() async throws {
+        let (store, dir) = try makeStore()
+        defer { dir.cleanUp() }
+
+        try await store.saveTMDbLink(itemID: "later", entityKey: .movie(603),
+                                     source: .providerID, confidence: 1, tenant: tenantA,
+                                     now: Date(timeIntervalSince1970: 20))
+        try await store.saveTMDbLink(itemID: "earlier", entityKey: .movie(603),
+                                     source: .providerID, confidence: 1, tenant: tenantA,
+                                     now: Date(timeIntervalSince1970: 10))
+        try await store.saveTMDbLink(itemID: "other-movie", entityKey: .movie(604),
+                                     source: .providerID, confidence: 1, tenant: tenantA)
+        try await store.saveTMDbLink(itemID: "other-tenant", entityKey: .movie(603),
+                                     source: .providerID, confidence: 1, tenant: tenantB)
+
+        let ids = try await store.itemIDsLinked(to: .movie(603), tenant: tenantA)
+        XCTAssertEqual(ids, ["earlier", "later"])
+        let otherTenant = try await store.itemIDsLinked(to: .movie(603), tenant: tenantB)
+        XCTAssertEqual(otherTenant, ["other-tenant"])
+        let missing = try await store.itemIDsLinked(to: .movie(999), tenant: tenantA)
+        XCTAssertTrue(missing.isEmpty)
+    }
+
+    /// 合集 `parts` 要随 entity payload 一起往返；它是详情页同系列电影的唯一列表来源。
+    func testCollectionPartsRoundTrip() async throws {
+        let (store, dir) = try makeStore()
+        defer { dir.cleanUp() }
+
+        let collection = TMDbEntity(
+            id: 210303, mediaType: .collection, title: "福音战士新剧场版（系列）",
+            parts: [
+                TMDbCollectionPart(id: 75629, title: "Q", backdropPath: "/q.jpg",
+                                   releaseDate: "2012-11-17"),
+                TMDbCollectionPart(id: 283566, title: "最后的冲击"),
+            ])
+        try await store.saveTMDbPayload(.entity(collection), key: .collection(210303),
+                                       language: "zh-CN", lifetime: 3600)
+
+        let cached = try await store.tmdbPayload(key: .collection(210303), language: "zh-CN")
+        guard case .entity(let entity)? = cached?.payload else { return XCTFail("应是 entity") }
+        XCTAssertEqual(entity.parts?.map(\.id), [75629, 283566])
+        XCTAssertEqual(entity.parts?.first?.backdropPath, "/q.jpg")
+        XCTAssertEqual(entity.parts?.first?.year, 2012)
+    }
+
     /// 重复写同一对 (租户, 条目) 是**更新**而不是报错（重新匹配时就是这条路）。
     func testLinkUpsertReplacesPrevious() async throws {
         let (store, dir) = try makeStore()

@@ -166,6 +166,12 @@ final class RustMetadataStore: Sendable {
       itemID: itemID, entityKey: key, source: source, confidence: row.confidence,
       linkedAt: Date(timeIntervalSince1970: row.linkedAt))
   }
+
+  func tmdbLinkedItemIDs(entityKey: TMDbEntityKey, tenant: TenantID) throws -> [String] {
+    try call("tmdbLinkedItemIDs", [
+      "tenantId": tenant.rawValue, "entityKey": entityKey.storageKey,
+    ]).decode([String].self)
+  }
 }
 
 struct RustCacheResponse {

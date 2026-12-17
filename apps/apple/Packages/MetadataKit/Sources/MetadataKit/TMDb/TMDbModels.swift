@@ -77,6 +77,16 @@ public struct TMDbEntity: Sendable, Equatable, Codable {
     /// （「这份数据没带这条信息」），不会因为加字段而让既有 payload 全部解不出来。
     public var collectionID: Int?
 
+    /// TMDB 合集里的电影（`/collection/{id}` 响应的 `parts`）。
+    ///
+    /// 合集详情才有；电影/剧集的响应没有这个键。和 `collectionID` 一样必须是
+    /// Optional：老缓存里的 entity payload 没有 `parts`，非 Optional 会让整条
+    /// 补全数据解不出来（等同于一次升级清空全部 TMDB 缓存）。
+    ///
+    /// 每项只带**列表展示与本地映射所需**的字段：本地片库里同一部电影是哪一个
+    /// `MediaItem` 不靠标题猜，而由 `tmdb_link` 的 `movie/{id}` 对应反查。
+    public var parts: [TMDbCollectionPart]?
+
     public init(
         id: Int,
         mediaType: TMDbMediaType,
@@ -93,7 +103,8 @@ public struct TMDbEntity: Sendable, Equatable, Codable {
         originalLanguage: String? = nil,
         imdbID: String? = nil,
         contentRating: String? = nil,
-        collectionID: Int? = nil
+        collectionID: Int? = nil,
+        parts: [TMDbCollectionPart] = []
     ) {
         self.id = id
         self.mediaType = mediaType
@@ -111,6 +122,7 @@ public struct TMDbEntity: Sendable, Equatable, Codable {
         self.imdbID = imdbID
         self.contentRating = contentRating
         self.collectionID = collectionID
+        self.parts = parts
     }
 
     /// 有没有「值得展示」的内容——补全后拿它判断是否落库。
@@ -118,6 +130,49 @@ public struct TMDbEntity: Sendable, Equatable, Codable {
         let hasTitle = !(title ?? "").isEmpty
         let hasOverview = !(overview ?? "").isEmpty
         return hasTitle || hasOverview || posterPath != nil || textlessPosterPath != nil || backdropPath != nil
+    }
+}
+
+/// TMDB 合集里的一部电影（`/collection/{id}` 的 `parts` 项）。
+///
+/// 字段全部宽容可选：TMDB 的 `parts` 在不同语言 / 旧片下可能缺海报、简介或
+/// 上映日期。缺字段只影响这一张卡片的展示，不能让整份合集数据解码失败。
+public struct TMDbCollectionPart: Sendable, Equatable, Codable {
+    public var id: Int
+    public var title: String?
+    public var originalTitle: String?
+    public var overview: String?
+    public var posterPath: String?
+    public var backdropPath: String?
+    public var releaseDate: String?
+    public var voteAverage: Double?
+
+    public init(
+        id: Int,
+        title: String? = nil,
+        originalTitle: String? = nil,
+        overview: String? = nil,
+        posterPath: String? = nil,
+        backdropPath: String? = nil,
+        releaseDate: String? = nil,
+        voteAverage: Double? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.originalTitle = originalTitle
+        self.overview = overview
+        self.posterPath = posterPath
+        self.backdropPath = backdropPath
+        self.releaseDate = releaseDate
+        self.voteAverage = voteAverage
+    }
+
+    /// 上映年份（`release_date` 前四位）。
+    ///
+    /// 只用于排序 / 展示，不参与等价判断；日期非法时返回 nil。
+    public var year: Int? {
+        guard let releaseDate, releaseDate.count >= 4 else { return nil }
+        return Int(releaseDate.prefix(4))
     }
 }
 
