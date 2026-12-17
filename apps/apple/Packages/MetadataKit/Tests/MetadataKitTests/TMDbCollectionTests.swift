@@ -277,6 +277,74 @@ final class TMDbCollectionTests: XCTestCase {
         XCTAssertEqual(calls, afterFirst)
     }
 
+    // MARK: - 电影详情页的合集数据（同系列电影）
+
+    /// 合集 overlay 读出 `parts`，且未过期时 `refreshCollection(id:)` 零请求。
+    func testCollectionOverlayExposesPartsAndFreshRefreshSkipsNetwork() async throws {
+        var calls = 0
+        let enricher = makeEnricher { _ in
+            calls += 1
+            return (404, Data())
+        }
+        try await store.saveTMDbPayload(
+            .entity(TMDbEntity(
+                id: 210303, mediaType: .collection, title: "福音战士新剧场版（系列）",
+                parts: [TMDbCollectionPart(id: 75629, title: "Q", backdropPath: "/q-bd.jpg",
+                                           releaseDate: "2012-11-17")])),
+            key: .collection(210303), language: "zh-CN", lifetime: 3600)
+
+        let overlay = await enricher.collectionOverlay(id: 210303)
+        XCTAssertEqual(overlay?.title, "福音战士新剧场版（系列）")
+        XCTAssertEqual(overlay?.entityKey, .collection(210303))
+        XCTAssertEqual(overlay?.collectionParts.map(\.id), [75629])
+        XCTAssertEqual(overlay?.collectionParts.first?.backdropPath, "/q-bd.jpg")
+
+        let fetched = await enricher.refreshCollection(id: 210303)
+        XCTAssertFalse(fetched, "未过期的合集数据不该回源")
+        XCTAssertEqual(calls, 0, "缓存命中时一个请求都不该发")
+    }
+
+    /// 冷启动（缓存没有合集）时 `refreshCollection(id:)` 会拉 `/collection/{id}`，
+    /// 拉完 overlay 就能读到 `parts`。
+    func testCollectionRefreshDownloadsParts() async throws {
+        var paths: [String] = []
+        let enricher = makeEnricher { path in
+            paths.append(path)
+            if path.hasSuffix("/collection/210303") { return (200, Self.collectionJSON) }
+            return (404, Data())
+        }
+
+        let cold = await enricher.collectionOverlay(id: 210303)
+        XCTAssertNil(cold)
+        let fetched = await enricher.refreshCollection(id: 210303)
+        XCTAssertTrue(fetched)
+        XCTAssertTrue(paths.contains { $0.hasSuffix("/collection/210303") })
+        let overlay = await enricher.collectionOverlay(id: 210303)
+        XCTAssertEqual(overlay?.collectionParts.map(\.id), [75629, 283566])
+        XCTAssertEqual(overlay?.collectionParts.first?.year, 2012)
+    }
+
+    /// 旧缓存里那份合集实体（升级前不解析 `parts`）可能还没过期，但没有成员列表；
+    /// 不能因此跳过回源，否则同系列电影要等到缓存过期才出现。
+    func testFreshCollectionWithoutPartsIsRefetched() async throws {
+        var calls = 0
+        let enricher = makeEnricher { path in
+            calls += 1
+            if path.hasSuffix("/collection/210303") { return (200, Self.collectionJSON) }
+            return (404, Data())
+        }
+        try await store.saveTMDbPayload(
+            .entity(TMDbEntity(id: 210303, mediaType: .collection, title: "旧合集")),
+            key: .collection(210303), language: "zh-CN", lifetime: 3600)
+
+        let fetched = await enricher.refreshCollection(id: 210303)
+
+        XCTAssertTrue(fetched)
+        XCTAssertEqual(calls, 1)
+        let overlay = await enricher.collectionOverlay(id: 210303)
+        XCTAssertEqual(overlay?.collectionParts.map(\.id), [75629, 283566])
+    }
+
     // MARK: - 夹具
 
     /// 真实响应的裁剪版（取自我用这个 App 的 key 抓下来的 `/movie/75629`）。
@@ -295,8 +363,9 @@ final class TMDbCollectionTests: XCTestCase {
     static let collectionJSON = Data(#"""
     {"id":210303,"name":"福音战士新剧场版（系列）","overview":"再构建作品。",
      "poster_path":"/eva-poster.jpg","backdrop_path":"/eva-backdrop.jpg",
-     "parts":[{"id":75629,"title":"福音战士新剧场版：Q"},
-              {"id":283566,"title":"天鹰战士：最后的冲击"}]}
+     "parts":[{"id":75629,"title":"福音战士新剧场版：Q","backdrop_path":"/q-bd.jpg",
+               "release_date":"2012-11-17"},
+              {"id":283566,"title":"天鹰战士：最后的冲击","release_date":"2021-03-08"}]}
     """#.utf8)
 }
 

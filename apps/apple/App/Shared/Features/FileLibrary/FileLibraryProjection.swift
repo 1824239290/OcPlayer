@@ -208,7 +208,8 @@ enum FileLibraryProjection {
                 imdbID: string(meta, "imdb_id"),
                 posterPath: string(meta, "poster_path"),
                 textlessPosterPath: string(meta, "textless_poster_path"),
-                backdropPath: string(meta, "backdrop_path")
+                backdropPath: string(meta, "backdrop_path"),
+                collectionID: collectionID(meta)
             )
         case .series:
             guard let id = int(meta, "id"), id > 0 else { return nil }
@@ -324,5 +325,11 @@ enum FileLibraryProjection {
                 voteAverage: double(obj, "vote_average")
             )
         }
+    }
+
+    /// `belongs_to_collection.id`：电影详情页用来找同系列电影。
+    private static func collectionID(_ dict: [String: OcPlayerCore.JSONValue]?) -> Int? {
+        guard case let .object(collection)? = dict?["belongs_to_collection"] else { return nil }
+        return int(collection, "id")
     }
 }

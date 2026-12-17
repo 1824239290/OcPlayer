@@ -621,6 +621,20 @@ fn decode_entity(raw: &serde_json::Value, media_type: MediaType) -> Result<TmdbE
             .get("belongs_to_collection")
             .and_then(|value| value.get("id"))
             .and_then(wire::integer),
+        parts: entries(raw, "parts")
+            .filter_map(|entry| {
+                Some(TmdbCollectionPart {
+                    id: integer(entry, "id")?,
+                    title: text(entry, "title"),
+                    original_title: text(entry, "original_title"),
+                    overview: text(entry, "overview"),
+                    poster_path: text(entry, "poster_path"),
+                    backdrop_path: text(entry, "backdrop_path"),
+                    release_date: text(entry, "release_date"),
+                    vote_average: number(entry, "vote_average"),
+                })
+            })
+            .collect(),
     })
 }
 
@@ -651,6 +665,22 @@ pub struct TmdbEntity {
     pub imdb_id: Option<String>,
     pub content_rating: Option<String>,
     pub collection_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<TmdbCollectionPart>,
+}
+
+/// One movie in a TMDB collection response (`/collection/{id}` → `parts[]`).
+/// Only the fields needed for list display and local-library mapping are kept.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TmdbCollectionPart {
+    pub id: i64,
+    pub title: Option<String>,
+    pub original_title: Option<String>,
+    pub overview: Option<String>,
+    pub poster_path: Option<String>,
+    pub backdrop_path: Option<String>,
+    pub release_date: Option<String>,
+    pub vote_average: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -855,6 +885,7 @@ mod tests {
             imdb_id: None,
             content_rating: None,
             collection_id: None,
+            parts: vec![],
         }
     }
     #[test]
@@ -892,6 +923,32 @@ mod tests {
         assert_eq!(image_language_filter("en-US"), "null,en");
         assert_eq!(image_language_filter("ja-JP"), "null,ja,en");
         assert_eq!(image_language_filter(""), "null,en");
+    }
+    #[test]
+    fn decodes_collection_parts_and_defaults_them_to_empty() {
+        let raw = serde_json::json!({
+            "id": 210303,
+            "name": "Collection",
+            "parts": [
+                {"id": 75629, "title": "Part One", "original_title": "Original",
+                 "overview": "Overview", "poster_path": "/p.jpg", "backdrop_path": "/b.jpg",
+                 "release_date": "2012-11-17", "vote_average": 7.9},
+                {"id": 283566, "title": "Part Two", "release_date": "2021-03-08"}
+            ]
+        });
+        let entity = decode_entity(&raw, MediaType::Collection).unwrap();
+        assert_eq!(entity.parts.len(), 2);
+        assert_eq!(entity.parts[0].id, 75629);
+        assert_eq!(entity.parts[0].title.as_deref(), Some("Part One"));
+        assert_eq!(entity.parts[0].backdrop_path.as_deref(), Some("/b.jpg"));
+        assert_eq!(entity.parts[0].release_date.as_deref(), Some("2012-11-17"));
+
+        let movie = decode_entity(
+            &serde_json::json!({"id": 1, "title": "Movie"}),
+            MediaType::Movie,
+        )
+        .unwrap();
+        assert!(movie.parts.is_empty());
     }
     #[test]
     fn selects_best_textless_portrait_poster_from_appended_images() {

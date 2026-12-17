@@ -87,6 +87,25 @@ extension AppModel {
         await tmdb.refreshSeason(seriesLink: seriesLink, seasonNumber: seasonNumber)
     }
 
+    /// 取一个 TMDB 合集的缓存（不发网络）。
+    ///
+    /// 电影详情页用电影 overlay 里的 `collectionID` 调它，拿到同系列电影的 `parts`。
+    func tmdbCollectionOverlay(id: Int) async -> TMDbOverlay? {
+        await tmdb.collectionOverlay(id: id)
+    }
+
+    /// 确保一个 TMDB 合集的数据可用（缺失则拉、过期则刷）。返回是否发起了网络。
+    @discardableResult
+    func refreshTMDbCollection(id: Int) async -> Bool {
+        await tmdb.refreshCollection(id: id)
+    }
+
+    /// 反查对应到某个 TMDB 实体的本地条目 id。
+    func tmdbLinkedItemIDs(for key: TMDbEntityKey) async -> [String] {
+        guard let tenant = currentTenant else { return [] }
+        return await tmdb.linkedItemIDs(for: key, tenant: tenant)
+    }
+
     /// 某条目当前的对应关系（详情页图标 / 手动匹配面板 / 设置页展示用）。
     ///
     /// 走 `tmdb.link(itemID:tenant:)`（内部经补全服务读库），**不用调用方传 store**：

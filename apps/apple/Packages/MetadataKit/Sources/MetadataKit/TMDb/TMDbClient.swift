@@ -324,7 +324,21 @@ enum TMDbDecoding {
             imdbID: raw["external_ids"]?.string("imdb_id"),
             contentRating: contentRating(from: raw),
             // 只对电影有意义；其它类型解出来是 nil（响应里没有这个键）。
-            collectionID: raw["belongs_to_collection"]?.int("id")
+            collectionID: raw["belongs_to_collection"]?.int("id"),
+            // 只有 `/collection/{id}` 有 `parts`。空数组与缺失同义（调用方按「没拿到
+            // 成员」处理）；缺失键不是解码失败。
+            parts: (raw.array("parts") ?? []).compactMap { entry in
+                guard let id = entry.int("id") else { return nil }
+                return TMDbCollectionPart(
+                    id: id,
+                    title: entry.string("title"),
+                    originalTitle: entry.string("original_title"),
+                    overview: entry.string("overview"),
+                    posterPath: entry.string("poster_path"),
+                    backdropPath: entry.string("backdrop_path"),
+                    releaseDate: entry.string("release_date"),
+                    voteAverage: entry.double("vote_average"))
+            }
         )
     }
 

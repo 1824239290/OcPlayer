@@ -709,6 +709,8 @@ struct DetailPageArtScreen: View {
     let onTogglePlayed: () -> Void
     let onSelectEpisode: (MediaItem) -> Void
     let onPlayEpisode: (MediaItem) -> Void
+    let onSelectMovie: (MediaItem) -> Void
+    let onPlayMovie: (MediaItem) -> Void
 
     /// 本页选集带的分区浏览态（只影响这条带渲染哪一段）。
     @State private var chunkNav = EpisodeChunkNavigation()
@@ -815,33 +817,107 @@ struct DetailPageArtScreen: View {
     private var isMovie: Bool { model.shown.kind == .movie }
     private var hasEpisodeBar: Bool { isSeries || isMovie }
 
-    /// 电影自身就是唯一一集；复用选集缩略图的续播进度与已看角标。
+    /// 电影：TMDB 合集给出同系列成员时是横向缩略图带（含未入库占位），否则是单片「正片」卡。
     private var movieEpisodeBar: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                Text("选集")
-                    .font(.system(size: 15, weight: .semibold))
-                squareLabel(1, isSelected: true, enabled: canPlay, isPlayed: played)
-                    .accessibilityLabel("正片，已选中")
-                    .accessibilityValue(played ? "已看完" : "未看完")
+            if model.hasMovieCollection {
+                HStack(spacing: 10) {
+                    Text(model.movieCollectionSectionTitle)
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                    Text("共 \(model.movieCollectionEntries.count) 部")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    Spacer(minLength: 0)
+                }
+                movieCollectionThumbRail
+            } else {
+                HStack(spacing: 12) {
+                    Text("选集")
+                        .font(.system(size: 15, weight: .semibold))
+                    squareLabel(1, isSelected: true, enabled: canPlay, isPlayed: played)
+                        .accessibilityLabel("正片，已选中")
+                        .accessibilityValue(played ? "已看完" : "未看完")
+                }
+                DetailHeroEpisodeThumb(
+                    number: nil,
+                    title: "正片 · \(model.displayName)",
+                    overview: model.shown.overview,
+                    thumbTarget: model.hasBackdrop
+                        ? model.backdropTarget(width: 400)
+                        : model.shown.homeStillImageTarget(server, width: 400),
+                    isSelected: true,
+                    isPlayed: played,
+                    progress: playProgress,
+                    isPlayable: canPlay,
+                    // 正片始终选中；双击与剧集卡片一样开播。
+                    onSelect: {},
+                    onPlay: onPlay
+                )
+                .padding(.vertical, 4)
+                .padding(.horizontal, 2)
             }
+        }
+    }
+
+    /// 同系列电影缩略图带：沿用剧集选集带的两端渐隐与跟随选中滚动。
+    private var movieCollectionThumbRail: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(model.movieCollectionEntries) { entry in
+                        movieCollectionCard(entry)
+                            .id(entry.id)
+                    }
+                }
+                .padding(.vertical, 4)
+                .padding(.horizontal, 2)
+                .padding(.horizontal, thumbRailFadeWidth)
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .modifier(EpisodeRailEdgeFade(width: thumbRailFadeWidth))
+            .padding(.horizontal, -thumbRailFadeWidth)
+            .followsEpisodeSelection(proxy: proxy, selectedID: model.shown.id,
+                                     slotIDs: model.movieCollectionEntries.map(\.id),
+                                     activeIndex: 0)
+        }
+    }
+
+    @ViewBuilder
+    private func movieCollectionCard(_ entry: MovieCollectionEntry) -> some View {
+        if let item = model.movieCollectionItem(for: entry) {
+            let isSelected = item.id == model.shown.id
             DetailHeroEpisodeThumb(
                 number: nil,
-                title: "正片 · \(model.displayName)",
-                overview: model.shown.overview,
-                thumbTarget: model.hasBackdrop
-                    ? model.backdropTarget(width: 400)
-                    : model.shown.homeStillImageTarget(server, width: 400),
-                isSelected: true,
-                isPlayed: played,
-                progress: playProgress,
-                isPlayable: canPlay,
-                // 正片始终选中；双击与剧集卡片一样开播。
-                onSelect: {},
-                onPlay: onPlay
+                title: model.movieCollectionDisplayTitle(for: entry),
+                overview: model.movieCollectionOverview(for: entry),
+                thumbTarget: model.movieCollectionThumbTarget(for: entry, width: 400),
+                isSelected: isSelected,
+                isPlayed: item.playState?.played == true,
+                progress: progress(of: item),
+                isPlayable: true,
+                onSelect: {
+                    guard !isSelected else { return }
+                    onSelectMovie(item)
+                },
+                onPlay: { onPlayMovie(item) }
             )
-            .padding(.vertical, 4)
-            .padding(.horizontal, 2)
+        } else {
+            // 片库没有这部电影：展示 TMDB 的片名 / 简介 / 横图，但不做成可点卡
+            // （与剧集「未入库」占位同一条底线）。
+            DetailHeroEpisodeThumb(
+                number: nil,
+                title: model.movieCollectionDisplayTitle(for: entry),
+                overview: model.movieCollectionOverview(for: entry),
+                thumbTarget: model.movieCollectionThumbTarget(for: entry, width: 400),
+                isSelected: false,
+                isPlayed: false,
+                progress: nil,
+                isPlayable: false,
+                onSelect: {},
+                onPlay: {}
+            )
         }
     }
 

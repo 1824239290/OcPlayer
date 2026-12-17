@@ -159,6 +159,31 @@ extension MetadataStore {
         try tmdbLink(itemID: itemID, tenant: tenant)
     }
 
+    /// 反查「对应到某个 TMDB 实体的本地条目」。
+    ///
+    /// 电影详情页的同系列电影就靠它把 TMDB 合集 `parts` 里的 `movie/{id}` 映射回
+    /// 片库里的 `MediaItem`：**身份用对应关系证明**，不拿片名猜。没有这条反查时，
+    /// 只知道 TMDB 合集里有哪些电影，却点不进任何一部。
+    ///
+    /// 按 `linked_at` 升序：同一 TMDB 电影若在库里有多份（多版本 / 多库），调用方
+    /// 取第一个能读到的即可，顺序必须稳定，不能让改一次链接就换一张卡。
+    public func itemIDsLinked(to entityKey: TMDbEntityKey, tenant: TenantID) throws -> [String] {
+        if let rust {
+            return try rust.tmdbLinkedItemIDs(entityKey: entityKey, tenant: tenant)
+        }
+
+        return try database.read { db in
+            try String.fetchAll(
+                db,
+                sql: """
+                    SELECT item_id FROM tmdb_link
+                    WHERE tenant_id = ? AND entity_key = ?
+                    ORDER BY linked_at ASC, item_id ASC
+                    """,
+                arguments: [tenant.rawValue, entityKey.storageKey])
+        }
+    }
+
     func tmdbLink(itemID: String, tenant: TenantID) throws -> TMDbLink? {
         if let rust { return try rust.tmdbLink(itemID: itemID, tenant: tenant) }
 
