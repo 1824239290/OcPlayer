@@ -211,7 +211,8 @@ final class CollectionDetailTests: XCTestCase {
                                          source: .providerID, confidence: 1.0, tenant: tenant)
             try await store.saveTMDbPayload(
                 .entity(TMDbEntity(id: 210303, mediaType: .collection,
-                                   title: "福音战士新剧场版（系列）", overview: "再构建作品。")),
+                                   title: "福音战士新剧场版（系列）", overview: "再构建作品。",
+                                   backdropPaths: [])),
                 key: .collection(210303), language: "zh-CN", lifetime: 3600)
         }
         let box = boxSet()
@@ -235,7 +236,8 @@ final class CollectionDetailTests: XCTestCase {
             try await store.saveTMDbLink(itemID: "s-1", entityKey: .tv(71785),
                                          source: .providerID, confidence: 1.0, tenant: tenant)
             try await store.saveTMDbPayload(
-                .entity(TMDbEntity(id: 71785, mediaType: .tv, title: "TMDB 标题")),
+                .entity(TMDbEntity(id: 71785, mediaType: .tv, title: "TMDB 标题",
+                                   backdropPaths: [])),
                 key: .tv(71785), language: "zh-CN", lifetime: 3600)
         }
         let series = MediaItem(id: "s-1", name: "服务端标题", kind: .series)
@@ -550,7 +552,7 @@ final class CollectionDetailTests: XCTestCase {
             try await store.saveTMDbPayload(
                 .entity(TMDbEntity(id: 210303, mediaType: .collection,
                                    title: "福音战士新剧场版（系列）",
-                                   posterPath: "/eva-poster.jpg")),
+                                   posterPath: "/eva-poster.jpg", backdropPaths: [])),
                 key: .collection(210303), language: "zh-CN", lifetime: 3600)
         }
         let box = boxSet()
@@ -579,7 +581,7 @@ final class CollectionDetailTests: XCTestCase {
                                          source: .providerID, confidence: 1.0, tenant: tenant)
             try await store.saveTMDbPayload(
                 .entity(TMDbEntity(id: 210303, mediaType: .collection,
-                                   posterPath: "/eva-poster.jpg")),
+                                   posterPath: "/eva-poster.jpg", backdropPaths: [])),
                 key: .collection(210303), language: "zh-CN", lifetime: 3600)
         }
         stub.itemsPageResult = .success(MediaItemsPage(

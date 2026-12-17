@@ -41,6 +41,10 @@ final class StubMediaServer: MediaServer, @unchecked Sendable {
     var episodeWindowHandler: (@MainActor (String, String, Int) async throws -> [MediaItem])?
     var playbackInfoHandler: (@MainActor (String) async throws -> PlaybackInfo)?
     var episodesResult: Result<[MediaItem], any Error> = .success([])
+    /// 章节列表（电影详情页的章节栏 / 播放器章节面板共用）。默认空 = 没有章节。
+    var chaptersResult: Result<[JellyfinChapter], any Error> = .success([])
+    /// 可注入异步延迟 / 自定义响应的章节处理（验证页面 task 取消后章节仍落地）。
+    var chaptersHandler: (@Sendable (String) async throws -> [JellyfinChapter])?
     /// 观测钩子：`item(_:)` **进入时**在主 actor 上回调一次。
     ///
     /// 存在的唯一理由是给「顺序」类断言一个观测点：详情取数发生在
@@ -131,7 +135,11 @@ final class StubMediaServer: MediaServer, @unchecked Sendable {
         return MediaItem(id: id, name: id, kind: .movie)
     }
 
-    func chapters(itemID: String) async throws -> [JellyfinChapter] { [] }
+    func chapters(itemID: String) async throws -> [JellyfinChapter] {
+        count("chapters")
+        if let chaptersHandler { return try await chaptersHandler(itemID) }
+        return try chaptersResult.get()
+    }
     func seasons(seriesID: String) async throws -> [MediaItem] {
         count("seasons")
         return try seasonsResult.get()
@@ -199,6 +207,19 @@ final class StubMediaServer: MediaServer, @unchecked Sendable {
         if let tag { query.append(URLQueryItem(name: "tag", value: tag)) }
         components.queryItems = query.isEmpty ? nil : query
         return components.url!
+    }
+
+    /// 与 Jellyfin 的 `/Items/{id}/Images/Chapter/{index}` 同形。
+    func chapterImageURL(
+        itemID: String, index: Int, maxWidth: Int?, tag: String?
+    ) -> URL? {
+        var components = URLComponents(
+            string: "http://stub.local:8096/Items/\(itemID)/Images/Chapter/\(index)")!
+        var query: [URLQueryItem] = []
+        if let maxWidth { query.append(URLQueryItem(name: "maxWidth", value: String(maxWidth))) }
+        if let tag { query.append(URLQueryItem(name: "tag", value: tag)) }
+        components.queryItems = query.isEmpty ? nil : query
+        return components.url
     }
 
     func streamURL(itemID: String, mediaSourceID: String?, playSessionID: String?) throws -> String {

@@ -72,14 +72,20 @@ public struct JellyfinChapter: Hashable, Sendable {
     public let name: String
     /// 起点(秒)(纯媒体时间映射)。
     public let startSeconds: Double
+    /// 章节缩略图版本 tag（Jellyfin `ChapterInfo.ImageTag`）。nil = 服务端没有
+    /// 为这一章抽图 / 该实现不支持；调用方应回落到条目自己的横版图，而不是去
+    /// 请求一个必然 404 的地址。
+    public let imageTag: String?
 
-    public init(name: String, startSeconds: Double) {
+    public init(name: String, startSeconds: Double, imageTag: String? = nil) {
         self.name = name
         self.startSeconds = startSeconds
+        self.imageTag = imageTag
     }
 
     init(_ info: JellyfinAPI.ChapterInfo, index: Int) {
         self.name = info.name ?? "章节 \(index + 1)"
         self.startSeconds = (info.startPositionTicks.map { Double($0) / 10_000_000 }) ?? 0
+        self.imageTag = info.imageTag
     }
 }

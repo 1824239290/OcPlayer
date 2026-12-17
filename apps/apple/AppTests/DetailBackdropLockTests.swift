@@ -109,7 +109,8 @@ final class DetailBackdropLockTests: XCTestCase {
                                      source: .providerID, confidence: 1.0, tenant: tenant)
         try await store.saveTMDbPayload(
             .entity(TMDbEntity(id: 71785, mediaType: .tv, title: "TMDB 标题",
-                               backdropPath: "/3UbHGmu9vIMSC5uNfnGt7DjetqT.jpg")),
+                               backdropPath: "/3UbHGmu9vIMSC5uNfnGt7DjetqT.jpg",
+                               backdropPaths: [])),
             key: .tv(71785), language: "zh-CN", lifetime: 3600)
         stub.itemResult = .success(landed)
         await model.load()
@@ -213,7 +214,8 @@ final class DetailBackdropLockTests: XCTestCase {
                 id: 603, mediaType: .movie, title: "黑客帝国",
                 posterPath: "/localized.jpg",
                 textlessPosterPath: "/clean-portrait.jpg",
-                backdropPath: "/landscape-bd.jpg"
+                backdropPath: "/landscape-bd.jpg",
+                backdropPaths: []
             )),
             key: .movie(603), language: "zh-CN", lifetime: 3600
         )
@@ -252,7 +254,8 @@ final class DetailBackdropLockTests: XCTestCase {
             .entity(TMDbEntity(
                 id: 604, mediaType: .movie, title: "电影",
                 posterPath: "/tmdb-p.jpg", textlessPosterPath: "/tmdb-clean.jpg",
-                backdropPath: "/tmdb-bd.jpg"
+                backdropPath: "/tmdb-bd.jpg",
+                backdropPaths: []
             )),
             key: .movie(604), language: "zh-CN", lifetime: 3600
         )

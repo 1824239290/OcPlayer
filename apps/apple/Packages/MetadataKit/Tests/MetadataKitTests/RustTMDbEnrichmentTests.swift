@@ -212,6 +212,7 @@ import XCTest
         series.tmdbID = "10"
         let entity = TMDbEntity(
           id: 10, mediaType: .tv, title: "作品",
+          backdropPaths: [],
           seasons: [.init(seasonNumber: 0), .init(seasonNumber: 1)])
         let old = Date().addingTimeInterval(-10 * 86400)
         try await h.store.saveTMDbLink(
@@ -327,6 +328,31 @@ import XCTest
           }
         }
       }
+    }
+
+    func testLegacyEntityGalleryFreshnessMatchesNative() throws {
+      let path = try library()
+      let core = try XCTUnwrap(RustTMDbEnricher.make(libraryPath: path))
+      let now = Date()
+      let legacy = CachedTMDbPayload(
+        payload: .entity(TMDbEntity(id: 1, mediaType: .movie)),
+        fetchedAt: now, expiresAt: now.addingTimeInterval(3600))
+      XCTAssertFalse(
+        try core.policy("fresh", cache: .init(legacy, now: now)),
+        "legacy entity cache without backdropPaths must refresh once")
+      XCTAssertEqual(
+        try core.policy("fresh", cache: .init(legacy, now: now)),
+        TMDbEnricher.nativeIsFresh(legacy, now: now))
+
+      let settled = CachedTMDbPayload(
+        payload: .entity(TMDbEntity(id: 1, mediaType: .movie, backdropPaths: [])),
+        fetchedAt: now, expiresAt: now.addingTimeInterval(3600))
+      XCTAssertTrue(
+        try core.policy("fresh", cache: .init(settled, now: now)),
+        "empty backdropPaths means fetched-without-stills, not legacy")
+      XCTAssertEqual(
+        try core.policy("fresh", cache: .init(settled, now: now)),
+        TMDbEnricher.nativeIsFresh(settled, now: now))
     }
   }
 #endif

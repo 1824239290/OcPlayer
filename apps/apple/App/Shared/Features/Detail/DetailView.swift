@@ -368,6 +368,7 @@ struct DetailView: View {
                 episodeList
             } else if model.shown.kind == .movie {
                 movieEpisodeSection
+                if !model.chapters.isEmpty { movieChapterSection }
             }
             if model.shown.kind == .boxSet {
                 collectionSection
@@ -396,6 +397,7 @@ struct DetailView: View {
                 item: model.shown.kind == .boxSet ? nil : playableItem,
                 horizontalInset: detailHorizontalInset
             )
+            if model.hasStills { stillsRail }
             if !model.similar.isEmpty { similarRail }
         }
         .padding(.bottom, 48)
@@ -406,6 +408,8 @@ struct DetailView: View {
         // 的那一拍，插入区块淡入、下方下推，整页一次平滑重排。
         .motion(Motion.standard, value: model.displayOverview == nil)
         .motion(Motion.standard, value: model.displayCast.isEmpty)
+        .motion(Motion.standard, value: model.chapters.count)
+        .motion(Motion.standard, value: model.stillPaths.count)
         .motion(Motion.standard, value: model.similar.isEmpty)
         // iOS 入场由卡片缩放承担，macOS 保留路由淡入。
         // 骨架块和 RemoteImage 的原位淡入负责内容加载，避免整页透明度脉冲。
@@ -1050,6 +1054,73 @@ struct DetailView: View {
             )
         }
     }
+
+    // MARK: - 章节（电影）
+
+    /// 电影的章节轨道。只在 `model.chapters` 非空时由调用方插入——文件里没有章节
+    /// 就整栏不出现（用户口径），不留一个「暂无章节」的空标题。
+    private var movieChapterSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("章节")
+                .font(.title3.weight(.bold))
+                .padding(.horizontal, detailHorizontalInset)
+            HoverArrowHScroll(
+                items: model.chapters,
+                scrollStep: 3,
+                contentLeading: contentLeading,
+                edgeReserve: 28,
+                verticalPadding: Metrics.railHoverPadding,
+                arrowYOffset: -18
+            ) { chapter in
+                DetailChapterCard(
+                    chapter: chapter,
+                    thumbTarget: model.chapterThumbTarget(for: chapter, width: 400),
+                    onPlay: { playMovieChapter(chapter) }
+                )
+            }
+        }
+        .padding(.top, 20)
+        .motion(Motion.standard, value: model.chapters.count)
+    }
+
+    /// 点章节卡 = 从该章节起点开播（不是只选中）。章节起点是媒体时间，直接交给
+    /// 播放器的 `resumeSeconds`；电影的正片条目就是当前详情条目。
+    private func playMovieChapter(_ chapter: DetailChapter) {
+        guard model.shown.kind == .movie else { return }
+        app.play(model.shown, resumeSeconds: chapter.startSeconds)
+    }
+
+    // MARK: - 剧照（TMDB）
+
+    /// 全部详情页共用的「剧照」栏。`model.hasStills` 为假（没匹配上 TMDB /
+    /// TMDB 没给横图）时整栏不渲染，不留空标题。
+    private var stillsRail: some View {
+        let cardWidth = isCompactWidth ? Self.compactStillCardWidth : Self.stillCardWidth
+        return VStack(alignment: .leading, spacing: Metrics.railHeaderSpacing) {
+            Text("剧照")
+                .font(.title3.weight(.bold))
+                .padding(.horizontal, detailHorizontalInset)
+            HoverArrowHScroll(
+                items: model.stills,
+                scrollStep: 1,
+                contentLeading: contentLeading,
+                edgeReserve: 28,
+                verticalPadding: Metrics.railHoverPadding
+            ) { still in
+                // 请求宽度按 2x 屏的上屏像素走；TMDB 只有固定档位，由 TMDbImageSize 取最近档。
+                DetailStillCard(
+                    target: model.stillTarget(
+                        path: still.path, width: Int(cardWidth * 2)),
+                    width: cardWidth
+                )
+            }
+        }
+        .padding(.top, Metrics.railTopInset)
+    }
+
+    /// 剧照卡宽：iPad / Mac 一屏约三张（与截图同观感），紧凑宽度一张多一点。
+    private static let stillCardWidth: CGFloat = 288
+    private static let compactStillCardWidth: CGFloat = 220
 
     // MARK: - 剧集：季 + 按 30 集分段的横向选集
 

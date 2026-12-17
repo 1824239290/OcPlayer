@@ -340,7 +340,7 @@ final class MetadataCacheIntegrationTests: XCTestCase {
         try await store.saveTMDbLink(itemID: "series-1", entityKey: .tv(tvID),
                                      source: .providerID, confidence: 1.0, tenant: tenant)
         try await store.saveTMDbPayload(
-            .entity(TMDbEntity(id: tvID, mediaType: .tv, title: "某番")),
+            .entity(TMDbEntity(id: tvID, mediaType: .tv, title: "某番", backdropPaths: [])),
             key: .tv(tvID), language: "zh-CN", lifetime: lifetime)
         try await store.saveTMDbPayload(
             .season(TMDbSeason(seasonNumber: seasonNumber, name: "第 \(seasonNumber) 季",

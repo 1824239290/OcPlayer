@@ -42,6 +42,7 @@ final class TMDbClientTests: XCTestCase {
         XCTAssertEqual(entity.originalTitle, "The Matrix")
         XCTAssertEqual(entity.posterPath, "/poster.jpg")
         XCTAssertEqual(entity.backdropPath, "/backdrop.jpg")
+        XCTAssertEqual(entity.backdropPaths, [], "有 images 块但无剧照 → 空数组，不是 nil")
         XCTAssertEqual(entity.voteAverage ?? 0, 8.2, accuracy: 0.01)
         XCTAssertEqual(entity.genres, ["动作", "科幻"])
         XCTAssertEqual(entity.imdbID, "tt0133093")
@@ -96,6 +97,7 @@ final class TMDbClientTests: XCTestCase {
         XCTAssertEqual(entity.title, "福音战士新剧场版（系列）")
         XCTAssertEqual(entity.backdropPath, "/eva-backdrop.jpg")
         XCTAssertEqual(entity.posterPath, "/eva-poster.jpg")
+        XCTAssertEqual(entity.backdropPaths, ["/eva-still.jpg"])
         XCTAssertTrue(entity.hasDisplayableContent)
         XCTAssertEqual(entity.parts?.map(\.id), [75629, 283566])
         XCTAssertEqual(entity.parts?.first?.title, "福音战士新剧场版：Q")
@@ -362,6 +364,56 @@ final class TMDbClientTests: XCTestCase {
         XCTAssertEqual(entity.textlessPosterPath, "/clean-best.jpg")
     }
 
+    func testMovieDetailDecodesRankedLandscapeBackdrops() async throws {
+        let client = makeClient { _ in
+            (200, Data(#"""
+            {
+              "id": 603,
+              "title": "黑客帝国",
+              "images": {
+                "backdrops": [
+                  {"file_path": "/portrait.jpg", "aspect_ratio": 0.667, "width": 2000, "height": 3000, "vote_average": 9.9, "vote_count": 100},
+                  {"file_path": "/low.jpg", "aspect_ratio": 1.778, "width": 1280, "height": 720, "vote_average": 5.0, "vote_count": 2},
+                  {"file_path": "/best.jpg", "aspect_ratio": 1.778, "width": 1920, "height": 1080, "vote_average": 8.0, "vote_count": 12},
+                  {"file_path": "/same-a.jpg", "aspect_ratio": 1.778, "width": 1280, "height": 720, "vote_average": 6.0, "vote_count": 9},
+                  {"file_path": "/same-b.jpg", "aspect_ratio": 1.778, "width": 3000, "height": 1688, "vote_average": 6.0, "vote_count": 9},
+                  {"file_path": "/best.jpg", "aspect_ratio": 1.778, "width": 1920, "height": 1080, "vote_average": 8.0, "vote_count": 12},
+                  {"file_path": "relative.jpg", "aspect_ratio": 1.778}
+                ]
+              }
+            }
+            """#.utf8))
+        }
+
+        let entity = try await client.movie(id: 603, language: "zh-CN")
+
+        XCTAssertEqual(entity.backdropPaths, ["/best.jpg", "/same-b.jpg", "/same-a.jpg", "/low.jpg"],
+                       "只要横图；票均 > 票数 > 宽度排序，重复路径只留一次")
+    }
+
+    func testBackdropRankingCapsAt24AndUsesWidthHeightWhenAspectRatioIsMissing() async throws {
+        var backdrops: [[String: Any]] = (0..<30).map { index in
+            ["file_path": "/still-\(index).jpg", "width": 1920, "height": 1080,
+             "vote_average": Double(30 - index), "vote_count": 5]
+        }
+        backdrops.append(["file_path": "/portrait-ratio.jpg",
+                          "width": 1000, "height": 2000,
+                          "vote_average": 99.0, "vote_count": 100])
+        let body: [String: Any] = [
+            "id": 603, "title": "黑客帝国",
+            "images": ["backdrops": backdrops],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: body)
+        let client = makeClient { _ in (200, data) }
+
+        let entity = try await client.movie(id: 603, language: "zh-CN")
+
+        XCTAssertEqual(entity.backdropPaths?.count, 24, "最多保留 24 张")
+        XCTAssertFalse(entity.backdropPaths?.contains("/portrait-ratio.jpg") == true,
+                       "缺 aspect_ratio 时按 width / height 判竖图")
+        XCTAssertEqual(entity.backdropPaths?.first, "/still-0.jpg")
+    }
+
     func testImageURLUsesPlaceholderFreeCDN() {
         // 显式传官方端点：默认重载会读**设置**（镜像源），断言不该依赖开发机偏好。
         let url = TMDbImageSize.url(path: "/abc.jpg", size: .w500, endpoints: .official)
@@ -474,6 +526,10 @@ private extension TMDbClientTests {
       "overview": "再构建作品。",
       "poster_path": "/eva-poster.jpg",
       "backdrop_path": "/eva-backdrop.jpg",
+      "images": {"backdrops": [
+        {"file_path": "/eva-still.jpg", "aspect_ratio": 1.778, "width": 1920, "height": 1080,
+         "vote_average": 9.0, "vote_count": 5}
+      ]},
       "parts": [
         {
           "id": 75629,

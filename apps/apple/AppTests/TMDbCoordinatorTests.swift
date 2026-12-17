@@ -183,7 +183,8 @@ final class TMDbCoordinatorTests: XCTestCase {
         let store = try makeStore()
         coordinator.attach(store: store)
 
-        try await store.saveTMDbPayload(.entity(TMDbEntity(id: 603, mediaType: .movie)),
+        try await store.saveTMDbPayload(.entity(TMDbEntity(
+            id: 603, mediaType: .movie, backdropPaths: [])),
                                        key: .movie(603), language: "zh-CN", lifetime: 3600)
         try await store.saveTMDbLink(itemID: "m1", entityKey: .movie(603),
                                      source: .providerID, confidence: 1.0, tenant: tenant)

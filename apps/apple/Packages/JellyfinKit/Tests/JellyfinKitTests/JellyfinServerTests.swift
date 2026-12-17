@@ -547,6 +547,17 @@ final class JellyfinServerTests: XCTestCase {
         XCTAssertEqual(dict["tag"], "logo-tag")
     }
 
+    func testChapterImageURLCarriesIndexAndTagButNoToken() throws {
+        let url = try XCTUnwrap(
+            makeServer().chapterImageURL(itemID: "abc", index: 2, maxWidth: 400, tag: "img-7"))
+        XCTAssertEqual(url.path, "/Items/abc/Images/Chapter/2")
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let dict = Dictionary(query.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
+        XCTAssertEqual(dict["maxWidth"], "400")
+        XCTAssertEqual(dict["tag"], "img-7")
+        XCTAssertNil(dict["api_key"])
+    }
+
     // MARK: - 当前用户头像
 
     /// 用户头像是**唯一一条不遵循 `{id}/Images/{type}` 形状**的媒体服务器图路由：
@@ -696,7 +707,7 @@ final class JellyfinServerTests: XCTestCase {
             return MockURLProtocol.ok(
                 """
                 {"Id":"mv-1","Chapters":[
-                  {"Name":"开场","StartPositionTicks":0},
+                  {"Name":"开场","StartPositionTicks":0,"ImageTag":"ch-0"},
                   {"Name":"正片","StartPositionTicks":9000000000},
                   {"Name":"片尾","StartPositionTicks":108000000000}
                 ]}
@@ -710,6 +721,8 @@ final class JellyfinServerTests: XCTestCase {
             XCTAssertEqual(chapters[0].startSeconds, 0)
             XCTAssertEqual(chapters[1].startSeconds, 900)
             XCTAssertEqual(chapters[2].startSeconds, 10800)
+            XCTAssertEqual(chapters[0].imageTag, "ch-0")
+            XCTAssertNil(chapters[1].imageTag)
         }
     }
 

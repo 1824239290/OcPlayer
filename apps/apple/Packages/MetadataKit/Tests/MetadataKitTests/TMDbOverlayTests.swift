@@ -12,11 +12,13 @@ final class TMDbOverlayTests: XCTestCase {
         title: String? = "黑客帝国", overview: String? = "TMDB 简介",
         genres: [String] = ["动作"], rating: Double? = 8.2,
         cast: [CastMember] = [], poster: String? = "/p.jpg",
-        textlessPoster: String? = nil, backdrop: String? = "/b.jpg"
+        textlessPoster: String? = nil, backdrop: String? = "/b.jpg",
+        backdrops: [String]? = nil
     ) -> TMDbEntity {
         TMDbEntity(id: id, mediaType: type, title: title, originalTitle: "The Matrix",
                    overview: overview, posterPath: poster, textlessPosterPath: textlessPoster,
-                   backdropPath: backdrop, voteAverage: rating, genres: genres, cast: cast)
+                   backdropPath: backdrop, backdropPaths: backdrops,
+                   voteAverage: rating, genres: genres, cast: cast)
     }
 
     private func overlay(
@@ -66,6 +68,13 @@ final class TMDbOverlayTests: XCTestCase {
         XCTAssertEqual(o.displayRating(serverValue: 7.0, preferTMDb: true), 8.2)
         XCTAssertEqual(o.displayRating(serverValue: 7.0, preferTMDb: false), 7.0)
         XCTAssertEqual(o.displayRating(serverValue: nil, preferTMDb: false), 8.2)
+    }
+
+    func testEntityBackdropPathsAreCopiedIntoOverlay() {
+        let o = overlay(entity: entity(backdrops: ["/a.jpg", "/b.jpg"]))
+        XCTAssertEqual(o.backdropPaths, ["/a.jpg", "/b.jpg"])
+        XCTAssertEqual(overlay(entity: entity(type: .tv)).backdropPaths, [],
+                       "旧缓存 nil → overlay 空数组，不崩")
     }
 
     /// 演员映射必须带 `kind: "Actor"`——UI 只显示 Actor，传别的会让 TMDB 补的

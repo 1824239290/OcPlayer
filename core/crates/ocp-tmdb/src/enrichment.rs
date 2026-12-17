@@ -67,6 +67,15 @@ struct Cache {
     air_dates: Option<Vec<Option<f64>>>,
     now: f64,
     start_of_today: f64,
+    /// Whether the cached entity carries the stills field (backdropPaths).
+    /// Old caches lacked it, so a present+unexpired payload alone cannot be
+    /// trusted to be complete. Defaults to true when omitted (season payloads
+    /// and pre-existing fixtures); Swift always sends the real value.
+    #[serde(default = "default_true")]
+    stills_settled: bool,
+}
+fn default_true() -> bool {
+    true
 }
 impl Cache {
     fn validate(&self) -> Result<(), String> {
@@ -106,6 +115,7 @@ impl Cache {
     }
     fn fresh(&self) -> bool {
         self.present
+            && self.stills_settled
             && if self.airing() {
                 self.now - self.fetched_at < AIRING_REFRESH_SECONDS
             } else {
@@ -386,7 +396,7 @@ impl Engine {
             "collectionCache" => {
                 let cache: Cache = decode(value)?;
                 cache.validate()?;
-                if cache.present && cache.now < cache.expires_at {
+                if cache.fresh() {
                     self.done("skipped");
                 } else {
                     self.collection_after_cache();
@@ -936,6 +946,31 @@ mod tests {
             advance(&mut d, &mut s, json!(false), false);
             assert_eq!(s["outcome"]["kind"], "skipped");
         }
+    }
+    #[test]
+    fn legacy_cache_without_stills_is_not_fresh() {
+        let base = json!({
+            "present": true, "fetchedAt": 900000.0, "expiresAt": 9000000.0,
+            "now": 1000000.0, "startOfToday": 950400.0
+        });
+        assert_eq!(
+            policy(&json!({"operation":"fresh","cache":base.clone()})).unwrap()["value"],
+            true,
+            "missing field defaults to settled for season callers / old fixtures"
+        );
+        let mut legacy = base.clone();
+        legacy["stillsSettled"] = json!(false);
+        assert_eq!(
+            policy(&json!({"operation":"fresh","cache":legacy})).unwrap()["value"],
+            false,
+            "unexpired legacy entity cache must be refreshed once to add stills"
+        );
+        let mut settled = base;
+        settled["stillsSettled"] = json!(true);
+        assert_eq!(
+            policy(&json!({"operation":"fresh","cache":settled})).unwrap()["value"],
+            true
+        );
     }
     #[test]
     fn low_confidence_and_unconfigured_paths_never_yield_writes() {

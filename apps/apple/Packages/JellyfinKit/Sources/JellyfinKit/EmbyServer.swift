@@ -313,7 +313,8 @@ public struct EmbyServer: CoreTransportServer {
         return (dto.chapters ?? []).enumerated().map { index, info in
             JellyfinChapter(
                 name: info.name ?? "章节 \(index + 1)",
-                startSeconds: seconds(fromTicks: info.startPositionTicks) ?? 0
+                startSeconds: seconds(fromTicks: info.startPositionTicks) ?? 0,
+                imageTag: info.imageTag
             )
         }
     }
@@ -529,6 +530,16 @@ public struct EmbyServer: CoreTransportServer {
         if let maxWidth { query.append(("maxWidth", String(maxWidth))) }
         if let tag { query.append(("tag", tag)) }
         return try session.absoluteURL(path: "/Items/\(itemID)/Images/\(type.rawValue)", query: query)
+    }
+
+    public func chapterImageURL(
+        itemID: String, index: Int, maxWidth: Int?, tag: String?
+    ) -> URL? {
+        var query: [(String, String)] = []
+        if let maxWidth { query.append(("maxWidth", String(maxWidth))) }
+        if let tag { query.append(("tag", tag)) }
+        return try? session.absoluteURL(
+            path: "/Items/\(itemID)/Images/Chapter/\(index)", query: query)
     }
 
     public func streamURL(
