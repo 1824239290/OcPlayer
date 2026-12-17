@@ -46,6 +46,7 @@ extension MediaRepository {
             let ids = Set(merged.map(\.id))
             let missing = localProgress.values.filter {
                 !$0.completed && $0.protects(requestStartedAt: requestStartedAt)
+                    && !$0.isExpired(at: requestStartedAt)
                     && MetadataStore.isValidResumeItem($0.item)
                     && !ids.contains($0.item.id)
                     && ($0.item.playState?.played == false || $0.confirmedAt == nil)
@@ -69,7 +70,8 @@ extension MediaRepository {
         }
         return items.map { item in
             guard let progress = localProgress[item.id],
-                  progress.protects(requestStartedAt: requestStartedAt) || item.playState == nil
+                  (progress.protects(requestStartedAt: requestStartedAt)
+                      && !progress.isExpired(at: requestStartedAt)) || item.playState == nil
             else { return item }
             var updated = item
             updated.playState = progress.item.playState

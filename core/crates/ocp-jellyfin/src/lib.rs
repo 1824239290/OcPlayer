@@ -50,7 +50,7 @@ struct ItemResult<T> {
 pub mod endpoint;
 
 pub const MEDIA_LIST_FIELDS: &str =
-    "Overview,Genres,CommunityRating,OfficialRating,PrimaryImageAspectRatio,ProviderIds";
+    "Overview,Genres,CommunityRating,OfficialRating,PrimaryImageAspectRatio,ProviderIds,UserDataLastPlayedDate";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1586,7 +1586,8 @@ impl<T: ocp_http::HttpTransport> MediaServerClient<T> {
             &self.item_detail_path(id),
             vec![(
                 "fields",
-                "People,Genres,Overview,Chapters,PrimaryImageAspectRatio".into(),
+                "People,Genres,Overview,Chapters,PrimaryImageAspectRatio,UserDataLastPlayedDate"
+                    .into(),
             )],
         )
         .await
@@ -1646,6 +1647,7 @@ impl<T: ocp_http::HttpTransport> MediaServerClient<T> {
             ("enableImageTypes", "Primary,Thumb,Logo".to_owned()),
             ("enableUserData", "true".to_owned()),
             ("sortBy", "IndexNumber".to_owned()),
+            ("fields", MEDIA_LIST_FIELDS.to_owned()),
         ];
         if let Some(user_id) = &self.profile.user_id {
             query.push(("userId", user_id.clone()));

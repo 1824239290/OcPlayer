@@ -280,7 +280,7 @@ public struct JellyfinServer: CoreTransportServer {
                 path: "/Items/\(id)",
                 query: [
                     ("userId", profile.userID),
-                    ("fields", "People,Genres,Overview,Chapters,PrimaryImageAspectRatio"),
+                    ("fields", "People,Genres,Overview,Chapters,PrimaryImageAspectRatio,UserDataLastPlayedDate"),
                 ]
             )
         )
@@ -405,16 +405,18 @@ public struct JellyfinServer: CoreTransportServer {
 
     /// 剧集 → 集列表（`seasonID` 为 nil 时返回全部）。
     public func episodes(seriesID: String, seasonID: String? = nil) async throws -> [MediaItem] {
-        let episodes = try await send(
-            Paths.getEpisodes(seriesID: seriesID, parameters: .init(
-                userID: profile.userID,
-                seasonID: seasonID,
-                enableImages: true,
-                enableImageTypes: [.primary, .thumb, .logo],
-                enableUserData: true,
-                sortBy: .indexNumber
-            ))
-        )
+        var request = Paths.getEpisodes(seriesID: seriesID, parameters: .init(
+            userID: profile.userID,
+            seasonID: seasonID,
+            enableImages: true,
+            enableImageTypes: [.primary, .thumb, .logo],
+            enableUserData: true,
+            sortBy: .indexNumber
+        ))
+        // SDK 的 ItemFields 枚举缺 UserDataLastPlayedDate；显式 query 补上，
+        // 让集列表也有进度冲突判定所需的服务端最后播放时间。
+        request.query?.append(("fields", "UserDataLastPlayedDate"))
+        let episodes = try await send(request)
         .items?.map(\.domainItem) ?? []
         return episodes.sorted {
             let lhs = ($0.seasonNumber ?? Int.max, $0.episodeNumber ?? Int.max, $0.id)
@@ -435,17 +437,17 @@ public struct JellyfinServer: CoreTransportServer {
         startingAt startItemID: String,
         limit: Int
     ) async throws -> [MediaItem] {
-        try await send(
-            Paths.getEpisodes(seriesID: seriesID, parameters: .init(
-                userID: profile.userID,
-                startItemID: startItemID,
-                limit: limit,
-                enableImages: true,
-                enableImageTypes: [.primary, .thumb, .logo],
-                enableUserData: true,
-                sortBy: .indexNumber
-            ))
-        )
+        var request = Paths.getEpisodes(seriesID: seriesID, parameters: .init(
+            userID: profile.userID,
+            startItemID: startItemID,
+            limit: limit,
+            enableImages: true,
+            enableImageTypes: [.primary, .thumb, .logo],
+            enableUserData: true,
+            sortBy: .indexNumber
+        ))
+        request.query?.append(("fields", "UserDataLastPlayedDate"))
+        return try await send(request)
         .items?.map(\.domainItem) ?? []
     }
 

@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 @testable import CoreModel
 
@@ -53,6 +54,22 @@ final class MediaItemTests: XCTestCase {
         let end = MediaItem.PlayState(played: true, percentage: 1, positionSeconds: .infinity)
         XCTAssertEqual(start.percentage, 0)
         XCTAssertEqual(end.percentage, 1)
+    }
+
+    func testPlayStateLastPlayedAtRoundTripsThroughJSON() throws {
+        let date = Date(timeIntervalSince1970: 1_797_364_715.123)
+        let state = MediaItem.PlayState(
+            played: false, percentage: 0.2, positionSeconds: 42, lastPlayedAt: date)
+        let data = try JSONEncoder().encode(state)
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("lastPlayedAt"))
+        let decoded = try JSONDecoder().decode(MediaItem.PlayState.self, from: data)
+        XCTAssertEqual(decoded.lastPlayedAt?.timeIntervalSince1970 ?? 0,
+                       date.timeIntervalSince1970, accuracy: 0.001)
+        // Old payloads without the field still decode.
+        let legacy = try JSONDecoder().decode(
+            MediaItem.PlayState.self,
+            from: Data(#"{"played":false,"percentage":0.2,"positionSeconds":42}"#.utf8))
+        XCTAssertNil(legacy.lastPlayedAt)
     }
 
     // MARK: - Kind / CollectionType 原始值

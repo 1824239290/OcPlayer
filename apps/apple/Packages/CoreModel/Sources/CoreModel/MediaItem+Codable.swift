@@ -126,7 +126,7 @@ extension MediaItem.Kind: Codable {
 
 extension MediaItem.PlayState: Codable {
     private enum CodingKeys: String, CodingKey {
-        case played, percentage, positionSeconds, unplayedCount
+        case played, percentage, positionSeconds, unplayedCount, lastPlayedAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -135,7 +135,9 @@ extension MediaItem.PlayState: Codable {
             played: try c.decodeIfPresent(Bool.self, forKey: .played) ?? false,
             percentage: try c.decodeIfPresent(Double.self, forKey: .percentage) ?? 0,
             positionSeconds: try c.decodeIfPresent(Double.self, forKey: .positionSeconds) ?? 0,
-            unplayedCount: try c.decodeIfPresent(Int.self, forKey: .unplayedCount)
+            unplayedCount: try c.decodeIfPresent(Int.self, forKey: .unplayedCount),
+            lastPlayedAt: try c.decodeIfPresent(String.self, forKey: .lastPlayedAt)
+                .flatMap(Self.parseISO8601)
         )
     }
 
@@ -145,6 +147,29 @@ extension MediaItem.PlayState: Codable {
         try c.encode(percentage, forKey: .percentage)
         try c.encode(positionSeconds, forKey: .positionSeconds)
         try c.encodeIfPresent(unplayedCount, forKey: .unplayedCount)
+        if let lastPlayedAt {
+            try c.encode(Self.iso8601(lastPlayedAt), forKey: .lastPlayedAt)
+        }
+    }
+
+    /// Rust Core / Jellyfin / Emby 进来的 `playState.lastPlayedAt` 都是 ISO8601
+    /// 字符串（可能带更多小数位或时区偏移）；旧 payload 没有这个可选字段。
+    /// 统一解析为 `Date`，写回时编码成带毫秒的 UTC ISO8601。
+    private static func parseISO8601(_ value: String) -> Date? {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        fractional.timeZone = TimeZone(secondsFromGMT: 0)
+        if let date = fractional.date(from: value) { return date }
+        let plain = ISO8601DateFormatter()
+        plain.timeZone = TimeZone(secondsFromGMT: 0)
+        return plain.date(from: value)
+    }
+
+    private static func iso8601(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        return formatter.string(from: date)
     }
 }
 

@@ -135,6 +135,22 @@ impl LocalProgress {
         json!({"item":self.item,"recordedAt":self.recorded,"confirmedAt":self.confirmed,"completed":self.completed})
     }
 }
+
+const UNCONFIRMED_PROTECTION_TTL_SECONDS: f64 = 24.0 * 60.0 * 60.0;
+const SERVER_CLOCK_TOLERANCE_SECONDS: f64 = 30.0;
+
+fn server_played_unix_seconds(state: &Value) -> Option<f64> {
+    let raw = state.get("lastPlayedAt")?.as_str()?;
+    let parsed = chrono::DateTime::parse_from_rfc3339(raw).ok()?;
+    Some(parsed.timestamp() as f64 + f64::from(parsed.timestamp_subsec_nanos()) / 1_000_000_000.0)
+}
+
+/// 按请求发起时刻判断过期，避免超时回包本身按“处理时刻”取得接管资格。
+fn unconfirmed_expired(record: &LocalProgress, request_started: f64) -> bool {
+    record.confirmed.is_none()
+        && request_started - record.recorded >= UNCONFIRMED_PROTECTION_TTL_SECONDS
+}
+
 fn local_records(
     db: &Connection,
     tenant: &str,
@@ -193,9 +209,17 @@ fn reconcile(
         let Some(record) = pending.get_mut(&id) else {
             continue;
         };
-        let local = &record.item["playState"];
-        let remote = &item["playState"];
-        if !record.protects(started) && remote.is_object() {
+        let local = record.item["playState"].clone();
+        let remote = item["playState"].clone();
+        // 服务端 LastPlayedDate 晚于本地写入，说明本地停播之后又发生了新的播放
+        // 行为（典型是另一台设备继续看）；或未确认记录已过期。此时不能用旧
+        // 本地记录继续压制远端，也不应再等一个可能永远不会来的“同位置回读”。
+        let trust_remote = record.confirmed.is_none()
+            && started >= record.recorded
+            && (server_played_unix_seconds(&remote)
+                .is_some_and(|t| t > record.recorded + SERVER_CLOCK_TOLERANCE_SECONDS)
+                || unconfirmed_expired(record, started));
+        if (!record.protects(started) || trust_remote) && remote.is_object() {
             let replayed = local["positionSeconds"]
                 .as_f64()
                 .zip(remote["positionSeconds"].as_f64())
@@ -207,6 +231,10 @@ fn reconcile(
                 && !cleared_completion
             {
                 record.completed = false;
+            }
+            record.item["playState"] = remote.clone();
+            if trust_remote {
+                record.confirmed = Some(now);
             }
         }
         if record.confirmed.is_none()
@@ -243,6 +271,7 @@ fn reconcile(
             .filter(|r| {
                 !r.completed
                     && r.protects(started)
+                    && !unconfirmed_expired(r, started)
                     && is_valid_resume_item(&r.item)
                     && (r.item["playState"]["played"] == false || r.confirmed.is_none())
                     && r.item["playState"]["positionSeconds"]
@@ -887,5 +916,134 @@ mod tests {
             .cache_call("cache.item", &json!({"tenantId":"other","itemId":"doomed"}))
             .unwrap()
             .is_object());
+    }
+
+    #[test]
+    fn later_server_play_and_expired_unconfirmed_progress_release_stale_local_state() {
+        let store = Store::open(":memory:").unwrap();
+        let item = json!({"id":"movie","name":"Movie","kind":"movie",
+            "playState":{"played":false,"percentage":0.42,"positionSeconds":42.0}});
+        store
+            .cache_call(
+                "cache.recordPlaybackProgress",
+                &json!({"tenantId":"t","item":item,"positionSeconds":42.0,"durationSeconds":100.0,"now":10.0}),
+            )
+            .unwrap();
+        // A remote play recorded after our local write is authoritative even
+        // though the local record was never confirmed by a same-position read.
+        let remote = json!({"id":"movie","name":"Movie","kind":"movie",
+            "playState":{"played":false,"percentage":0.9,"positionSeconds":90.0,
+                         "lastPlayedAt":"2026-12-15T16:50:23.7772067Z"}});
+        let merged = store
+            .cache_call(
+                "cache.saveItems",
+                &json!({"tenantId":"t","items":[remote],"now":20.0,"requestStartedAt":16.0}),
+            )
+            .unwrap();
+        assert_eq!(merged[0]["playState"]["positionSeconds"], 90.0);
+        assert!(store
+            .progress("t", "movie")
+            .unwrap()
+            .unwrap()
+            .confirmed_at
+            .is_some());
+
+        // Without LastPlayedDate the same outcome is guaranteed by the expiry
+        // bound: an old unconfirmed record cannot lock out remote progress forever.
+        let store = Store::open(":memory:").unwrap();
+        let first = json!({"id":"other","name":"Other","kind":"movie",
+            "playState":{"played":false,"percentage":0.42,"positionSeconds":42.0}});
+        store
+            .cache_call(
+                "cache.recordPlaybackProgress",
+                &json!({"tenantId":"t","item":first,"positionSeconds":42.0,"durationSeconds":100.0,"now":10.0}),
+        )
+            .unwrap();
+        let expired = 10.0 + 24.0 * 60.0 * 60.0;
+        let changed = json!({"id":"other","name":"Other","kind":"movie",
+            "playState":{"played":false,"percentage":0.9,"positionSeconds":90.0}});
+        let late = store
+            .cache_call(
+                "cache.saveItems",
+                &json!({"tenantId":"t","items":[changed.clone()],"now":expired + 30.0,"requestStartedAt":expired - 1.0}),
+            )
+            .unwrap();
+        assert_eq!(
+            late[0]["playState"]["positionSeconds"], 42.0,
+            "a reply started before expiry must retain the unconfirmed local boundary"
+        );
+        let missing = store
+            .cache_call(
+                "cache.saveItems",
+                &json!({"tenantId":"t","items":[],"rail":"resume","now":expired,"requestStartedAt":expired}),
+            )
+            .unwrap();
+        assert!(missing.as_array().unwrap().is_empty());
+        let merged = store
+            .cache_call(
+                "cache.saveItems",
+                &json!({"tenantId":"t","items":[changed],"now":expired,"requestStartedAt":expired}),
+            )
+            .unwrap();
+        assert_eq!(merged[0]["playState"]["positionSeconds"], 90.0);
+    }
+
+    #[test]
+    fn last_played_guard_respects_tolerance_and_request_start_in_cache() {
+        let iso = |unix: f64| {
+            chrono::DateTime::<chrono::Utc>::from_timestamp(unix as i64, 0)
+                .unwrap()
+                .to_rfc3339()
+        };
+        let store = Store::open(":memory:").unwrap();
+        let first = json!({"id":"movie","name":"Movie","kind":"movie",
+            "playState":{"played":false,"percentage":0.42,"positionSeconds":42.0}});
+        store
+            .cache_call(
+                "cache.recordPlaybackProgress",
+                &json!({"tenantId":"t","item":first,"positionSeconds":42.0,"durationSeconds":100.0,"now":1_000_000.0}),
+            )
+            .unwrap();
+        let remote = |played_unix: f64| {
+            json!({"id":"movie","name":"Movie","kind":"movie",
+                "playState":{"played":false,"percentage":0.9,"positionSeconds":90.0,
+                             "lastPlayedAt":iso(played_unix)}})
+        };
+        let within = store
+            .cache_call(
+                "cache.saveItems",
+                &json!({"tenantId":"t","items":[remote(1_000_020.0)],
+                        "now":1_000_100.0,"requestStartedAt":1_000_050.0}),
+            )
+            .unwrap();
+        assert_eq!(within[0]["playState"]["positionSeconds"], 42.0);
+        let beyond = store
+            .cache_call(
+                "cache.saveItems",
+                &json!({"tenantId":"t","items":[remote(1_000_031.0)],
+                        "now":1_000_100.0,"requestStartedAt":1_000_050.0}),
+            )
+            .unwrap();
+        assert_eq!(beyond[0]["playState"]["positionSeconds"], 90.0);
+
+        let old = Store::open(":memory:").unwrap();
+        let first = json!({"id":"movie","name":"Movie","kind":"movie",
+            "playState":{"played":false,"percentage":0.42,"positionSeconds":42.0}});
+        old.cache_call(
+            "cache.recordPlaybackProgress",
+            &json!({"tenantId":"t","item":first,"positionSeconds":42.0,"durationSeconds":100.0,"now":1_000_000.0}),
+        )
+        .unwrap();
+        let late = old
+            .cache_call(
+                "cache.saveItems",
+                &json!({"tenantId":"t","items":[remote(2_000_000.0)],
+                        "now":2_000_000.0,"requestStartedAt":999_999.0}),
+            )
+            .unwrap();
+        assert_eq!(
+            late[0]["playState"]["positionSeconds"], 42.0,
+            "a reply started before the local write must not adopt a newer LastPlayedDate"
+        );
     }
 }

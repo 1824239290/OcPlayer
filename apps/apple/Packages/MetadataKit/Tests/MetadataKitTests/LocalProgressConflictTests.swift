@@ -6,9 +6,12 @@ import XCTest
 @testable import MetadataKit
 
 final class LocalProgressConflictTests: XCTestCase {
-    private func item(_ position: Double, name: String = "movie") -> MediaItem {
+    private func item(
+        _ position: Double, name: String = "movie", lastPlayedAt: Date? = nil
+    ) -> MediaItem {
         MediaItem(id: "item", name: name, kind: .movie,
-                  playState: .init(played: false, percentage: position / 100, positionSeconds: position))
+                  playState: .init(played: false, percentage: position / 100,
+                                   positionSeconds: position, lastPlayedAt: lastPlayedAt))
     }
     private func date(_ seconds: Double) -> Date { Date(timeIntervalSince1970: seconds) }
 
@@ -280,5 +283,151 @@ final class LocalProgressConflictTests: XCTestCase {
             let home = await repository.refreshHome()
             XCTAssertTrue(home.snapshot.value.resume.isEmpty, "服务端确认收到停止上报后，未入续播的短时观看不应滞留首页；disk=\(disk)")
         }
+    }
+
+    func testOtherClientPlayedAfterLocalWriteWinsAndReleasesProtection() async throws {
+        let dir = try TemporaryDirectory(); defer { dir.cleanUp() }
+        let tenant = TenantID(profile: StubMediaServer().profile)
+        let store = try MetadataCache.open(at: dir.url)
+        try await store.recordPlaybackProgress(
+            item: item(0), positionSeconds: 42, durationSeconds: 100,
+            tenant: tenant, now: date(10))
+
+        // LastPlayedDate is newer than this client's local write: another client
+        // must have played after us, so the server snapshot takes over.
+        let remote = item(90, lastPlayedAt: date(100))
+        let adopted = try await store.saveItems(
+            [remote], tenant: tenant, now: date(200), requestStartedAt: date(150))
+        XCTAssertEqual(adopted.first?.playState?.positionSeconds, 90)
+
+        // Adoption confirms the new state; a later remote move is then accepted
+        // even if it doesn't update the timestamp again.
+        let next = try await store.saveItems(
+            [item(120)], tenant: tenant, now: date(300), requestStartedAt: date(250))
+        XCTAssertEqual(next.first?.playState?.positionSeconds, 120)
+    }
+
+    func testExpiredUnconfirmedProgressYieldsToRemoteWithoutLastPlayedDate() async throws {
+        let dir = try TemporaryDirectory(); defer { dir.cleanUp() }
+        let tenant = TenantID(profile: StubMediaServer().profile)
+        let store = try MetadataCache.open(at: dir.url)
+        try await store.recordPlaybackProgress(
+            item: item(0), positionSeconds: 42, durationSeconds: 100,
+            tenant: tenant, now: date(10))
+        let expiration = 10 + LocalPlaybackProgress.unconfirmedProtectionInterval
+
+        let almostExpired = try await store.saveItems(
+            [item(90)], tenant: tenant,
+            now: date(expiration - 1), requestStartedAt: date(expiration - 1))
+        XCTAssertEqual(almostExpired.first?.playState?.positionSeconds, 42,
+                       "保护期内仍以未确认的本地末次进度为准")
+
+        let lateReply = try await store.saveItems(
+            [item(90)], tenant: tenant,
+            now: date(expiration + 60), requestStartedAt: date(expiration - 1))
+        XCTAssertEqual(lateReply.first?.playState?.positionSeconds, 42,
+                       "过期前发出的迟到回包仍按原保护边界处理")
+
+        let emptyResume = try await store.saveItemsAndRail(
+            [], rail: "resume", tenant: tenant,
+            now: date(expiration), requestStartedAt: date(expiration))
+        XCTAssertTrue(emptyResume.isEmpty, "已过期的未确认记录不应补回继续观看列表")
+
+        let expired = try await store.saveItems(
+            [item(90)], tenant: tenant,
+            now: date(expiration), requestStartedAt: date(expiration))
+        XCTAssertEqual(expired.first?.playState?.positionSeconds, 90,
+                       "没有 LastPlayedDate 时，超时保护也不能永久压住远端进度")
+    }
+
+    func testRepositoryAdoptsLaterServerPlayAndExpiredPendingProgress() async throws {
+        let dir = try TemporaryDirectory(); defer { dir.cleanUp() }
+        let server = StubMediaServer()
+        let store = try MetadataCache.open(at: dir.url)
+        let clock = TestClock(Date(timeIntervalSince1970: 100))
+        let repository = MediaRepository(
+            server: server, store: store, now: { clock.now() })
+
+        await repository.recordFinalPlaybackProgress(
+            item: item(0), positionSeconds: 42, durationSeconds: 100)
+        clock.set(Date(timeIntervalSince1970: 200))
+        server.itemResult = .success(item(90, lastPlayedAt: Date(timeIntervalSince1970: 160)))
+        let adopted = try await repository.refreshItem(itemID: "item")
+        XCTAssertEqual(adopted.playState?.positionSeconds, 90,
+                       "另一客户端在本地写回后播放过：LastPlayedDate 应解除本地锁")
+
+        let expiredDir = try TemporaryDirectory(); defer { expiredDir.cleanUp() }
+        let expiredServer = StubMediaServer()
+        let expiredStore = try MetadataCache.open(at: expiredDir.url)
+        let expiredClock = TestClock(Date(timeIntervalSince1970: 100))
+        let expiredRepository = MediaRepository(
+            server: expiredServer, store: expiredStore, now: { expiredClock.now() })
+        await expiredRepository.recordFinalPlaybackProgress(
+            item: item(0), positionSeconds: 42, durationSeconds: 100)
+        expiredClock.set(
+            Date(timeIntervalSince1970: 100 + LocalPlaybackProgress.unconfirmedProtectionInterval))
+        expiredServer.itemResult = .success(item(90))
+        let expired = try await expiredRepository.refreshItem(itemID: "item")
+        XCTAssertEqual(expired.playState?.positionSeconds, 90,
+                       "没有 LastPlayedDate 时，过期保护也应让远端接管")
+    }
+
+    func testMemoryFallbackAdoptsLaterServerPlayAndExpiredPendingProgress() async throws {
+        let server = StubMediaServer()
+        let clock = TestClock(Date(timeIntervalSince1970: 100))
+        let repository = MediaRepository(
+            server: server, store: nil, now: { clock.now() },
+            rustCoreLibraryPath: nil, useSharedCore: false)
+        await repository.recordFinalPlaybackProgress(
+            item: item(0), positionSeconds: 42, durationSeconds: 100)
+        clock.set(Date(timeIntervalSince1970: 200))
+        server.itemResult = .success(item(90, lastPlayedAt: Date(timeIntervalSince1970: 160)))
+        let adopted = try await repository.refreshItem(itemID: "item")
+        XCTAssertEqual(adopted.playState?.positionSeconds, 90)
+
+        let expiredServer = StubMediaServer()
+        let expiredClock = TestClock(Date(timeIntervalSince1970: 100))
+        let expiredRepository = MediaRepository(
+            server: expiredServer, store: nil, now: { expiredClock.now() },
+            rustCoreLibraryPath: nil, useSharedCore: false)
+        await expiredRepository.recordFinalPlaybackProgress(
+            item: item(0), positionSeconds: 42, durationSeconds: 100)
+        expiredClock.set(
+            Date(timeIntervalSince1970: 100 + LocalPlaybackProgress.unconfirmedProtectionInterval))
+        expiredServer.itemResult = .success(item(90))
+        let expired = try await expiredRepository.refreshItem(itemID: "item")
+        XCTAssertEqual(expired.playState?.positionSeconds, 90)
+    }
+
+    func testLastPlayedDateToleranceAndInflightBoundary() async throws {
+        let dir = try TemporaryDirectory(); defer { dir.cleanUp() }
+        let tenant = TenantID(profile: StubMediaServer().profile)
+        let store = try MetadataCache.open(at: dir.url)
+        try await store.recordPlaybackProgress(
+            item: item(0), positionSeconds: 42, durationSeconds: 100,
+            tenant: tenant, now: date(1_000_000))
+
+        let withinTolerance = try await store.saveItems(
+            [item(90, lastPlayedAt: date(1_000_020))], tenant: tenant,
+            now: date(1_000_100), requestStartedAt: date(1_000_050))
+        XCTAssertEqual(withinTolerance.first?.playState?.positionSeconds, 42,
+                       "30 秒容差内的 LastPlayedDate 不能误判为其它客户端的新播放")
+
+        let beyondTolerance = try await store.saveItems(
+            [item(90, lastPlayedAt: date(1_000_031))], tenant: tenant,
+            now: date(1_000_100), requestStartedAt: date(1_000_050))
+        XCTAssertEqual(beyondTolerance.first?.playState?.positionSeconds, 90,
+                       "超过 30 秒容差才采用远端")
+
+        let oldDir = try TemporaryDirectory(); defer { oldDir.cleanUp() }
+        let oldStore = try MetadataCache.open(at: oldDir.url)
+        try await oldStore.recordPlaybackProgress(
+            item: item(0), positionSeconds: 42, durationSeconds: 100,
+            tenant: tenant, now: date(1_000_000))
+        let lateReply = try await oldStore.saveItems(
+            [item(90, lastPlayedAt: date(2_000_000))], tenant: tenant,
+            now: date(2_000_000), requestStartedAt: date(999_999))
+        XCTAssertEqual(lateReply.first?.playState?.positionSeconds, 42,
+                       "本地写回前发出的请求不能用更晚的 LastPlayedDate 推翻本地进度")
     }
 }

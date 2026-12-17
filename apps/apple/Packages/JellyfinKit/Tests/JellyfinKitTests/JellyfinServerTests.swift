@@ -132,6 +132,7 @@ final class JellyfinServerTests: XCTestCase {
             let query = TestSupport.queryItems(of: request)
             XCTAssertEqual(query["mediaTypes"], "Video")
             XCTAssertEqual(query["fields"], MediaListFields.items)
+            XCTAssertTrue(query["fields"]?.contains("UserDataLastPlayedDate") == true)
             return MockURLProtocol.ok(
                 """
                 {"Items":[{
@@ -140,7 +141,7 @@ final class JellyfinServerTests: XCTestCase {
                   "ParentIndexNumber":1,"IndexNumber":4,
                   "ProductionYear":2024,"RunTimeTicks":1600000000,
                   "Genres":["科幻","悬疑"],
-                  "UserData":{"Key":"ep-1","PlaybackPositionTicks":600000000,"PlayedPercentage":37.5,"IsPlayed":false},
+                  "UserData":{"Key":"ep-1","PlaybackPositionTicks":600000000,"PlayedPercentage":37.5,"IsPlayed":false,"LastPlayedDate":"2026-12-15T16:50:23.7772067Z"},
                   "ImageTags":{"Primary":"pri-tag"},"BackdropImageTags":["bd-tag"],
                   "People":[{"Id":"p-1","Name":"曾靖","Role":"Ye Wenjie","Type":"Actor"}]
                 }],"TotalRecordCount":1}
@@ -158,6 +159,9 @@ final class JellyfinServerTests: XCTestCase {
             XCTAssertEqual(try XCTUnwrap(item.runtimeSeconds), 160, accuracy: 0.001)
             XCTAssertEqual(try XCTUnwrap(item.playState).positionSeconds, 60, accuracy: 0.001)
             XCTAssertEqual(try XCTUnwrap(item.playState).percentage, 0.375, accuracy: 0.001)
+            XCTAssertEqual(
+                try XCTUnwrap(item.playState?.lastPlayedAt).timeIntervalSince1970,
+                1_797_353_423.777, accuracy: 0.01)
             XCTAssertEqual(item.genres, ["科幻", "悬疑"])
             XCTAssertEqual(item.cast.first?.name, "曾靖")
             XCTAssertEqual(item.primaryImageTag, "pri-tag")
@@ -324,7 +328,7 @@ final class JellyfinServerTests: XCTestCase {
             XCTAssertEqual(request.url?.path, "/Items/abc")
             let query = TestSupport.queryItems(of: request)
             XCTAssertEqual(query["userId"], "user-9")
-            XCTAssertEqual(query["fields"], "People,Genres,Overview,Chapters,PrimaryImageAspectRatio")
+            XCTAssertEqual(query["fields"], "People,Genres,Overview,Chapters,PrimaryImageAspectRatio,UserDataLastPlayedDate")
             return MockURLProtocol.ok(
                 """
                 {"Id":"abc","Name":"沙丘 2","Type":"Movie",
