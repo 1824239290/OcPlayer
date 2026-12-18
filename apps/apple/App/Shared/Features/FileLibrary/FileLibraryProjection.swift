@@ -209,6 +209,7 @@ enum FileLibraryProjection {
                 posterPath: string(meta, "poster_path"),
                 textlessPosterPath: string(meta, "textless_poster_path"),
                 backdropPath: string(meta, "backdrop_path"),
+                backdropPaths: stringArray(meta, "backdrops"),
                 collectionID: collectionID(meta)
             )
         case .series:
@@ -226,7 +227,8 @@ enum FileLibraryProjection {
                 imdbID: string(meta, "imdb_id"),
                 posterPath: string(meta, "poster_path"),
                 textlessPosterPath: string(meta, "textless_poster_path"),
-                backdropPath: string(meta, "backdrop_path")
+                backdropPath: string(meta, "backdrop_path"),
+                backdropPaths: stringArray(meta, "backdrops")
             )
         case .season:
             guard let seasonNumber = item.seasonNumber ?? int(meta, "season_number") else { return nil }

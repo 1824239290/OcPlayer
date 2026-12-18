@@ -93,6 +93,33 @@ final class TMDbEnricherTests: XCTestCase {
         XCTAssertEqual(calls, 1, "第二次不该发请求")
     }
 
+    /// 升级前的 TMDB 实体缓存（没有 `backdropPaths`）时间上还新鲜，但缺剧照；
+    /// 第一次 refresh 要补拉一次。补拉后即使 TMDB 没有剧照（`[]`），也不能再回源。
+    func testLegacyEntityWithoutBackdropPathsRefetchesGalleryOnce() async throws {
+        var calls = 0
+        let enricher = makeEnricher { path in
+            calls += 1
+            if path.hasSuffix("/movie/603") { return (200, Self.movieJSON) }
+            return (404, Data())
+        }
+        let movie = makeItem(id: "m1", kind: .movie, tmdbID: "603")
+        try await store.saveTMDbLink(itemID: movie.id, entityKey: .movie(603),
+                                     source: .providerID, confidence: 1, tenant: tenant)
+        try await store.saveTMDbPayload(
+            .entity(TMDbEntity(id: 603, mediaType: .movie, title: "旧缓存")),
+            key: .movie(603), language: "zh-CN", lifetime: 3600)
+
+        let didFetch = await enricher.refresh(item: movie, tenant: tenant)
+
+        XCTAssertTrue(didFetch, "旧缓存缺剧照，应回源补一次")
+        XCTAssertEqual(calls, 1)
+        let overlay = await enricher.overlay(for: movie, tenant: tenant)
+        XCTAssertEqual(overlay?.backdropPaths, [], "拉了 images 但没有剧照 → []")
+        let again = await enricher.refresh(item: movie, tenant: tenant)
+        XCTAssertFalse(again, "补拉过（哪怕是空列表）不该反复回源")
+        XCTAssertEqual(calls, 1)
+    }
+
     /// 数据过期后应回源。
     func testOverlayRefreshesExpiredData() async throws {
         var calls = 0

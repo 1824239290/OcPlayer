@@ -57,6 +57,12 @@ public struct TMDbEntity: Sendable, Equatable, Codable {
     /// 供手机端全屏竖版详情页使用，避免海报自带标题与 ClearLogo 重叠；老缓存解码为 nil。
     public var textlessPosterPath: String?
     public var backdropPath: String?
+    /// 剧照（TMDB `images.backdrops`）的 `file_path` 列表，已按推荐顺序排好。
+    ///
+    /// **Optional 是有意的**：老缓存里没有这个键，解出来是 nil——它表示「这份缓存
+    /// 还没带剧照数据」，走刷新时据此补拉一次。拉过但 TMDB 没有剧照时是 `[]`，
+    /// 不能再把它当旧缓存反复回源，所以「没有剧照」与「没拉过」必须是两个值。
+    public var backdropPaths: [String]?
     public var voteAverage: Double?
     public var genres: [String]
     public var cast: [CastMember]
@@ -96,6 +102,7 @@ public struct TMDbEntity: Sendable, Equatable, Codable {
         posterPath: String? = nil,
         textlessPosterPath: String? = nil,
         backdropPath: String? = nil,
+        backdropPaths: [String]? = nil,
         voteAverage: Double? = nil,
         genres: [String] = [],
         cast: [CastMember] = [],
@@ -114,6 +121,7 @@ public struct TMDbEntity: Sendable, Equatable, Codable {
         self.posterPath = posterPath
         self.textlessPosterPath = textlessPosterPath
         self.backdropPath = backdropPath
+        self.backdropPaths = backdropPaths
         self.voteAverage = voteAverage
         self.genres = genres
         self.cast = cast

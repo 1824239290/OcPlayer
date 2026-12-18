@@ -152,6 +152,11 @@ public actor TMDbEnricher {
     }
 
     static func nativeIsFresh(_ cached: CachedTMDbPayload, now: Date = Date()) -> Bool {
+        // 升级前落库的实体没有 `backdropPaths`：时间上还新鲜，但缺剧照数据，
+        // 必须回源补一次。`[]`（拉过但没有剧照）不能算缺失，否则永远回源。
+        if case .entity(let entity) = cached.payload, entity.backdropPaths == nil {
+            return false
+        }
         if case .season(let season) = cached.payload, season.nativeIsAiring(now:now) {
             return now.timeIntervalSince(cached.fetchedAt) < Self.airingSeasonLifetime
         }
@@ -262,7 +267,7 @@ public actor TMDbEnricher {
         if let existingLink,
            case .collection = existingLink.entityKey,
            let cached = try? await store.tmdbPayload(key: existingLink.entityKey, language: language),
-           !cached.isExpired() {
+           Self.isFresh(cached) {
             return .skipped
         }
         // 用户手定的对应不许被自动结果顶掉（与 `performRefresh` 同一条规矩）。

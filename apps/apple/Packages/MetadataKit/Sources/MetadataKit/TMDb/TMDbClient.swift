@@ -202,6 +202,10 @@ public struct TMDbClient: Sendable {
                 primary.posterPath = primary.posterPath ?? other?.posterPath
                 primary.textlessPosterPath = primary.textlessPosterPath ?? other?.textlessPosterPath
                 primary.backdropPath = primary.backdropPath ?? other?.backdropPath
+                if primary.backdropPaths?.isEmpty != false,
+                   let fallbackPaths = other?.backdropPaths, !fallbackPaths.isEmpty {
+                    primary.backdropPaths = fallbackPaths
+                }
                 primary.contentRating = primary.contentRating ?? other?.contentRating
             }
         }
@@ -316,6 +320,7 @@ enum TMDbDecoding {
             posterPath: raw.string("poster_path"),
             textlessPosterPath: textlessPosterPath(from: raw),
             backdropPath: raw.string("backdrop_path"),
+            backdropPaths: backdropPaths(from: raw),
             voteAverage: raw.double("vote_average"),
             genres: (raw.array("genres") ?? []).compactMap { $0.string("name") },
             cast: cast(from: raw),
@@ -427,6 +432,53 @@ enum TMDbDecoding {
             }
         }
         return best?.path
+    }
+
+    /// 从 `images.backdrops` 里挑出可用的剧照并排好序。
+    ///
+    /// 排序口径与 Rust Core (`ocp-tmdb::select_backdrops`) 一致：
+    /// 票数高者在前，同分看票数、再看宽度，最后按路径稳定排序；最多留 24 张。
+    /// 这不是审美偏好，是「同一份 TMDB 数据走 Swift 还是走 Rust 解出来顺序一致」
+    /// 的硬要求——顺序不同会让同一部片在两种传输模式下剧照首图不一样。
+    ///
+    /// 返回空数组（而不是 nil）表示「本次响应没有可用剧照」：即使 `images` 键整个
+    /// 缺失也按空数组落盘。调用方据此与旧缓存（nil）区分；镜像不返回该块时最多
+    /// 用 `backdrop_path` 兜底一张，不会每次打开详情页都回源。
+    static func backdropPaths(from raw: JSONObject) -> [String] {
+        guard let entries = raw["images"]?.array("backdrops") else { return [] }
+        struct Candidate {
+            let path: String
+            let voteAverage: Double
+            let voteCount: Int
+            let width: Int
+        }
+        var seen = Set<String>()
+        var candidates: [Candidate] = []
+        for entry in entries {
+            guard let path = entry.string("file_path"), path.hasPrefix("/"),
+                  seen.insert(path).inserted else { continue }
+            let width = entry.int("width") ?? 0
+            let height = entry.int("height") ?? 0
+            let aspect = entry.double("aspect_ratio") ?? {
+                guard width > 0, height > 0 else { return nil }
+                return Double(width) / Double(height)
+            }()
+            // 竖图不是剧照（有些条目把竖版 key art 混进 backdrops）；宽度未知的
+            // 不猜，直接放行——缺字段不该把真剧照挡在门外。
+            if let aspect, aspect <= 1 { continue }
+            candidates.append(Candidate(
+                path: path,
+                voteAverage: entry.double("vote_average") ?? 0,
+                voteCount: entry.int("vote_count") ?? 0,
+                width: width))
+        }
+        candidates.sort { lhs, rhs in
+            if lhs.voteAverage != rhs.voteAverage { return lhs.voteAverage > rhs.voteAverage }
+            if lhs.voteCount != rhs.voteCount { return lhs.voteCount > rhs.voteCount }
+            if lhs.width != rhs.width { return lhs.width > rhs.width }
+            return lhs.path < rhs.path
+        }
+        return candidates.prefix(24).map(\.path)
     }
 
     private static func cast(from raw: JSONObject) -> [CastMember] {

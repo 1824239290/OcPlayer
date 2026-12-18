@@ -26,6 +26,9 @@ struct RustTMDbEnricher: Sendable {
     var fetchedAt: Double = 0
     var expiresAt: Double = 0
     var airDates: [Double?]?
+    /// 与 Rust Cache 的 `stillsSettled` 对齐：旧缓存没有 `backdropPaths` 时
+    /// 不能算「新鲜」，否则剧照栏要等 90 天缓存过期才会出现。
+    var stillsSettled = true
     var now: Double
     var startOfToday: Double
     init(_ cached: CachedTMDbPayload? = nil, season: TMDbSeason? = nil, now: Date = Date()) {
@@ -38,9 +41,13 @@ struct RustTMDbEnricher: Sendable {
         if case .season(let season) = cached.payload {
           airDates = season.episodes.map { TMDbAirDate.parse($0.airDate)?.timeIntervalSince1970 }
         }
+        if case .entity(let entity) = cached.payload {
+          stillsSettled = entity.backdropPaths != nil
+        }
       }
       if let season {
         airDates = season.episodes.map { TMDbAirDate.parse($0.airDate)?.timeIntervalSince1970 }
+        stillsSettled = true
       }
     }
   }

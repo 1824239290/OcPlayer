@@ -50,6 +50,23 @@ final class TMDbStoreTests: XCTestCase {
         XCTAssertFalse(cached?.isExpired() == true, "lifetime 3600 秒，不该立刻过期")
     }
 
+    /// 升级前的实体缓存没有 `backdropPaths` 键：仍要能解出来（nil），
+    /// 而新写入的空数组表示「拉过但没有剧照」——两者不能混。
+    func testLegacyEntityPayloadWithoutBackdropPathsStillDecodes() throws {
+        let legacy = Data(#"""
+        {"id":603,"mediaType":"movie","title":"黑客帝国","genres":[],"cast":[],"seasons":[]}
+        """#.utf8)
+        let old = try JSONDecoder().decode(TMDbEntity.self, from: legacy)
+        XCTAssertNil(old.backdropPaths, "旧缓存缺字段应是 nil（触发补拉）")
+
+        let fresh = Data(#"""
+        {"id":603,"mediaType":"movie","title":"黑客帝国","genres":[],"cast":[],"seasons":[],
+         "backdropPaths":["/a.jpg","/b.jpg"]}
+        """#.utf8)
+        let current = try JSONDecoder().decode(TMDbEntity.self, from: fresh)
+        XCTAssertEqual(current.backdropPaths, ["/a.jpg", "/b.jpg"])
+    }
+
     func testSeasonRoundTrips() async throws {
         let (store, dir) = try makeStore()
         defer { dir.cleanUp() }

@@ -494,6 +494,21 @@ public struct JellyfinServer: CoreTransportServer {
         return url
     }
 
+    /// 章节缩略图：`/Items/{id}/Images/Chapter/{index}`。`tag` 取 `ChapterInfo.ImageTag`，
+    /// 服务端重新抽图后 URL 跟着变，缓存自然失效。没有抽图（tag 为 nil）时调用方
+    /// 不该走到这里（见 `DetailViewModel.chapterThumbTarget`）。
+    public func chapterImageURL(
+        itemID: String, index: Int, maxWidth: Int?, tag: String?
+    ) -> URL? {
+        let request = Paths.getItemImageByIndex(
+            itemID: itemID,
+            imageType: "Chapter",
+            imageIndex: index,
+            parameters: .init(maxWidth: maxWidth, tag: tag)
+        )
+        return client.url(with: request)
+    }
+
     /// 直连播放地址（`/Videos/{id}/stream?Static=true`）。认证走请求头交给内核，
     /// 所以 URL 里只有条目 id，没有 token。多 MediaSource 条目可显式带 `mediaSourceId`。
     ///

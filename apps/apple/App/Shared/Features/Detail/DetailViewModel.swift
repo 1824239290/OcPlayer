@@ -16,6 +16,35 @@ struct MovieCollectionEntry: Identifiable, Equatable, Sendable {
     var id: String { item?.id ?? "tmdb:\(part.id)" }
 }
 
+/// 电影详情页「章节」轨道的一项。`id` 就是章节在服务端列表里的下标，
+/// 既做列表身份，也用来拼章节缩略图地址。
+struct DetailChapter: Identifiable, Hashable, Sendable {
+    let id: Int
+    let name: String
+    let startSeconds: Double
+    let endSeconds: Double?
+    let imageTag: String?
+
+    /// 「0:00」「1:02:03」。章节起点是媒体时间，不是时长。
+    var timeLabel: String {
+        let total = max(Int(startSeconds.rounded(.down)), 0)
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let seconds = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%d:%02d", minutes, seconds)
+    }
+}
+
+/// 剧照轨道的一项（同一部片可以有多张）。`id` 用 TMDB file_path：同一条片的
+/// 剧照路径不重复，且不随排序改变。
+struct DetailStill: Identifiable, Hashable, Sendable {
+    let path: String
+    var id: String { path }
+}
+
 /// 详情页的数据面视图模型：详情/季/集/类似的加载、缓存与选中态。
 ///
 /// 从 `DetailView` 抽出（原 19 个 @State + 5 个加载方法摊在视图里）。
@@ -89,6 +118,10 @@ final class DetailViewModel {
     /// TMDB 合集名（如「福音战士新剧场版（系列）」）。nil = 不是合集 / 还没拉到。
     private(set) var movieCollectionTitle: String?
 
+    /// 电影当前片源的章节（服务端按文件解析出的 `Chapters`）。
+    /// 空 = 没有章节（视图据此整栏不渲染）；非电影不走这条请求。
+    private(set) var chapters: [DetailChapter] = []
+
     var selectedSeasonID: String?
     var selectedEpisodeID: MediaItem.ID?
     /// 横向选集箭头滚动的锚点（可与选中集不同：只滚列表不改选中）。
@@ -99,6 +132,10 @@ final class DetailViewModel {
     var episodeLoadError: String?
     /// 播放退出后的静默刷新任务：离页时由视图取消。
     var reloadAfterPlaybackTask: Task<Void, Never>?
+    /// 章节加载任务。**不挂在详情页的 `.task` 上**：macOS 26 的 `.task` 可能在其它的
+    /// 网络 await 途中被取消且不再重启，章节请求若跟着取消，章节栏就要等整页重建。
+    /// 这里用页内非结构化任务，离页 / 下一轮加载时才取消；`load()` 末尾只等它的结果。
+    @ObservationIgnored private var movieChaptersTask: Task<Void, Never>?
     /// 集列表取消后的静默补拉任务（见 `scheduleEpisodeReloadAfterCancellation`）。
     /// 真离页时由视图撤掉；被盖页不发 onDisappear（macOS 26 实测），被盖场景
     /// 补拉照跑——正是要救的场景。
@@ -288,6 +325,36 @@ final class DetailViewModel {
         guard let tmdbOverlay else { return shown.cast }
         return tmdbOverlay.displayCast(serverValue: shown.cast,
                                        preferTMDb: app?.tmdb.preferText ?? true)
+    }
+
+    // MARK: - 剧照（TMDB `images.backdrops`）
+
+    /// 当前条目的剧照路径。新数据用 `backdrops` 列表；旧缓存没有这个字段时
+    /// 退回单张 `backdrop_path`——不能因为缓存是升级前写的就把整栏藏掉。
+    var stillPaths: [String] {
+        Self.stillPaths(from: tmdbOverlay)
+    }
+
+    /// 剧照列表的纯逻辑入口（视图模型 / 单测共用）：去重并保留顺序；
+    /// 老缓存的 `backdropPath` 只在列表为空时兜底一张。
+    static func stillPaths(from overlay: TMDbOverlay?) -> [String] {
+        guard let overlay else { return [] }
+        var seen = Set<String>()
+        let candidates = overlay.backdropPaths.isEmpty
+            ? [overlay.backdropPath].compactMap { $0 }
+            : overlay.backdropPaths
+        return candidates.filter { path in
+            !path.isEmpty && seen.insert(path).inserted
+        }
+    }
+
+    var stills: [DetailStill] { stillPaths.map(DetailStill.init(path:)) }
+    var hasStills: Bool { !stillPaths.isEmpty }
+
+    /// 剧照取图目标：TMDB CDN 免鉴权，不带服务端凭证。镜像源由
+    /// `TMDbImageSize.url` 现读设置，和海报 / 背景图同一条链。
+    func stillTarget(path: String, width: Int) -> (url: URL?, authHeader: String?) {
+        (TMDbImageSize.url(path: path, requestedWidth: width), nil)
     }
 
     // MARK: - 同系列电影（TMDB 合集）
@@ -558,6 +625,8 @@ final class DetailViewModel {
     func attach(_ app: AppModel) {
         detailReloadTask?.cancel()
         detailReloadTask = nil
+        movieChaptersTask?.cancel()
+        movieChaptersTask = nil
         detailReloadAttemptCount = 0
         isPageActive = true
         self.app = app
@@ -570,6 +639,8 @@ final class DetailViewModel {
         isPageActive = false
         detailReloadTask?.cancel()
         detailReloadTask = nil
+        movieChaptersTask?.cancel()
+        movieChaptersTask = nil
     }
 
     // MARK: - 选中
@@ -606,6 +677,8 @@ final class DetailViewModel {
     func load() async {
         guard let app, app.hasActiveMediaSource else { return }
         if let sourceID = app.activeFileSourceID {
+            movieChaptersTask?.cancel()
+            movieChaptersTask = nil
             await loadFileLibrary(app: app, sourceID: sourceID)
             return
         }
@@ -613,6 +686,7 @@ final class DetailViewModel {
         await resolveBackdropSource()
         // 来源解析完成后准备实际像素，内存命中时可直接提交。
         prepareBackdrop()
+        startMovieChaptersLoadIfNeeded()
 
         // 重进页 = 新一轮访问，补拉预算清零。
         episodeReloadAttemptCount = 0
@@ -636,6 +710,7 @@ final class DetailViewModel {
                 staleNotice = nil
                 await loadTMDbOverlay()
                 await loadSeasonOverlay()
+                await awaitMovieChaptersLoad()
                 return
             }
         } else {
@@ -704,6 +779,9 @@ final class DetailViewModel {
             cachedContentFetchedAt = nil
             staleNotice = nil
             loadError = "该内容在服务器上已不存在或已被删除。"
+            movieChaptersTask?.cancel()
+            movieChaptersTask = nil
+            chapters = []
             isLoading = false
             Task { await app.loadHome() }
             return
@@ -727,6 +805,7 @@ final class DetailViewModel {
         await loadTMDbOverlay()
         await loadSeasonOverlay()
         await loadCollectionOverlay()
+        await awaitMovieChaptersLoad()
     }
 
     /// 仓储详情 → 各展示状态。内存与磁盘两条来源合流后的唯一落点。
@@ -794,6 +873,87 @@ final class DetailViewModel {
             },
             onRefreshed: { prepareBackdrop() }
         )
+    }
+
+    // MARK: - 章节（电影详情页第二页）
+
+    /// 启动章节拉取（仅电影）。已经在 await 的章节请求不跟随详情页 `.task` 的取消，
+    /// 由 `pageDidDisappear` / 下一轮 `load()` 显式取消。
+    private func startMovieChaptersLoadIfNeeded() {
+        movieChaptersTask?.cancel()
+        movieChaptersTask = nil
+        guard shown.kind == .movie else {
+            chapters = []
+            return
+        }
+        movieChaptersTask = Task { [weak self] in
+            await self?.loadMovieChaptersIfNeeded()
+        }
+    }
+
+    /// 让 `load()` 等到本轮章节请求落地，测试与调用方拿到确定的结果；
+    /// 任务本身是非结构化的，页面 task 被取消时它仍会继续，下一轮 `load()` 会替换它。
+    private func awaitMovieChaptersLoad() async {
+        let task = movieChaptersTask
+        await task?.value
+    }
+
+    /// 读当前电影的章节。**只对电影发请求**；章节为空（文件里没有章节）时
+    /// `chapters` 保持空数组，视图整栏不渲染。文件媒体库没有服务端章节接口，
+    /// 与播放器同一条口径：静默跳过，不显示。
+    ///
+    /// 失败不弹错误：章节是详情页的增强信息，拉不到就按「没有章节」处理，
+    /// 不打断详情页其它区块（与播放器的章节拉取静默回退一致）。
+    func loadMovieChaptersIfNeeded() async {
+        guard let app, shown.kind == .movie, app.activeFileSourceID == nil,
+              let server = app.server else {
+            chapters = []
+            return
+        }
+        let itemID = shown.id
+        let generation = app.sessionGeneration
+        let sourceID = app.activeFileSourceID
+        do {
+            let raw = try await server.chapters(itemID: itemID)
+            guard !Task.isCancelled, shown.id == itemID, shown.kind == .movie,
+                  app.sessionGeneration == generation,
+                  app.activeFileSourceID == sourceID else { return }
+            chapters = Self.detailChapters(from: raw)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, shown.id == itemID, shown.kind == .movie,
+                  app.sessionGeneration == generation,
+                  app.activeFileSourceID == sourceID else { return }
+            chapters = []
+        }
+    }
+
+    static func detailChapters(from raw: [JellyfinChapter]) -> [DetailChapter] {
+        raw.enumerated().map { index, chapter in
+            DetailChapter(
+                id: index,
+                name: chapter.name,
+                startSeconds: chapter.startSeconds,
+                endSeconds: index + 1 < raw.count ? raw[index + 1].startSeconds : nil,
+                imageTag: chapter.imageTag
+            )
+        }
+    }
+
+    /// 章节缩略图目标：服务端按章节抽过图（有 `imageTag` 且后端支持该路由）时
+    /// 用章节图；否则退回条目自己的横版图（TMDB 优先 / 服务端图），至少不拿
+    /// 一个 404 地址去换破图。
+    func chapterThumbTarget(
+        for chapter: DetailChapter, width: Int
+    ) -> (url: URL?, authHeader: String?) {
+        guard let server = app?.server else { return (nil, nil) }
+        if let imageTag = chapter.imageTag, !imageTag.isEmpty,
+           let url = server.chapterImageURL(
+               itemID: shown.id, index: chapter.id, maxWidth: width, tag: imageTag) {
+            return (url, server.authorizationHeader)
+        }
+        return backdropTarget(width: width)
     }
 
     // MARK: - 同系列电影（电影所属 TMDB 合集 → 本地条目 / 未入库占位）
@@ -1024,6 +1184,7 @@ final class DetailViewModel {
     private func loadFileLibrary(app: AppModel, sourceID: String) async {
         episodeReloadAttemptCount = 0
         bangumiCandidates = []
+        chapters = []
         isLoading = detail == nil
         loadError = nil
         episodeLoadError = nil

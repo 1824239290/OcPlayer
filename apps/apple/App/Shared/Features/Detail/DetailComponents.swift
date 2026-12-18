@@ -458,3 +458,95 @@ struct EpisodeChunkBar: View {
         }
     }
 }
+
+// MARK: - 详情页章节卡（点章节 = 从该章起点播放）
+
+/// 电影详情页章节轨道的卡片：16:9 缩略图 + 左下角章节名 / 起点 + 右下角播放符号。
+/// 点整张卡直接播（与截图的章节条交互一致），不是只改选中态。
+struct DetailChapterCard: View {
+    let chapter: DetailChapter
+    let thumbTarget: (url: URL?, authHeader: String?)
+    let onPlay: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    private var cardWidth: CGFloat { Metrics.episodeCardWidth }
+    private var thumbHeight: CGFloat { Metrics.episodeThumbHeight }
+    private var title: String {
+        let trimmed = chapter.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "章节 \(chapter.id + 1)" : trimmed
+    }
+
+    var body: some View {
+        Button(action: onPlay) {
+            ZStack(alignment: .bottomLeading) {
+                RemoteImage(url: thumbTarget.url, authHeader: thumbTarget.authHeader,
+                            maxPixelSize: 400)
+                    .aspectRatio(16 / 9, contentMode: .fill)
+                    .frame(width: cardWidth, height: thumbHeight)
+                    .clipped()
+
+                LinearGradient(
+                    colors: [.black.opacity(0.78), .black.opacity(0.18), .clear],
+                    startPoint: .bottom,
+                    endPoint: .top
+                )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(chapter.timeLabel)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.8))
+                }
+                .padding(10)
+                .frame(maxWidth: cardWidth - 44, alignment: .leading)
+            }
+            .frame(width: cardWidth, height: thumbHeight)
+            .clipShape(.rect(cornerRadius: Metrics.episodeCardRadius))
+            .overlay(alignment: .bottomTrailing) {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(10)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: Metrics.episodeCardRadius)
+                    .strokeBorder(Color.primary.opacity(hovering ? 0.22 : 0), lineWidth: 1)
+            }
+            .hoverLift(active: hovering, reduceMotion: reduceMotion)
+        }
+        .buttonStyle(.plain)
+        .help("从 \(chapter.timeLabel) 开始播放：\(title)")
+        .onHover { hovering = $0 }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title)，\(chapter.timeLabel)")
+        .accessibilityHint("从该章节开始播放")
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+// MARK: - 详情页剧照卡（TMDB `images.backdrops`）
+
+/// 一张 16:9 横版剧照。没有文字盖在图上——这一栏是「看画面」的，标题已由
+/// 上方的「剧照」栏头承担（与截图里的三张并排一致）。
+struct DetailStillCard: View {
+    let target: (url: URL?, authHeader: String?)
+    let width: CGFloat
+
+    var body: some View {
+        RemoteImage(url: target.url, authHeader: target.authHeader, maxPixelSize: 1000)
+            .aspectRatio(16 / 9, contentMode: .fill)
+            .frame(width: width, height: width * 9 / 16)
+            .clipped()
+            .clipShape(.rect(cornerRadius: Metrics.cardRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: Metrics.cardRadius)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+            }
+            .accessibilityLabel("剧照")
+    }
+}

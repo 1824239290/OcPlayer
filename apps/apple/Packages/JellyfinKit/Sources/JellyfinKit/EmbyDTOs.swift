@@ -96,6 +96,8 @@ struct EmbyChapterDTO: Decodable, Sendable {
     var name: String?
     var startPositionTicks: Int?
     var markerType: EmbyChapterMarker?
+    /// 章节缩略图版本 tag（部分 Emby 后端会给；没有时保持 nil）。
+    var imageTag: String?
 }
 
 struct EmbyMediaSourceDTO: Decodable, Sendable {

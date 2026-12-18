@@ -289,6 +289,7 @@ final class TMDbCollectionTests: XCTestCase {
         try await store.saveTMDbPayload(
             .entity(TMDbEntity(
                 id: 210303, mediaType: .collection, title: "福音战士新剧场版（系列）",
+                backdropPaths: [],
                 parts: [TMDbCollectionPart(id: 75629, title: "Q", backdropPath: "/q-bd.jpg",
                                            releaseDate: "2012-11-17")])),
             key: .collection(210303), language: "zh-CN", lifetime: 3600)

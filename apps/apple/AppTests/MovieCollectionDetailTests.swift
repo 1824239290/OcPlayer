@@ -87,11 +87,12 @@ final class MovieCollectionDetailTests: XCTestCase {
             source: .providerID, confidence: 1, tenant: tenant)
         try await store.saveTMDbPayload(
             .entity(TMDbEntity(
-                id: 1001, mediaType: .movie, title: "过去篇", collectionID: 500)),
+                id: 1001, mediaType: .movie, title: "过去篇",
+                backdropPaths: [], collectionID: 500)),
             key: .movie(1001), language: "zh-CN", lifetime: 3600)
         try await store.saveTMDbPayload(
             .entity(TMDbEntity(
-                id: 500, mediaType: .collection, title: collectionTitle,
+                id: 500, mediaType: .collection, title: collectionTitle, backdropPaths: [],
                 parts: [
                     TMDbCollectionPart(
                         id: 1001, title: "过去篇", overview: "过去的简介",

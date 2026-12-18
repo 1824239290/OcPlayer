@@ -202,6 +202,8 @@ public protocol MediaServer: PlaybackReporting {
     // MARK: - 媒体资源
     /// 条目图片地址（不含 token，认证走请求头）。
     func imageURL(itemID: String, type: ItemImageType, maxWidth: Int?, tag: String?) throws -> URL
+    /// 章节缩略图地址（若服务端支持）；`index` 是章节在列表里的下标。
+    func chapterImageURL(itemID: String, index: Int, maxWidth: Int?, tag: String?) -> URL?
     /// 直连播放地址（认证走请求头，URL 里没有 token）。
     func streamURL(itemID: String, mediaSourceID: String?, playSessionID: String?) throws -> String
     /// 可跳过的片头 / 片尾片段。
@@ -220,6 +222,12 @@ public protocol MediaServer: PlaybackReporting {
 // MARK: - 合集（BoxSet）成员
 
 extension MediaServer {
+    /// 默认不支持章节缩略图（Jellyfin / Emby 覆盖了该路由，其它后端走这里）。
+    /// 调用方拿到 nil 时回落条目图。
+    public func chapterImageURL(itemID: String, index: Int, maxWidth: Int?, tag: String?) -> URL? {
+        nil
+    }
+
     public func playedItemsPage(startIndex: Int, limit: Int) async throws -> ServerPlayedItemsPage {
         throw ServerViewingHistoryError.unsupported
     }

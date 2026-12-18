@@ -216,12 +216,15 @@ public final class RustCoreMediaServer: MediaServer, @unchecked Sendable {
         struct WireChapter: Decodable {
             let name: String?
             let startPositionTicks: Int64?
+            let imageTag: String?
 
             private enum CodingKeys: String, CodingKey {
                 case nameLower = "name"
                 case name = "Name"
                 case startLower = "startPositionTicks"
                 case startPositionTicks = "StartPositionTicks"
+                case imageTagLower = "imageTag"
+                case imageTag = "ImageTag"
             }
 
             init(from decoder: Decoder) throws {
@@ -230,6 +233,8 @@ public final class RustCoreMediaServer: MediaServer, @unchecked Sendable {
                     (try? values.decodeIfPresent(String.self, forKey: .nameLower)) ?? nil
                 startPositionTicks = (try? values.decodeIfPresent(Int64.self, forKey: .startPositionTicks)) ??
                     (try? values.decodeIfPresent(Int64.self, forKey: .startLower)) ?? nil
+                imageTag = (try? values.decodeIfPresent(String.self, forKey: .imageTag)) ??
+                    (try? values.decodeIfPresent(String.self, forKey: .imageTagLower)) ?? nil
             }
         }
         struct Payload: Decodable { let chapters: [WireChapter] }
@@ -237,7 +242,8 @@ public final class RustCoreMediaServer: MediaServer, @unchecked Sendable {
         return payload.chapters.enumerated().map { index, chapter in
             JellyfinChapter(
                 name: chapter.name ?? "章节 \(index + 1)",
-                startSeconds: Double(chapter.startPositionTicks ?? 0) / 10_000_000)
+                startSeconds: Double(chapter.startPositionTicks ?? 0) / 10_000_000,
+                imageTag: chapter.imageTag)
         }
     }
     public func items(parentID: String?, kinds: [MediaItem.Kind]?, recursive: Bool, limit: Int) async throws -> [MediaItem] {
@@ -292,6 +298,13 @@ public final class RustCoreMediaServer: MediaServer, @unchecked Sendable {
             throw RustCoreMediaServerError(message: "Rust Core returned an invalid image URL")
         }
         return url
+    }
+    public func chapterImageURL(
+        itemID: String, index: Int, maxWidth: Int?, tag: String?
+    ) -> URL? {
+        // 章节图是普通条目图路由的带下标版本；核心没有迁移这条 URL 构造，
+        // 交回原生实现（JellyfinServer 已实现，其它后端继续走默认 nil）。
+        fallback?.chapterImageURL(itemID: itemID, index: index, maxWidth: maxWidth, tag: tag)
     }
     public func streamURL(itemID: String, mediaSourceID: String?, playSessionID: String?) throws -> String {
         var args: [String: Any] = ["itemId": itemID]

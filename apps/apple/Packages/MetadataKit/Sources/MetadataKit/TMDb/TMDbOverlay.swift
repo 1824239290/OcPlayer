@@ -38,6 +38,8 @@ public struct TMDbOverlay: Sendable, Equatable {
     /// 无字竖版海报路径（手机端全屏竖版详情头图优先使用）。
     public var textlessPosterPath: String?
     public var backdropPath: String?
+    /// 剧照列表（TMDB `images.backdrops` 的 file_path，已排序）。空 = 没有剧照。
+    public var backdropPaths: [String]
 
     /// 该季的各集（**只有季叠加层才有**；电影/剧为空）。
     ///
@@ -73,6 +75,7 @@ public struct TMDbOverlay: Sendable, Equatable {
         posterPath: String? = nil,
         textlessPosterPath: String? = nil,
         backdropPath: String? = nil,
+        backdropPaths: [String] = [],
         episodes: [EpisodeEntry] = [],
         fetchedAt: Date = Date(),
         isExpired: Bool = false,
@@ -92,6 +95,7 @@ public struct TMDbOverlay: Sendable, Equatable {
         self.posterPath = posterPath
         self.textlessPosterPath = textlessPosterPath
         self.backdropPath = backdropPath
+        self.backdropPaths = backdropPaths
         self.episodes = episodes
         self.fetchedAt = fetchedAt
         self.isExpired = isExpired
@@ -117,6 +121,7 @@ public struct TMDbOverlay: Sendable, Equatable {
         self.posterPath = entity.posterPath
         self.textlessPosterPath = entity.textlessPosterPath
         self.backdropPath = entity.backdropPath
+        self.backdropPaths = entity.backdropPaths ?? []
         self.episodes = []
         self.fetchedAt = fetchedAt
         self.isExpired = isExpired
@@ -139,6 +144,7 @@ public struct TMDbOverlay: Sendable, Equatable {
         self.posterPath = season.posterPath
         self.textlessPosterPath = nil
         self.backdropPath = nil
+        self.backdropPaths = []
         self.episodes = season.episodes
         self.fetchedAt = fetchedAt
         self.isExpired = isExpired
