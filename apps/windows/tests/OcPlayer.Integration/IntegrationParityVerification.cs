@@ -167,7 +167,7 @@ internal static partial class Program
                     {
                         status = 200, body = JsonSerializer.Serialize(new
                         {
-                            data = new[] {
+                            data = new object[] {
                                 new { id = 10, type = 0, sort = 1, name = "Episode 1", name_cn = "第1话", airdate = "2020-01-01" },
                                 new { id = 11, type = 0, sort = 2, name = "Episode 2", name_cn = "第2话", airdate = "2020-01-01" }
                             }, total = 2
@@ -186,10 +186,16 @@ internal static partial class Program
                     {
                         status = 200, body = JsonSerializer.Serialize(new
                         {
-                            data = new[] { new {
-                                subject = new { id = 201, type = 2, name = "Collection", name_cn = "收藏条目", date = "2020-01-01", score = 7.0, rank = 5, eps = 12 },
-                                type = 3, rate = 8, ep_status = 2, vol_status = 0, updated_at = 1234567890L, comment = "note"
-                            } }, total = 1
+                            data = new object[] {
+                                new {
+                                    subject = new { id = 201, type = 2, name = "Collection", name_cn = "收藏条目", date = "2020-01-01", score = 7.0, rank = 5, eps = 12 },
+                                    type = 3, rate = 8, ep_status = 2, vol_status = 0, updated_at = 1234567890L, comment = "note"
+                                },
+                                new {
+                                    subject = new { id = 202, type = 2, name = "Collection 2", name_cn = "收藏条目 2", date = "2020-01-02", score = 8.0, rank = 6, eps = 12 },
+                                    type = 3, rate = 7, ep_status = 1, vol_status = 0, updated_at = "2025-01-02T03:04:05Z", comment = "note 2"
+                                }
+                            }, total = 2
                         })
                     }));
                 return new(true, 0, false, "", J(new { status = 200, body = "{}" }));
@@ -203,7 +209,10 @@ internal static partial class Program
             }
             return new(true, 0, false, "", J(new { }));
         }
-        var service = new ViewingIntegrations(Call, resource, TimeSpan.FromMilliseconds(30));
+        // Use a manual clock so the cooldown assertions do not depend on how
+        // long the multi-page v0 fallback takes on a busy machine.
+        var clock = new ManualTimeProvider();
+        var service = new ViewingIntegrations(Call, resource, TimeSpan.FromSeconds(60), clock);
         try
         {
             await service.ConnectBangumi("https://api.bgm.tv", "access", default);
@@ -220,7 +229,7 @@ internal static partial class Program
             Assert(primary.Count == 1 && Json.Items(second).Length == 1,
                 "a cooled-down Bangumi primary endpoint is skipped for subsequent reads");
 
-            await Task.Delay(60);
+            clock.Advance(TimeSpan.FromSeconds(61));
             primaryDown = false;
             var primarySubject = await service.Bgm("subject", new { subjectId = 101 }, default);
             Assert(primary.Count == 2 && Json.Title(primarySubject) == "主接口",
@@ -236,11 +245,13 @@ internal static partial class Program
                 && ViewingIntegrations.EpisodeStatus(episodes[1]) == 0 && Json.Title(episodes[0]) == "第1话",
                 "Bangumi v0 episode fallback merges per-episode collection state without dropping chapters");
             var collections = await service.Collections(3, default, 2, TimeSpan.Zero);
-            Assert(collections.Length == 1 && Json.Title(Json.Subject(collections[0])) == "收藏条目"
+            Assert(collections.Length == 2 && Json.Title(Json.Subject(collections[0])) == "收藏条目"
                 && Json.Number(collections[0], "ep_status") == 2 && Json.Number(Json.Get(Json.Subject(collections[0]), "rating"), "score") == 7,
                 "Bangumi v0 collection fallback maps nested subjects and preserves watch progress");
+            Assert(Json.Number(collections[1], "updatedAt") == new DateTimeOffset(2025, 1, 2, 3, 4, 5, TimeSpan.Zero).ToUnixTimeSeconds(),
+                "Bangumi v0 collection fallback normalizes ISO updated_at timestamps for the Windows recent-order sort");
 
-            await Task.Delay(60);
+            clock.Advance(TimeSpan.FromSeconds(61));
             primaryFailure = 2000; // HTTP 400 remains an error and must not be hidden by fallback.
             var fallbackCount = v0.Count;
             try
@@ -252,5 +263,12 @@ internal static partial class Program
             Assert(v0.Count == fallbackCount, "Bangumi 4xx does not issue a v0 fallback request");
         }
         finally { await service.Logout("bangumi"); }
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private DateTimeOffset _now = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan duration) => _now += duration;
     }
 }

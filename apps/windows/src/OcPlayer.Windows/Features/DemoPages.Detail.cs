@@ -209,7 +209,7 @@ internal sealed partial class DemoPages
             var chapter = chapters[index];
             var width = 210d;
             var height = width * 9 / 16;
-            var thumbnail = server.ChapterImage(media.Id, index, chapter.ImageTag, 400);
+            var thumbnail = server.ChapterImage(media.Id, chapter.ImageIndex >= 0 ? chapter.ImageIndex : index, chapter.ImageTag, 400);
             if (thumbnail.Length == 0)
                 thumbnail = FirstNonEmpty(media.DetailArtwork, media.BackdropArtwork, media.StillArtwork, media.Artwork);
             var picture = new Grid { Width = width, Height = height };

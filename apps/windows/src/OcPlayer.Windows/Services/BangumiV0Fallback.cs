@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using OcPlayer.CoreAdapter;
@@ -85,6 +86,8 @@ internal sealed partial class ViewingIntegrations
         var args = new Dictionary<string, object?> { ["url"] = url, ["httpMethod"] = method };
         if (body is not null) args["body"] = body;
         var response = await Request("bangumi.request", account, args, token);
+        var status = (int)Json.Number(response, "status");
+        if (status is 401 or 403) throw new IntegrationRequestException(2001);
         return DecodeBangumi(response);
     }
 
@@ -150,10 +153,24 @@ internal sealed partial class ViewingIntegrations
         if (subject.ValueKind != JsonValueKind.Object) return null;
         var node = JsonNode.Parse(raw.GetRawText())!.AsObject();
         node["subject"] = JsonNode.Parse(NormalizeV0Subject(subject).GetRawText());
-        if (node["updatedAt"] is null && node["updated_at"] is not null) node["updatedAt"] = node["updated_at"]!.DeepClone();
+        if (node["updatedAt"] is null && node["updated_at"] is not null) node["updatedAt"] = NormalizeV0Timestamp(node["updated_at"]);
         if (node["epStatus"] is null && node["ep_status"] is not null) node["epStatus"] = node["ep_status"]!.DeepClone();
         if (node["volStatus"] is null && node["vol_status"] is not null) node["volStatus"] = node["vol_status"]!.DeepClone();
         return JsonSerializer.SerializeToElement(node);
+    }
+
+    private static JsonNode? NormalizeV0Timestamp(JsonNode? value)
+    {
+        if (value is not JsonValue scalar) return value?.DeepClone();
+        if (scalar.TryGetValue<long>(out var seconds)) return JsonValue.Create(seconds);
+        if (scalar.TryGetValue<double>(out var number) && double.IsFinite(number)) return JsonValue.Create((long)number);
+        if (scalar.TryGetValue<string>(out var text))
+        {
+            if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)) return JsonValue.Create(parsed);
+            if (DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var date))
+                return JsonValue.Create(date.ToUnixTimeSeconds());
+        }
+        return value.DeepClone();
     }
 
     private async Task<JsonElement> BangumiV0Search(IntegrationAccount account, JsonElement input, CancellationToken token)
@@ -194,6 +211,7 @@ internal sealed partial class ViewingIntegrations
             var response = await Request("bangumi.request", account,
                 new Dictionary<string, object?> { ["url"] = url, ["httpMethod"] = "GET" }, token);
             var status = (int)Json.Number(response, "status");
+            if (status is 401 or 403) throw new IntegrationRequestException(2001);
             var body = Json.Text(response, "body");
             if (status == 404 && offset == 0 && body.Contains("not collected", StringComparison.OrdinalIgnoreCase)) break;
             if (status < 200 || status >= 300) throw new InvalidOperationException($"Bangumi 请求失败（{status}）。");

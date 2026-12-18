@@ -166,22 +166,47 @@ public sealed partial class MainWindow
         });
         var enrichment = LoadOptional("tmdb", async optionalToken =>
         {
-            var enriched = await EnrichDetail(detail, server, optionalToken);
-            if (Current())
+            var enriched = await EnrichDetailMetadata(detail, server, optionalToken);
+            if (!Current()) return false;
+            if (enriched.DetailWarning is { } warning)
             {
-                if (enriched.DetailWarning is { } warning)
-                {
-                    AppDiagnostics.Write("debug", warning);
-                    return false;
-                }
-                if (!ReferenceEquals(enriched, detail))
-                {
-                    // Recommendations may finish while TMDB is still fetching.
-                    // Keep their latest result when applying the enriched record.
-                    await Publish(current => enriched with { Similar = current.Similar });
-                }
+                AppDiagnostics.Write("debug", warning);
+                return false;
             }
-            return enriched.DetailWarning is null;
+            if (!ReferenceEquals(enriched, detail))
+            {
+                // Recommendations may finish while TMDB is still fetching.
+                // Keep their latest result when applying the enriched record.
+                var clearCollection = enriched.CollectionId is null;
+                await Publish(current => enriched with
+                {
+                    Similar = current.Similar,
+                    CollectionTitle = clearCollection ? "" : current.CollectionTitle,
+                    MovieCollection = clearCollection ? [] : current.MovieCollection
+                });
+            }
+            // Publish TMDB metadata (including the stills rail) before resolving
+            // the movie collection. A slow server search for collection members
+            // must not hold back or discard the stills that are already ready.
+            if (enriched.Kind == "movie" && enriched.CollectionId is not null && Current())
+            {
+                using var collectionBudget = CancellationTokenSource.CreateLinkedTokenSource(optionalToken);
+                collectionBudget.CancelAfter(TimeSpan.FromSeconds(6));
+                try
+                {
+                    var withCollection = await AttachMovieCollection(enriched, server, collectionBudget.Token);
+                    if (Current() && withCollection.MovieCollection is not null)
+                        await Publish(current => current with
+                        {
+                            CollectionTitle = withCollection.CollectionTitle ?? "",
+                            MovieCollection = withCollection.MovieCollection
+                        });
+                }
+                catch (OperationCanceledException) when (!optionalToken.IsCancellationRequested) { }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex) { AppDiagnostics.Write("debug", "同系列电影加载失败：" + ex.Message); }
+            }
+            return true;
         });
         await Task.WhenAll(recommendations, enrichment);
         trace.Stage("background-finished");

@@ -25,7 +25,7 @@ internal static class MovieCollectionService
                 .ThenBy(part => part.ReleaseDate, StringComparer.Ordinal)
                 .ThenBy(part => part.Id)
                 .ToArray();
-            if (ordered.Length <= 1) return media with { CollectionTitle = collection.Title, MovieCollection = null };
+            if (ordered.Length <= 1) return media with { CollectionTitle = collection.Title, MovieCollection = [] };
             var entries = new List<DemoMovieCollectionEntry>(ordered.Length);
             foreach (var part in ordered)
             {

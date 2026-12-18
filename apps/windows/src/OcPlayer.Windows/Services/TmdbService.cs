@@ -198,6 +198,13 @@ internal sealed class TmdbService
         return response.Data.Clone();
     }
     public Task<JsonElement> Search(string query, string mediaType, int? year, CancellationToken token) => Call("tmdb.search", new { query, mediaType, year }, token);
+    private static readonly TimeSpan LegacyCacheRefreshWait = TimeSpan.FromSeconds(2.5);
+    private static void Observe(Task task)
+    {
+        _ = task.ContinueWith(static completed => _ = completed.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
     private async Task<JsonElement> Entity(string key, CancellationToken token)
     {
         var cacheKey = Settings.Current.Language + ":" + key;
@@ -211,6 +218,11 @@ internal sealed class TmdbService
         if (cached is not null && cached.Version == CacheFormatVersion && now - cached.FetchedAt < ttl) return cached.Data;
         var name = Hash(cacheKey) + ".json";
         var filePath = Path.Combine(_directory, name);
+        // An unexpired pre-upgrade entry still carries a collection id and a
+        // fallback backdrop. Do not hide those rails behind a slow network
+        // refresh: use the old payload while the refresh runs, then keep the
+        // refreshed payload for the next visit.
+        Cached? legacy = cached is { } && now - cached.FetchedAt < ttl ? cached : null;
         if (cached is null)
         {
             var diskCached = await Task.Run(() =>
@@ -221,7 +233,7 @@ internal sealed class TmdbService
                     try
                     {
                         if (JsonSerializer.Deserialize<Cached>(File.ReadAllText(filePath)) is { } loaded
-                            && loaded.Key == cacheKey && loaded.Version == CacheFormatVersion && now - loaded.FetchedAt < ttl)
+                            && loaded.Key == cacheKey && now - loaded.FetchedAt < ttl)
                             return loaded;
                     }
                     catch (Exception ex) when (ex is JsonException or IOException) { }
@@ -231,9 +243,32 @@ internal sealed class TmdbService
             if (diskCached is not null)
             {
                 RememberCache(cacheKey, diskCached, generation);
-                return diskCached.Data;
+                if (diskCached.Version == CacheFormatVersion) return diskCached.Data;
+                legacy = diskCached;
             }
         }
+        // A legacy refresh can outlive the caller's short detail-page budget.
+        // It must not depend on a caller token that may already be disposed;
+        // cache generation still prevents writing after Clear().
+        var refresh = RefreshEntity(cacheKey, key, name, filePath, ttl, generation,
+            legacy is null ? token : CancellationToken.None);
+        if (legacy is null) return await refresh.ConfigureAwait(false);
+        try
+        {
+            return await refresh.WaitAsync(LegacyCacheRefreshWait, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Write("debug", $"TMDB 缓存刷新暂未完成（{key}），先显示旧缓存：{ex.Message}");
+            Observe(refresh);
+            return legacy.Data;
+        }
+    }
+
+    private async Task<JsonElement> RefreshEntity(string cacheKey, string key, string name, string filePath,
+        TimeSpan ttl, long generation, CancellationToken token)
+    {
         var keyLock = AcquireEntityLock(cacheKey);
         try
         {
@@ -242,7 +277,7 @@ internal sealed class TmdbService
             {
                 lock (_cacheGate)
                 {
-                    if (_cache.TryGetValue(cacheKey, out cached)
+                    if (_cache.TryGetValue(cacheKey, out var cached)
                         && cached.Version == CacheFormatVersion && DateTimeOffset.UtcNow - cached.FetchedAt < ttl)
                         return cached.Data;
                 }

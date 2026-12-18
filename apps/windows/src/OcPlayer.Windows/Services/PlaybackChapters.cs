@@ -4,7 +4,7 @@ using OcPlayer.CoreAdapter;
 
 namespace OcPlayer.Windows.Services;
 
-internal sealed record PlaybackChapter(string Name, double StartSeconds, double? EndSeconds, string? ImageTag = null);
+internal sealed record PlaybackChapter(string Name, double StartSeconds, double? EndSeconds, string? ImageTag = null, int ImageIndex = -1);
 
 internal static class PlaybackChapters
 {
@@ -22,9 +22,10 @@ internal static class PlaybackChapters
         token.ThrowIfCancellationRequested();
         if (!response.TryGetProperty("chapters", out var rows) || rows.ValueKind != JsonValueKind.Array)
             throw new InvalidOperationException("服务器返回的章节信息格式不正确。");
-        var starts = new List<(string Name, double Start, string? ImageTag)>();
-        foreach (var row in rows.EnumerateArray())
+        var starts = new List<(string Name, double Start, string? ImageTag, int ImageIndex)>();
+        for (var rawIndex = 0; rawIndex < rows.GetArrayLength(); rawIndex++)
         {
+            var row = rows[rawIndex];
             if (row.ValueKind != JsonValueKind.Object)
                 throw new InvalidOperationException("服务器返回的章节条目格式不正确。");
             var name = Property(row, "Name");
@@ -35,7 +36,7 @@ internal static class PlaybackChapters
             if (!double.IsFinite(start) || start < 0) continue;
             var title = name.ValueKind == JsonValueKind.String ? name.GetString()?.Trim() : null;
             var tag = imageTag.ValueKind == JsonValueKind.String && imageTag.GetString() is { Length: > 0 } value ? value : null;
-            starts.Add((string.IsNullOrWhiteSpace(title) ? $"章节 {starts.Count + 1}" : title, start / 10_000_000, tag));
+            starts.Add((string.IsNullOrWhiteSpace(title) ? $"章节 {starts.Count + 1}" : title, start / 10_000_000, tag, rawIndex));
         }
         return Build(starts);
     }
@@ -43,8 +44,8 @@ internal static class PlaybackChapters
     public static PlaybackChapter[] Demo(double duration)
     {
         if (!double.IsFinite(duration) || duration <= 0) duration = 1440;
-        return Build([("序章", 0, null), ("片头", duration * .06, null), ("正片", duration * .12, null),
-            ("片尾", duration * .88, null), ("下集预告", duration * .96, null)]);
+        return Build([("序章", 0, null, 0), ("片头", duration * .06, null, 1), ("正片", duration * .12, null, 2),
+            ("片尾", duration * .88, null, 3), ("下集预告", duration * .96, null, 4)]);
     }
 
     public static int CurrentIndex(IReadOnlyList<PlaybackChapter> chapters, double position)
@@ -60,11 +61,11 @@ internal static class PlaybackChapters
         return total >= 3600 ? $"{total / 3600}:{total / 60 % 60:00}:{total % 60:00}" : $"{total / 60}:{total % 60:00}";
     }
 
-    private static PlaybackChapter[] Build(IEnumerable<(string Name, double Start, string? ImageTag)> starts)
+    private static PlaybackChapter[] Build(IEnumerable<(string Name, double Start, string? ImageTag, int ImageIndex)> starts)
     {
         var ordered = starts.OrderBy(x => x.Start).ToArray();
         return ordered.Select((chapter, index) => new PlaybackChapter(chapter.Name, chapter.Start,
-            index + 1 < ordered.Length ? ordered[index + 1].Start : null, chapter.ImageTag)).ToArray();
+            index + 1 < ordered.Length ? ordered[index + 1].Start : null, chapter.ImageTag, chapter.ImageIndex)).ToArray();
     }
 
     private static JsonElement Property(JsonElement value, string name)

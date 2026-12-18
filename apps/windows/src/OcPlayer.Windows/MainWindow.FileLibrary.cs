@@ -131,6 +131,9 @@ public sealed partial class MainWindow
             ClearDetailPages(); Navigate(seasonId is null ? "detail" : _model.Route);
             if (detail.Kind == "movie" && detail.CollectionId is not null)
             {
+                // Navigate cancels the load token used for Detail above; start
+                // the background collection lookup under the new detail page.
+                (token, generation) = BeginLoad();
                 var enriched = await AttachMovieCollection(detail, server: null, token);
                 if (generation != _loadGeneration || _closing || _model.SelectedMedia.Id != detail.Id) return;
                 if (!ReferenceEquals(enriched, detail)) UpdateDetail(enriched);
