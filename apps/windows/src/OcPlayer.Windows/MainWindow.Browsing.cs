@@ -51,9 +51,16 @@ public sealed partial class MainWindow
         };
     }
     private void FileLibraryChanged() => DispatcherQueue.TryEnqueue(() => _fileSnapshot = null);
-    private static async Task<Preview.DemoMedia> EnrichDetail(Preview.DemoMedia media, MediaServer server, CancellationToken token)
+    private async Task<Preview.DemoMedia> EnrichDetail(Preview.DemoMedia media, MediaServer server, CancellationToken token)
     {
-        try { return await App.Core!.Tmdb.Enrich(media, server.Profile.Id, token); }
+        try
+        {
+            var enriched = await App.Core!.Tmdb.Enrich(media, server.Profile.Id, token);
+            using var collectionBudget = CancellationTokenSource.CreateLinkedTokenSource(token);
+            collectionBudget.CancelAfter(TimeSpan.FromSeconds(5));
+            try { return await AttachMovieCollection(enriched, server, collectionBudget.Token); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { return enriched; }
+        }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) { return media with { DetailWarning = "TMDB 补全失败，已保留服务器资料：" + ex.Message }; }
     }

@@ -29,9 +29,12 @@ internal sealed partial class ViewingIntegrations
 
     public ViewingIntegrations(OcpCoreClient core, string resource)
         : this(core.CallJSONAsync, resource) { }
-    internal ViewingIntegrations(Func<string, string, CancellationToken, Task<OcpResponse>> call, string resource)
+    internal ViewingIntegrations(Func<string, string, CancellationToken, Task<OcpResponse>> call, string resource,
+        TimeSpan? bangumiPrimaryCooldown = null, TimeProvider? timeProvider = null)
     {
         _call = call; _resource = resource;
+        _bangumiPrimaryCooldown = bangumiPrimaryCooldown ?? TimeSpan.FromSeconds(60);
+        _timeProvider = timeProvider ?? TimeProvider.System;
         Bangumi = Read("bangumi"); MoviePilot = Read("moviepilot"); InitializePreferences();
     }
     private IntegrationAccount? Read(string key)

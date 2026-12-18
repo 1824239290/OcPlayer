@@ -31,12 +31,14 @@
     <Compile Include="..\..\src\OcPlayer.Windows\Services\ImageDiskCache.cs" Link="ImageDiskCache.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\AppDiagnostics.cs" Link="AppDiagnostics.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\TmdbService.cs" Link="TmdbService.cs" />
+    <Compile Include="..\..\src\OcPlayer.Windows\Services\MovieCollectionService.cs" Link="MovieCollectionService.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\IntegrationPersistence.cs" Link="IntegrationPersistence.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\MoviePilotPolicies.cs" Link="MoviePilotPolicies.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\ViewingAnalytics.cs" Link="ViewingAnalytics.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\Danmaku*.cs" Link="%(Filename)%(Extension)" />
     <Compile Include="..\Fixtures\DanmakuFixture.cs" Link="DanmakuFixture.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\ViewingIntegrations.cs" Link="ViewingIntegrations.cs" />
+    <Compile Include="..\..\src\OcPlayer.Windows\Services\BangumiV0Fallback.cs" Link="BangumiV0Fallback.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\BangumiOAuth.cs" Link="BangumiOAuth.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\BangumiOAuthBrowser.cs" Link="BangumiOAuthBrowser.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\ViewingHistory.cs" Link="ViewingHistory.cs" />

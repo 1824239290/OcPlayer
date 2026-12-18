@@ -15,7 +15,8 @@ namespace OcPlayer.Windows.Features;
 internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayout, Action<string> navigate, Action<DemoMedia> open,
     Action<DemoMedia> play, Action<bool> themeChanged, Action<DemoMedia, bool>? markWatched = null,
     Action<DemoMedia, DemoEpisode, bool>? markEpisodeWatched = null, Action? loadMore = null, Action? retryLibrary = null,
-    Action? refreshHome = null, Action? configureHome = null, Action? retrySeason = null)
+    Action? refreshHome = null, Action? configureHome = null, Action? retrySeason = null,
+    Action<DemoMedia, double>? playFrom = null)
 {
     private UIElement Libraries(MediaLibrary[]? supplied = null)
     {
@@ -291,6 +292,44 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         {
             page.Children.Add(picker);
         }
+        var moviePicker = new DetailRegion();
+        if (media.Kind == "movie") page.Children.Add(moviePicker);
+        var chapterRegion = new DetailRegion();
+        if (media.Kind == "movie") page.Children.Add(chapterRegion);
+        CancellationTokenSource? chapterLoad = null;
+        var chapterOwner = "";
+        void LoadChapters(DemoMedia current)
+        {
+            chapterLoad?.Cancel(); chapterLoad?.Dispose(); chapterLoad = null;
+            chapterOwner = current.Id;
+            chapterRegion.Visibility = Visibility.Collapsed;
+            if (App.DemoMode || current.Kind != "movie" || current.SourceUri is not null
+                || current.FileSourceId is not null || App.Core?.Server is not { } server) return;
+            var request = new CancellationTokenSource();
+            chapterLoad = request;
+            var token = request.Token;
+            _ = Run();
+            async Task Run()
+            {
+                try
+                {
+                    var chapters = await PlaybackChapters.LoadAsync(server, current.Id, token);
+                    if (token.IsCancellationRequested || chapterOwner != current.Id) return;
+                    if (chapters.Length == 0) { chapterRegion.Visibility = Visibility.Collapsed; return; }
+                    chapterRegion.Set(new DetailSequence<PlaybackChapter>(chapters), () => ChapterRail(current, chapters, server));
+                    chapterRegion.Visibility = Visibility.Visible;
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    if (!token.IsCancellationRequested && chapterOwner == current.Id)
+                    {
+                        AppDiagnostics.Write("debug", "详情章节加载失败：" + ex.Message);
+                        chapterRegion.Visibility = Visibility.Collapsed;
+                    }
+                }
+            }
+        }
         var association = new DetailRegion();
         if(!model.DemoMode && model.BangumiEnabled && media.Kind=="series") page.Children.Add(association);
         if(model.DemoMode&&model.BangumiEnabled&&media.Kind=="series")
@@ -324,6 +363,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         if (model.DemoMode) foreach(var (heading,fields) in new[]{("视频",new[]{"分辨率          1920 × 1080 · 16:9","编码              H264 · High","码率              1.7 Mbps","帧率              23.976 fps","动态范围      SDR","位深              8 bit"}),("音频",new[]{"音轨              日语 · AAC · stereo (2ch) · 48 kHz"}),("文件",new[]{"容器              MP4","大小              364.8 MB",$"时长              {(int)(media.DurationSeconds/60)} 分钟"})}){var block=Stack(10);block.Children.Add(Text(heading,13,true));foreach(var field in fields)block.Children.Add(Muted(field,12));page.Children.Add(Panel(block,new Thickness(18)));}
         else page.Children.Add(fileInfo);
         var members = new DetailRegion(); if (media.Kind == "boxSet") page.Children.Add(members);
+        var stillsRegion = new DetailRegion(); page.Children.Add(stillsRegion);
         var similarRegion = new DetailRegion(); page.Children.Add(similarRegion);
         var scroll=pageLayout.Scroll(page, new Thickness(52,20,52,48));
         var layout = new DetailPageView(media.Id, media.Kind) { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
@@ -333,6 +373,17 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         {
             media = updated;
             if (media.Kind == "series") picker.Set(PickerKey(media), () => CreateEpisodePicker(media, true, () => { picker.UpdateKey(PickerKey(media)); UpdateSynopsis(); UpdateFileInfo(); }));
+            if (media.Kind == "movie")
+            {
+                moviePicker.Set(PickerKey(media, true), () => CreateMoviePicker(media, isWatched =>
+                {
+                    if (!model.DemoMode && markWatched is not null) { markWatched(media, isWatched); return; }
+                    if (isWatched) model.Watched.Add(media.Id); else model.Watched.Remove(media.Id);
+                    model.SelectedMedia = model.SelectedMedia with { Progress = isWatched ? 100 : 0, Played = isWatched };
+                    navigate("detail-info");
+                }, expanded: true));
+                if (chapterOwner != media.Id) LoadChapters(media);
+            }
             UpdateSynopsis();
             if (!model.DemoMode) UpdateFileInfo();
             if (!model.DemoMode && model.BangumiEnabled && media.Kind == "series")
@@ -340,6 +391,9 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
             castRegion.Visibility = media.Cast is { Length: > 0 } ? Visibility.Visible : Visibility.Collapsed;
             if (media.Cast is { Length: > 0 }) castRegion.Set(new DetailSequence<DemoPerson>(media.Cast), Cast);
             if (media.Kind == "boxSet") members.Set((media.MemberCount, CardKeys(media.Members ?? [])), () => CollectionMembers(media));
+            var stills = (media.Stills ?? []).Where(url => !string.IsNullOrWhiteSpace(url)).Distinct(StringComparer.Ordinal).ToArray();
+            stillsRegion.Visibility = stills.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (stills.Length > 0) stillsRegion.Set(new DetailSequence<string>(stills), () => StillsRail(stills));
             var recommendations = (model.DemoMode ? model.Catalog.Where(x=>x.Id!=media.Id).Take(8) : media.Similar ?? []).ToArray();
             similarRegion.Visibility = recommendations.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             if (recommendations.Length > 0) similarRegion.Set(CardKeys(recommendations), () =>
@@ -353,9 +407,13 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
     }
 
     private object PickerKey(DemoMedia media, bool featureFilm = false) => featureFilm
-        ? (object)(media.Title, media.StillPath, media.Backdrop, media.Description, media.Progress, media.Played, media.DurationSeconds, media.MemberCount)
+        ? (object)(media.Title, media.StillPath, media.Backdrop, media.Description, media.Progress, media.Played, media.DurationSeconds, media.MemberCount, MovieCollectionKey(media))
         : (media.SelectedSeasonId, model.SelectedEpisode, new DetailSequence<DemoSeason>(media.Seasons ?? []), new DetailSequence<DemoEpisode>(media.Episodes ?? []),
             model.EpisodesDescending, model.EpisodesLoading, model.EpisodeError);
+
+    private static string MovieCollectionKey(DemoMedia media) => media.MovieCollection is not { Length: > 0 } entries ? ""
+        : string.Join("\u001e", entries.Select(entry =>
+            $"{entry.TmdbId}|{entry.Title}|{entry.Overview}|{entry.Year}|{entry.Artwork}|{entry.Item?.Id}|{entry.Item?.Progress}|{entry.Item?.Played}"));
 
     private static DetailSequence<(string, string, string, string)> CardKeys(IEnumerable<DemoMedia> items) =>
         new(items.Select(x => (x.Id, x.Title, x.Subtitle, x.PosterPath)));
@@ -395,8 +453,10 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
     public UIElement Settings()=>new DemoSettings(model,pageLayout,navigate,themeChanged).Hub();
     public UIElement SettingsSubpage(string name)=>new DemoSettings(model,pageLayout,navigate,themeChanged).Subpage(name);
 
-    private UIElement CreateMoviePicker(DemoMedia media, Action<bool> toggleWatched)
+    private UIElement CreateMoviePicker(DemoMedia media, Action<bool> toggleWatched, bool expanded = false)
     {
+        if (media.MovieCollection is { Length: > 1 })
+            return new MovieCollectionRail(media, expanded, open, play);
         var heading = Text("选集", 14, true);
         heading.TextWrapping = TextWrapping.NoWrap;
         heading.VerticalAlignment = VerticalAlignment.Center;
@@ -407,7 +467,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         var feature = new DemoEpisode(1, media.Title, artwork, true, media.Id, 1,
             media.PlaybackProgress(1, model.DemoMode), media.DurationSeconds, media.IsPlayed, media.Description);
         return new EpisodePicker(heading, [feature], 1, static _ => { }, _ => play(model.SelectedMedia),
-            (_, isWatched) => toggleWatched(isWatched), expanded: false, featureFilm: true);
+            (_, isWatched) => toggleWatched(isWatched), expanded: expanded, featureFilm: true);
     }
 
     private UIElement CreateEpisodePicker(DemoMedia media, bool expanded, Action? changed = null)

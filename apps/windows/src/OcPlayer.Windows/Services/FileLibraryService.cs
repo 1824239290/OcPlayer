@@ -314,6 +314,17 @@ internal sealed class FileLibraryService : IDisposable
         var poster = Image(Json.Text(m, "poster_path") is { Length: > 0 } p ? p : item.SeriesPosterPath, "w500");
         var backdrop = Image(Json.Text(m, "backdrop_path") is { Length: > 0 } b ? b : item.SeriesBackdropPath);
         var cast = Json.Get(m, "cast");
+        var stills = new List<string>();
+        var backdropPaths = Json.Get(m, "backdrops");
+        if (backdropPaths.ValueKind == JsonValueKind.Array)
+            foreach (var path in backdropPaths.EnumerateArray())
+                if (path.ValueKind == JsonValueKind.String && path.GetString() is { Length: > 0 } value)
+                    stills.Add(Image(value, "w780"));
+        if (stills.Count == 0 && Json.Text(m, "backdrop_path") is { Length: > 0 } singleBackdrop)
+            stills.Add(Image(singleBackdrop, "w1280"));
+        var collectionId = (long)Json.Number(m, "collection_id");
+        if (collectionId <= 0 && Json.Get(m, "belongs_to_collection") is { ValueKind: JsonValueKind.Object } belongs)
+            collectionId = (long)Json.Number(belongs, "id");
         return new(item.ItemId, item.Kind == "season" ? SeasonTitle(item) : item.Title, Json.First(m, "original_title", "original_name"), item.Year?.ToString() ?? "",
             category, poster, Json.Text(m, "overview"), percent,
             item.EpisodeNumber is { } n ? $"S{item.SeasonNumber}E{n}" : null,
@@ -323,7 +334,9 @@ internal sealed class FileLibraryService : IDisposable
             SeriesId: item.SeriesId, SeasonId: item.Kind == "episode" ? item.ParentId : null, SeasonNumber: item.SeasonNumber, EpisodeNumber: item.EpisodeNumber,
             Played: progress is { Played: true } or { Completed: true }, CommunityRating: Json.Number(m, "vote_average") is > 0 and var rating ? rating : null,
             SeriesTitle: item.SeriesTitle, TmdbId: Json.Number(m, "id") is > 0 and var id ? (long)id : null,
-            FileSourceId: item.SourceId, FileLibraryId: item.LibraryId, MatchStatus: item.MatchStatus);
+            FileSourceId: item.SourceId, FileLibraryId: item.LibraryId, MatchStatus: item.MatchStatus,
+            Stills: stills.Where(url => url.Length > 0).Distinct(StringComparer.Ordinal).ToArray(),
+            CollectionId: collectionId > 0 ? collectionId : null);
     }
     private static string SeasonTitle(FileLibraryItem item) => item.Title.StartsWith("Season ") && item.SeasonNumber is { } n ? n == 0 ? "特别篇" : $"第 {n} 季" : item.Title;
     private sealed class PlaybackLease(OcpCoreClient core, string id) : IDisposable

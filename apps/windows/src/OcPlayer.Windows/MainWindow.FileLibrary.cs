@@ -129,6 +129,12 @@ public sealed partial class MainWindow
             if (generation != _loadGeneration || _closing) return;
             _model.SelectedMedia = detail; _model.SelectedEpisode = detail.InitialEpisodeNumber;
             ClearDetailPages(); Navigate(seasonId is null ? "detail" : _model.Route);
+            if (detail.Kind == "movie" && detail.CollectionId is not null)
+            {
+                var enriched = await AttachMovieCollection(detail, server: null, token);
+                if (generation != _loadGeneration || _closing || _model.SelectedMedia.Id != detail.Id) return;
+                if (!ReferenceEquals(enriched, detail)) UpdateDetail(enriched);
+            }
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { Notify("无法加载文件详情：" + ex.Message); }
@@ -157,7 +163,7 @@ public sealed partial class MainWindow
         if (_model.SelectedMedia.Episodes?.Any(x => x.Number == episode) == true) _model.SelectedEpisode = episode;
         RefreshPlaybackPage(_model.Route);
     }
-    private async Task PrepareFilePlayback(DemoMedia media, int episode, bool retry = false)
+    private async Task PrepareFilePlayback(DemoMedia media, int episode, bool retry = false, double? startOverride = null)
     {
         _afterPlayback?.Cancel();
         var resume = retry ? _player?.PositionSeconds ?? 0 : 0;
@@ -186,7 +192,8 @@ public sealed partial class MainWindow
             }
             source = await files.Resolve(media, episode, assetId, token);
             token.ThrowIfCancellationRequested(); if (_player != observed || _closing) return;
-            if (retry && resume > 0) source = source with { ResumeSeconds = resume };
+            if (startOverride is { } start) source = source with { ResumeSeconds = start };
+            else if (retry && resume > 0) source = source with { ResumeSeconds = resume };
             if (media.Episodes?.FirstOrDefault(x => x.Number == episode) is { } selected)
                 media = media with { EpisodeLabel = $"S{selected.SeasonNumber}E{episode}", EpisodeNumber = episode, SeasonNumber = selected.SeasonNumber, DurationSeconds = selected.DurationSeconds };
             _playingMedia = media; _playingEpisode = episode; _playingSource = source;

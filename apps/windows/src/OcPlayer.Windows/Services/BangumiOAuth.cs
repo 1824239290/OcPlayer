@@ -148,11 +148,11 @@ internal sealed partial class ViewingIntegrations
         lock (_bangumiGate) { CheckBangumi(revision, token); account = RequireAccount(Bangumi, "Bangumi"); }
         if (account.OAuthGateway is not null) account = await RefreshBangumi(revision, account, false, token);
         JsonElement result;
-        try { result = await Request("bangumi." + method, account, args, token); }
+        try { result = await BangumiReadRequest(method, args, account, token); }
         catch (IntegrationRequestException ex) when (ex.Code == 2001 && account.OAuthGateway is not null)
         {
             account = await RefreshBangumi(revision, account, true, token);
-            result = await Request("bangumi." + method, account, args, token);
+            result = await BangumiReadRequest(method, args, account, token);
         }
         lock (_bangumiGate) CheckBangumi(revision, token);
         return result;

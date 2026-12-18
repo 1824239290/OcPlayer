@@ -4,7 +4,7 @@ using OcPlayer.CoreAdapter;
 
 namespace OcPlayer.Windows.Services;
 
-internal sealed record PlaybackChapter(string Name, double StartSeconds, double? EndSeconds);
+internal sealed record PlaybackChapter(string Name, double StartSeconds, double? EndSeconds, string? ImageTag = null);
 
 internal static class PlaybackChapters
 {
@@ -13,22 +13,29 @@ internal static class PlaybackChapters
         var profile = report.Profile.Deserialize<ServerProfile>(MediaServer.JsonOptions)
             ?? throw new InvalidOperationException("无法读取当前片源的服务器信息。");
         var server = new MediaServer(core, profile);
-        var response = await server.Request("browse.chapters", new { itemId = report.ItemId }, token);
+        return await LoadAsync(server, report.ItemId, token);
+    }
+
+    public static async Task<PlaybackChapter[]> LoadAsync(MediaServer server, string itemId, CancellationToken token)
+    {
+        var response = await server.Request("browse.chapters", new { itemId }, token);
         token.ThrowIfCancellationRequested();
         if (!response.TryGetProperty("chapters", out var rows) || rows.ValueKind != JsonValueKind.Array)
             throw new InvalidOperationException("服务器返回的章节信息格式不正确。");
-        var starts = new List<(string Name, double Start)>();
+        var starts = new List<(string Name, double Start, string? ImageTag)>();
         foreach (var row in rows.EnumerateArray())
         {
             if (row.ValueKind != JsonValueKind.Object)
                 throw new InvalidOperationException("服务器返回的章节条目格式不正确。");
             var name = Property(row, "Name");
             var ticks = Property(row, "StartPositionTicks");
+            var imageTag = Property(row, "ImageTag");
             var start = ticks.ValueKind == JsonValueKind.Number && ticks.TryGetDouble(out var number) ? number
                 : ticks.ValueKind == JsonValueKind.String && double.TryParse(ticks.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out number) ? number : 0;
             if (!double.IsFinite(start) || start < 0) continue;
             var title = name.ValueKind == JsonValueKind.String ? name.GetString()?.Trim() : null;
-            starts.Add((string.IsNullOrWhiteSpace(title) ? $"章节 {starts.Count + 1}" : title, start / 10_000_000));
+            var tag = imageTag.ValueKind == JsonValueKind.String && imageTag.GetString() is { Length: > 0 } value ? value : null;
+            starts.Add((string.IsNullOrWhiteSpace(title) ? $"章节 {starts.Count + 1}" : title, start / 10_000_000, tag));
         }
         return Build(starts);
     }
@@ -36,8 +43,8 @@ internal static class PlaybackChapters
     public static PlaybackChapter[] Demo(double duration)
     {
         if (!double.IsFinite(duration) || duration <= 0) duration = 1440;
-        return Build([("序章", 0), ("片头", duration * .06), ("正片", duration * .12),
-            ("片尾", duration * .88), ("下集预告", duration * .96)]);
+        return Build([("序章", 0, null), ("片头", duration * .06, null), ("正片", duration * .12, null),
+            ("片尾", duration * .88, null), ("下集预告", duration * .96, null)]);
     }
 
     public static int CurrentIndex(IReadOnlyList<PlaybackChapter> chapters, double position)
@@ -47,11 +54,17 @@ internal static class PlaybackChapters
         return -1;
     }
 
-    private static PlaybackChapter[] Build(IEnumerable<(string Name, double Start)> starts)
+    public static string TimeLabel(double seconds)
+    {
+        var total = Math.Max(0, (int)Math.Floor(seconds));
+        return total >= 3600 ? $"{total / 3600}:{total / 60 % 60:00}:{total % 60:00}" : $"{total / 60}:{total % 60:00}";
+    }
+
+    private static PlaybackChapter[] Build(IEnumerable<(string Name, double Start, string? ImageTag)> starts)
     {
         var ordered = starts.OrderBy(x => x.Start).ToArray();
         return ordered.Select((chapter, index) => new PlaybackChapter(chapter.Name, chapter.Start,
-            index + 1 < ordered.Length ? ordered[index + 1].Start : null)).ToArray();
+            index + 1 < ordered.Length ? ordered[index + 1].Start : null, chapter.ImageTag)).ToArray();
     }
 
     private static JsonElement Property(JsonElement value, string name)

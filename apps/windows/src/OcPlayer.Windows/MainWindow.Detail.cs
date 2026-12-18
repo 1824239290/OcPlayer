@@ -100,6 +100,14 @@ public sealed partial class MainWindow
     private void UpdateDetail(DemoMedia media, int? selectedEpisode = null)
     {
         var previous = _model.SelectedMedia;
+        if (previous.Id == media.Id)
+            media = media with
+            {
+                Stills = media.Stills ?? previous.Stills,
+                CollectionId = media.CollectionId ?? previous.CollectionId,
+                CollectionTitle = media.CollectionTitle ?? previous.CollectionTitle,
+                MovieCollection = media.MovieCollection ?? previous.MovieCollection
+            };
         var selectedNumber = selectedEpisode ?? _model.SelectedEpisode;
         if (media.Progress >= 100) _model.Watched.Add(media.Id);
         _model.SelectedMedia = media with { DetailWarning = null };
@@ -177,5 +185,11 @@ public sealed partial class MainWindow
         });
         await Task.WhenAll(recommendations, enrichment);
         trace.Stage("background-finished");
+    }
+
+    private Task<DemoMedia> AttachMovieCollection(DemoMedia media, MediaServer? server, CancellationToken token)
+    {
+        if (App.DemoMode || App.Core is not { } core) return Task.FromResult(media);
+        return MovieCollectionService.AttachAsync(media, core.Tmdb, server, core.FileLibrary, token);
     }
 }
