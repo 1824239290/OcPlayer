@@ -99,7 +99,7 @@ public sealed partial class MainWindow : Window
             await LoadNavigationAvatar();
         };
         _pages = new DemoPages(_model, _pageLayout, Navigate, OpenDetail, Play, SetTheme, ToggleWatched, SetEpisodeWatched,
-            () => LoadLibrary(true), () => LoadLibrary(), () => LoadHome(), () => Navigate("settings:首页栏目"), () => LoadSeason(_model.PendingSeasonId ?? _model.SelectedMedia.SelectedSeasonId ?? ""));
+            () => LoadLibrary(true), () => LoadLibrary(), () => LoadHome(), () => Navigate("settings:首页栏目"), () => LoadSeason(_model.PendingSeasonId ?? _model.SelectedMedia.SelectedSeasonId ?? ""), PlayFrom);
         _integrationPages = new IntegrationPages(_pageLayout, Navigate, OpenDetail, activate: Activate);
         _integrationPages.HeaderChanged += () => { if (_model.Route.StartsWith("viewing:")) ApplyIntegrationHeader(); };
         Closed += (_, _) =>

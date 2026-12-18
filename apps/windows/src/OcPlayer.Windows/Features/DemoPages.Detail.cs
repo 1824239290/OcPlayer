@@ -1,10 +1,15 @@
 using System.Text.Json;
+using Microsoft.UI;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using OcPlayer.Windows.Controls;
 using OcPlayer.Windows.Preview;
 using OcPlayer.Windows.Services;
 using static OcPlayer.Windows.Controls.DemoUi;
+using Windows.UI;
 
 namespace OcPlayer.Windows.Features;
 
@@ -173,4 +178,87 @@ internal sealed partial class DemoPages
     private static string J(JsonElement value, string name, string fallback = "") => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var field) && field.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) ? field.ToString() : fallback;
     private static double N(JsonElement value, string name) => double.TryParse(J(value, name), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : 0;
     private static string Bitrate(double value) => value <= 0 ? "未知" : value >= 1000000 ? $"{value / 1000000:0.##} Mbps" : $"{value / 1000:0.#} kbps";
+
+    private UIElement StillsRail(string[] stills)
+    {
+        var section = Stack(10);
+        section.Children.Add(Text("剧照", 16, true));
+        var cards = Row(16);
+        foreach (var url in stills)
+        {
+            var card = new Border
+            {
+                Width = 288, Height = 162, CornerRadius = new CornerRadius(8),
+                Background = new SolidColorBrush(Color.FromArgb(25, 128, 128, 128)),
+                Child = Image(url, decodePixelWidth: 576)
+            };
+            AutomationProperties.SetName(card, "剧照");
+            cards.Children.Add(card);
+        }
+        section.Children.Add(new HorizontalMediaRail(cards, "剧照"));
+        return section;
+    }
+
+    private UIElement ChapterRail(DemoMedia media, PlaybackChapter[] chapters, MediaServer server)
+    {
+        var section = Stack(10);
+        section.Children.Add(Text("章节", 16, true));
+        var cards = Row(12);
+        for (var index = 0; index < chapters.Length; index++)
+        {
+            var chapter = chapters[index];
+            var width = 210d;
+            var height = width * 9 / 16;
+            var thumbnail = server.ChapterImage(media.Id, chapter.ImageIndex >= 0 ? chapter.ImageIndex : index, chapter.ImageTag, 400);
+            if (thumbnail.Length == 0)
+                thumbnail = FirstNonEmpty(media.DetailArtwork, media.BackdropArtwork, media.StillArtwork, media.Artwork);
+            var picture = new Grid { Width = width, Height = height };
+            if (thumbnail.Length > 0) picture.Children.Add(Image(thumbnail, decodePixelWidth: (int)Math.Ceiling(width * 2)));
+            var gradient = new LinearGradientBrush
+            {
+                StartPoint = new global::Windows.Foundation.Point(0, 1),
+                EndPoint = new global::Windows.Foundation.Point(0, 0)
+            };
+            gradient.GradientStops.Add(new GradientStop { Color = Color.FromArgb(205, 0, 0, 0), Offset = 0 });
+            gradient.GradientStops.Add(new GradientStop { Color = Color.FromArgb(60, 0, 0, 0), Offset = .55 });
+            gradient.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0, 0, 0, 0), Offset = 1 });
+            picture.Children.Add(new Border { Background = gradient });
+            var caption = Stack(2);
+            caption.VerticalAlignment = VerticalAlignment.Bottom;
+            caption.Margin = new Thickness(10, 0, 10, 9);
+            var name = new TextBlock
+            {
+                Text = chapter.Name, FontSize = 12, FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Colors.White), MaxLines = 1,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            var time = new TextBlock
+            {
+                Text = PlaybackChapters.TimeLabel(chapter.StartSeconds), FontSize = 10,
+                Foreground = new SolidColorBrush(Color.FromArgb(204, 255, 255, 255))
+            };
+            caption.Children.Add(name);
+            caption.Children.Add(time);
+            picture.Children.Add(caption);
+            var frame = new Border { Width = width, Height = height, CornerRadius = new CornerRadius(8), Child = picture };
+            var button = new Button
+            {
+                Content = frame, Padding = new Thickness(0), BorderThickness = new Thickness(0),
+                Background = new SolidColorBrush(Colors.Transparent),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch
+            };
+            KeepCardBackgroundTransparent(button);
+            HoverScaleEffect.Attach(button);
+            var start = chapter.StartSeconds;
+            button.Click += (_, _) => { if (playFrom is not null) playFrom(model.SelectedMedia, start); else play(model.SelectedMedia); };
+            AutomationProperties.SetName(button, $"{chapter.Name}，{PlaybackChapters.TimeLabel(start)}");
+            ToolTipService.SetToolTip(button, $"从 {PlaybackChapters.TimeLabel(start)} 开始播放：{chapter.Name}");
+            cards.Children.Add(button);
+        }
+        section.Children.Add(new HorizontalMediaRail(cards, "章节"));
+        return section;
+    }
+
+    private static string FirstNonEmpty(params string[] values) =>
+        values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? "";
 }

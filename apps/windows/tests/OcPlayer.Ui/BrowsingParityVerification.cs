@@ -136,6 +136,34 @@ public sealed partial class MainWindow
                 Check(movieCard.IsSelected && Texts().Contains("选集"), "movie detail renders a selected feature-film episode picker");
                 Check(Math.Abs(cardPos.X - captionPos.X) <= 8 && Math.Abs(cardPos.X - playPos.X) <= 24 && cardPos.Y < captionPos.Y,
                     $"movie episode card aligns on the left directly above its caption (play={playPos.X:0.0}, card={cardPos.X:0.0},{cardPos.Y:0.0}, caption={captionPos.X:0.0},{captionPos.Y:0.0})");
+                var collectionBase = movie with
+                {
+                    Id = "parity-collection-movie", Title = "Parity Collection One", TmdbId = 9001,
+                    CollectionId = 9000, CollectionTitle = "Parity Series",
+                    Stills = ["https://example.invalid/still-a.jpg", "https://example.invalid/still-b.jpg"]
+                };
+                var collectionMovie = collectionBase with
+                {
+                    MovieCollection =
+                    [
+                        new DemoMovieCollectionEntry(9001, "Parity Collection One", "Overview one", 2020, "", collectionBase),
+                        new DemoMovieCollectionEntry(9002, "Parity Collection Two", "Overview two", 2021, "", null)
+                    ]
+                };
+                _model.SelectedMedia = collectionMovie; await Refresh("detail");
+                Check(Texts().Contains("Parity Series") && Texts().Contains("共 2 部"),
+                    "movie detail replaces the single feature card with the TMDB collection rail title and count");
+                Check(Walk(PageHost).OfType<Button>().Any(x => !x.IsEnabled
+                    && Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(x).Contains("未入库", StringComparison.Ordinal)),
+                    "movie collection keeps an unowned member as a disabled unowned placeholder card");
+                await Refresh("detail-info");
+                Check(Texts().Contains("剧照")
+                    && Walk(PageHost).OfType<Border>().Count(x => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(x) == "剧照") == 2,
+                    "movie detail second page renders every landscape still in the stills rail");
+                Check(Walk(PageHost).OfType<Button>().Any(x => !x.IsEnabled
+                    && Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(x).Contains("未入库", StringComparison.Ordinal)),
+                    "movie detail second page also renders the collection rail with its placeholder");
+                _model.SelectedMedia = movie; await Refresh("detail");
                 _model.ThemeMode = "system"; SetTheme(false); await Task.Delay(100); Check(Root.RequestedTheme == ElementTheme.Default, "follow-system theme returns to platform default");
                 var settings = new StackPanel(); new RuntimeSettingsPages(_model, Navigate, SetTheme).Build("播放", settings);
                 Check(settings.Children.Count > 4, "real playback settings page builds all sections without an account");

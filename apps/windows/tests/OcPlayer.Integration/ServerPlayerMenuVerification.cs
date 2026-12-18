@@ -36,6 +36,18 @@ internal static partial class Program
             && PlaybackChapters.CurrentIndex(chapters, 29.99) == 0 && PlaybackChapters.CurrentIndex(chapters, 30) == 1
             && PlaybackChapters.CurrentIndex(chapters, -1) == -1,
             "chapter boundaries and current-chapter transitions follow actual media positions");
+        Assert(chapters.Select(x => x.ImageTag).SequenceEqual(new string?[] { null, "mid-tag", "tail-tag" })
+            && chapters.Select(x => x.ImageIndex).SequenceEqual(new[] { 1, 2, 0 })
+            && PlaybackChapters.TimeLabel(62) == "1:02" && PlaybackChapters.TimeLabel(3600.5) == "1:00:00",
+            "chapter parsing preserves ImageTag and the raw server index while formatting media-relative start times");
+        var chapterServer = new MediaServer(core, profile);
+        var chapterImage = chapterServer.ChapterImage("item", chapters[1].ImageIndex, chapters[1].ImageTag, 400);
+        Assert(chapterImage.Contains("/proxy/api/Items/item/Images/Chapter/2?", StringComparison.Ordinal)
+            && chapterImage.Contains("tag=mid-tag", StringComparison.Ordinal)
+            && chapterImage.Contains("maxWidth=400", StringComparison.Ordinal)
+            && chapterImage.Contains("api_key=" + ServerPlayerMenuFixture.Token, StringComparison.Ordinal)
+            && chapterServer.ChapterImage("item", 1, null, 400).Length == 0,
+            "chapter image URLs carry the raw server chapter index, image tag and authentication; untagged chapters fall back");
         fixture.FailChapters = true;
         try { await PlaybackChapters.LoadAsync(core, report, default); Assert(false, "chapter HTTP failures must not appear as an empty list"); }
         catch (ServerConnectionException) { Assert(true, "chapter HTTP failures remain retryable errors rather than empty chapter lists"); }
@@ -152,7 +164,10 @@ internal static partial class Program
                     {
                         await Send(stream, FailChapters ? 403 : 200, JsonSerializer.SerializeToUtf8Bytes(new
                         {
-                            Chapters = new object[] { new { Name = "片尾", StartPositionTicks = 900000000L }, new { Name = " 开始 ", StartPositionTicks = 0L }, new { StartPositionTicks = 300000000L } }
+                            Chapters = new object[] {
+                                new { Name = "片尾", StartPositionTicks = 900000000L, ImageTag = "tail-tag" },
+                                new { Name = " 开始 ", StartPositionTicks = 0L },
+                                new { StartPositionTicks = 300000000L, ImageTag = "mid-tag" } }
                         }));
                     }
                     else if (path == "/proxy/api/Items")

@@ -100,6 +100,14 @@ public sealed partial class MainWindow
     private void UpdateDetail(DemoMedia media, int? selectedEpisode = null)
     {
         var previous = _model.SelectedMedia;
+        if (previous.Id == media.Id)
+            media = media with
+            {
+                Stills = media.Stills ?? previous.Stills,
+                CollectionId = media.CollectionId ?? previous.CollectionId,
+                CollectionTitle = media.CollectionTitle ?? previous.CollectionTitle,
+                MovieCollection = media.MovieCollection ?? previous.MovieCollection
+            };
         var selectedNumber = selectedEpisode ?? _model.SelectedEpisode;
         if (media.Progress >= 100) _model.Watched.Add(media.Id);
         _model.SelectedMedia = media with { DetailWarning = null };
@@ -158,24 +166,55 @@ public sealed partial class MainWindow
         });
         var enrichment = LoadOptional("tmdb", async optionalToken =>
         {
-            var enriched = await EnrichDetail(detail, server, optionalToken);
-            if (Current())
+            var enriched = await EnrichDetailMetadata(detail, server, optionalToken);
+            if (!Current()) return false;
+            if (enriched.DetailWarning is { } warning)
             {
-                if (enriched.DetailWarning is { } warning)
-                {
-                    AppDiagnostics.Write("debug", warning);
-                    return false;
-                }
-                if (!ReferenceEquals(enriched, detail))
-                {
-                    // Recommendations may finish while TMDB is still fetching.
-                    // Keep their latest result when applying the enriched record.
-                    await Publish(current => enriched with { Similar = current.Similar });
-                }
+                AppDiagnostics.Write("debug", warning);
+                return false;
             }
-            return enriched.DetailWarning is null;
+            if (!ReferenceEquals(enriched, detail))
+            {
+                // Recommendations may finish while TMDB is still fetching.
+                // Keep their latest result when applying the enriched record.
+                var clearCollection = enriched.CollectionId is null;
+                await Publish(current => enriched with
+                {
+                    Similar = current.Similar,
+                    CollectionTitle = clearCollection ? "" : current.CollectionTitle,
+                    MovieCollection = clearCollection ? [] : current.MovieCollection
+                });
+            }
+            // Publish TMDB metadata (including the stills rail) before resolving
+            // the movie collection. A slow server search for collection members
+            // must not hold back or discard the stills that are already ready.
+            if (enriched.Kind == "movie" && enriched.CollectionId is not null && Current())
+            {
+                using var collectionBudget = CancellationTokenSource.CreateLinkedTokenSource(optionalToken);
+                collectionBudget.CancelAfter(TimeSpan.FromSeconds(6));
+                try
+                {
+                    var withCollection = await AttachMovieCollection(enriched, server, collectionBudget.Token);
+                    if (Current() && withCollection.MovieCollection is not null)
+                        await Publish(current => current with
+                        {
+                            CollectionTitle = withCollection.CollectionTitle ?? "",
+                            MovieCollection = withCollection.MovieCollection
+                        });
+                }
+                catch (OperationCanceledException) when (!optionalToken.IsCancellationRequested) { }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex) { AppDiagnostics.Write("debug", "同系列电影加载失败：" + ex.Message); }
+            }
+            return true;
         });
         await Task.WhenAll(recommendations, enrichment);
         trace.Stage("background-finished");
+    }
+
+    private Task<DemoMedia> AttachMovieCollection(DemoMedia media, MediaServer? server, CancellationToken token)
+    {
+        if (App.DemoMode || App.Core is not { } core) return Task.FromResult(media);
+        return MovieCollectionService.AttachAsync(media, core.Tmdb, server, core.FileLibrary, token);
     }
 }

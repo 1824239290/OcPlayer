@@ -51,11 +51,25 @@ public sealed partial class MainWindow
         };
     }
     private void FileLibraryChanged() => DispatcherQueue.TryEnqueue(() => _fileSnapshot = null);
-    private static async Task<Preview.DemoMedia> EnrichDetail(Preview.DemoMedia media, MediaServer server, CancellationToken token)
+    private async Task<Preview.DemoMedia> EnrichDetailMetadata(Preview.DemoMedia media, MediaServer server, CancellationToken token)
     {
         try { return await App.Core!.Tmdb.Enrich(media, server.Profile.Id, token); }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) { return media with { DetailWarning = "TMDB 补全失败，已保留服务器资料：" + ex.Message }; }
+    }
+    private async Task<Preview.DemoMedia> EnrichDetail(Preview.DemoMedia media, MediaServer server, CancellationToken token)
+    {
+        var enriched = await EnrichDetailMetadata(media, server, token);
+        if (enriched.DetailWarning is not null) return enriched;
+        using var collectionBudget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        collectionBudget.CancelAfter(TimeSpan.FromSeconds(5));
+        try { return await AttachMovieCollection(enriched, server, collectionBudget.Token); }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return enriched; }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Write("debug", "同系列电影加载失败：" + ex.Message);
+            return enriched;
+        }
     }
     private void NetworkAddressChanged(object? sender, EventArgs args) => DispatcherQueue.TryEnqueue(async () =>
     {

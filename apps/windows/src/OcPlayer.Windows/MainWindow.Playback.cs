@@ -21,7 +21,17 @@ public sealed partial class MainWindow
     private static readonly TimeSpan PlaybackOverlayExitDuration = TimeSpan.FromMilliseconds(160);
     private sealed record NextEpisodeResult((DemoMedia Media, int Episode)? Next, bool Failed = false);
     private Task<NextEpisodeResult>? _nextEpisode;
-    private async Task PrepareServerPlayback(DemoMedia media, int episode, MediaServer server, bool retry = false, bool alternate = false)
+    private async void PlayFrom(DemoMedia media, double startSeconds)
+    {
+        if (!App.DemoMode && App.Core is null) { Notify(App.CoreError ?? "播放核心不可用。"); return; }
+        var episodeNumber = _model.SelectedEpisode;
+        if (!App.DemoMode && media.FileSourceId is not null)
+        { await PrepareFilePlayback(media, episodeNumber, startOverride: startSeconds); return; }
+        if (!App.DemoMode && media.SourceUri is null && App.Core?.Server is { } server)
+        { await PrepareServerPlayback(media, episodeNumber, server, startOverride: startSeconds); return; }
+        Play(media);
+    }
+    private async Task PrepareServerPlayback(DemoMedia media, int episode, MediaServer server, bool retry = false, bool alternate = false, double? startOverride = null)
     {
         _afterPlayback?.Cancel();
         var resume = retry ? _player?.PositionSeconds ?? 0 : 0;
@@ -38,7 +48,8 @@ public sealed partial class MainWindow
             { media = await server.Detail(media, token); episode = media.InitialEpisodeNumber; }
             var source = await server.Resolve(media, episode, token, _sourceAttempt);
             token.ThrowIfCancellationRequested(); if (_player != observed || _closing) return;
-            if (retry && resume > 0) source = source with { ResumeSeconds = resume };
+            if (startOverride is { } start) source = source with { ResumeSeconds = start };
+            else if (retry && resume > 0) source = source with { ResumeSeconds = resume };
             if (media.Episodes?.FirstOrDefault(x => x.Number == episode) is { } selected)
                 media = media with { EpisodeLabel = $"S{selected.SeasonNumber}E{selected.Number}", EpisodeNumber = selected.Number, SeasonNumber = selected.SeasonNumber, Progress = selected.Progress, DurationSeconds = selected.DurationSeconds };
             _playingMedia = media; _playingEpisode = episode; _playingSource = source;

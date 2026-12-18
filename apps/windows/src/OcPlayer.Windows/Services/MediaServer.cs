@@ -727,6 +727,14 @@ internal sealed partial class MediaServer(OcpCoreClient core, ServerProfile prof
         // the in-memory URL; profiles and images are never written to recent files.
         return string.IsNullOrEmpty(Profile.Token) ? url : url + "&api_key=" + Uri.EscapeDataString(Profile.Token);
     }
+
+    /// <summary>章节缩略图地址；没有服务端抽图 tag 时返回空串，由调用方回落到条目横图。</summary>
+    public string ChapterImage(string itemId, int index, string? tag, int maxWidth = 400)
+    {
+        if (Profile.Kind == "fnos" || string.IsNullOrWhiteSpace(itemId) || index < 0 || string.IsNullOrWhiteSpace(tag)) return "";
+        var url = $"{ImageBaseUrl()}/Items/{Uri.EscapeDataString(itemId)}/Images/Chapter/{index}?tag={Uri.EscapeDataString(tag)}&maxWidth={maxWidth}";
+        return string.IsNullOrEmpty(Profile.Token) ? url : url + "&api_key=" + Uri.EscapeDataString(Profile.Token);
+    }
     private static string String(JsonElement value, string key) => NullableString(value, key) ?? "";
     private static string? NullableString(JsonElement value, string key) => value.TryGetProperty(key, out var result) && result.ValueKind == JsonValueKind.String ? result.GetString() : null;
     private static double Number(JsonElement value, string key) => value.TryGetProperty(key, out var result) && result.ValueKind == JsonValueKind.Number ? result.GetDouble() : 0;

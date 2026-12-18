@@ -109,5 +109,166 @@ internal static partial class Program
         using var fixture = new ViewingFixture(); var network = new ViewingIntegrations(core, resource + ".wire");
         try { await network.ConnectBangumi(fixture.Url, "fixture", default); await network.Bgm("updateEpisode", new { episodeId = 12, collectionType = 3 }, default); Assert(true, "Core permits Bangumi chapter dropped=3 over the actual request path"); }
         finally { await network.Logout("bangumi"); }
+        await VerifyBangumiV0Fallback();
+    }
+
+    private static async Task VerifyBangumiV0Fallback()
+    {
+        static JsonElement J(object value) => JsonSerializer.SerializeToElement(value);
+        static string Query(Uri uri, string key)
+        {
+            foreach (var part in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var pair = part.Split('=', 2);
+                if (Uri.UnescapeDataString(pair[0]) == key) return pair.Length == 2 ? Uri.UnescapeDataString(pair[1]) : "";
+            }
+            return "";
+        }
+        var resource = "OcPlayer.BangumiFallback." + Guid.NewGuid().ToString("N");
+        var primary = new List<string>();
+        var v0 = new List<string>();
+        var primaryDown = true;
+        var primaryFailure = 2103; // Core maps Bangumi HTTP 503 to 1600 + 503.
+        async Task<OcpResponse> Call(string method, string json, CancellationToken token)
+        {
+            await Task.Yield();
+            var input = JsonDocument.Parse(json).RootElement;
+            if (method == "bangumi.request")
+            {
+                var url = Json.Text(input, "url");
+                if (url.EndsWith("/v0/me", StringComparison.Ordinal))
+                    return new(true, 0, false, "", J(new { status = 200, body = JsonSerializer.Serialize(new { username = "fallback-user", nickname = "Fallback" }) }));
+                v0.Add(url);
+                var uri = new Uri(url);
+                if (uri.AbsolutePath.EndsWith("/v0/search/subjects", StringComparison.Ordinal))
+                {
+                    var offset = int.Parse(Query(uri, "offset") is { Length: > 0 } value ? value : "0");
+                    var limit = int.Parse(Query(uri, "limit") is { Length: > 0 } take ? take : "20");
+                    var count = Math.Clamp(25 - offset, 0, limit);
+                    var data = Enumerable.Range(offset, count).Select(i => new
+                    {
+                        id = 1000 + i, type = 2, name = "条目" + i, name_cn = "条目" + i, date = "2024-01-01",
+                        short_summary = "简介" + i, score = 7.5, rank = 10, eps = 12
+                    }).ToArray();
+                    return new(true, 0, false, "", J(new { status = 200, body = JsonSerializer.Serialize(new { data, total = 25 }) }));
+                }
+                if (uri.AbsolutePath.EndsWith("/v0/subjects/101", StringComparison.Ordinal))
+                    return new(true, 0, false, "", J(new
+                    {
+                        status = 200, body = JsonSerializer.Serialize(new
+                        {
+                            id = 101, type = 2, name = "Subject", name_cn = "条目 101", summary = "Summary", date = "2020-01-01",
+                            rating = new { score = 8.0, rank = 2, total = 100 }, collection = new { doing = 3 }, eps = 12,
+                            infobox = new[] { new { key = "别名", value = "Alias" } }
+                        })
+                    }));
+                if (uri.AbsolutePath.EndsWith("/v0/episodes", StringComparison.Ordinal))
+                    return new(true, 0, false, "", J(new
+                    {
+                        status = 200, body = JsonSerializer.Serialize(new
+                        {
+                            data = new object[] {
+                                new { id = 10, type = 0, sort = 1, name = "Episode 1", name_cn = "第1话", airdate = "2020-01-01" },
+                                new { id = 11, type = 0, sort = 2, name = "Episode 2", name_cn = "第2话", airdate = "2020-01-01" }
+                            }, total = 2
+                        })
+                    }));
+                if (uri.AbsolutePath.EndsWith("/v0/users/-/collections/101/episodes", StringComparison.Ordinal))
+                    return new(true, 0, false, "", J(new
+                    {
+                        status = 200, body = JsonSerializer.Serialize(new
+                        {
+                            data = new[] { new { episode = new { id = 10 }, type = 2 }, new { episode = new { id = 11 }, type = 0 } }, total = 2
+                        })
+                    }));
+                if (uri.AbsolutePath.Contains("/v0/users/fallback-user/collections", StringComparison.Ordinal))
+                    return new(true, 0, false, "", J(new
+                    {
+                        status = 200, body = JsonSerializer.Serialize(new
+                        {
+                            data = new object[] {
+                                new {
+                                    subject = new { id = 201, type = 2, name = "Collection", name_cn = "收藏条目", date = "2020-01-01", score = 7.0, rank = 5, eps = 12 },
+                                    type = 3, rate = 8, ep_status = 2, vol_status = 0, updated_at = 1234567890L, comment = "note"
+                                },
+                                new {
+                                    subject = new { id = 202, type = 2, name = "Collection 2", name_cn = "收藏条目 2", date = "2020-01-02", score = 8.0, rank = 6, eps = 12 },
+                                    type = 3, rate = 7, ep_status = 1, vol_status = 0, updated_at = "2025-01-02T03:04:05Z", comment = "note 2"
+                                }
+                            }, total = 2
+                        })
+                    }));
+                return new(true, 0, false, "", J(new { status = 200, body = "{}" }));
+            }
+            if (method is "bangumi.search" or "bangumi.subject" or "bangumi.episodes" or "bangumi.collections")
+            {
+                primary.Add(method);
+                return primaryDown
+                    ? new(false, primaryFailure, true, "down", default)
+                    : new(true, 0, false, "", J(new { id = 101, name = "Primary subject", name_cn = "主接口", type = 2, data = Array.Empty<object>(), total = 0 }));
+            }
+            return new(true, 0, false, "", J(new { }));
+        }
+        // Use a manual clock so the cooldown assertions do not depend on how
+        // long the multi-page v0 fallback takes on a busy machine.
+        var clock = new ManualTimeProvider();
+        var service = new ViewingIntegrations(Call, resource, TimeSpan.FromSeconds(60), clock);
+        try
+        {
+            await service.ConnectBangumi("https://api.bgm.tv", "access", default);
+            var search = await service.Bgm("search", new { keyword = "x", subjectType = 0, limit = 25, offset = 0 }, default);
+            var rows = Json.Items(search);
+            Assert(rows.Length == 25 && Json.Text(rows[0], "nameCN") == "条目0" && Json.Text(rows[0], "summary") == "简介0"
+                && Json.Number(search, "total", -1) == 25,
+                "Bangumi v0 fallback aggregates capped search pages and maps subject fields");
+            Assert(primary.Count == 1
+                && v0.Count(x => x.Contains("/v0/search/subjects?limit=20&offset=0", StringComparison.Ordinal)) == 1
+                && v0.Any(x => x.Contains("/v0/search/subjects?limit=5&offset=20", StringComparison.Ordinal)),
+                "Bangumi primary 5xx triggers v0 search with 20-entry page aggregation");
+            var second = await service.Bgm("search", new { keyword = "x", subjectType = 0, limit = 1, offset = 0 }, default);
+            Assert(primary.Count == 1 && Json.Items(second).Length == 1,
+                "a cooled-down Bangumi primary endpoint is skipped for subsequent reads");
+
+            clock.Advance(TimeSpan.FromSeconds(61));
+            primaryDown = false;
+            var primarySubject = await service.Bgm("subject", new { subjectId = 101 }, default);
+            Assert(primary.Count == 2 && Json.Title(primarySubject) == "主接口",
+                "the first Bangumi read after cooldown probes and restores the primary endpoint");
+            primaryDown = true; primaryFailure = 2103;
+            var subject = await service.Bgm("subject", new { subjectId = 101 }, default);
+            Assert(Json.Title(subject) == "条目 101" && Json.Text(subject, "summary") == "Summary"
+                && Json.Number(Json.Get(subject, "rating"), "score") == 8
+                && Json.Number(Json.Get(subject, "collection"), "doing") == 3,
+                "Bangumi v0 subject fallback maps translated title, summary, rating and collection counts");
+            var episodes = await service.Episodes(101, default, TimeSpan.Zero);
+            Assert(episodes.Length == 2 && ViewingIntegrations.EpisodeStatus(episodes[0]) == 2
+                && ViewingIntegrations.EpisodeStatus(episodes[1]) == 0 && Json.Title(episodes[0]) == "第1话",
+                "Bangumi v0 episode fallback merges per-episode collection state without dropping chapters");
+            var collections = await service.Collections(3, default, 2, TimeSpan.Zero);
+            Assert(collections.Length == 2 && Json.Title(Json.Subject(collections[0])) == "收藏条目"
+                && Json.Number(collections[0], "ep_status") == 2 && Json.Number(Json.Get(Json.Subject(collections[0]), "rating"), "score") == 7,
+                "Bangumi v0 collection fallback maps nested subjects and preserves watch progress");
+            Assert(Json.Number(collections[1], "updatedAt") == new DateTimeOffset(2025, 1, 2, 3, 4, 5, TimeSpan.Zero).ToUnixTimeSeconds(),
+                "Bangumi v0 collection fallback normalizes ISO updated_at timestamps for the Windows recent-order sort");
+
+            clock.Advance(TimeSpan.FromSeconds(61));
+            primaryFailure = 2000; // HTTP 400 remains an error and must not be hidden by fallback.
+            var fallbackCount = v0.Count;
+            try
+            {
+                await service.Bgm("search", new { keyword = "x", subjectType = 0, limit = 1, offset = 0 }, default);
+                Assert(false, "Bangumi 4xx must not silently fall back to v0");
+            }
+            catch (IntegrationRequestException ex) { Assert(ex.Code == 2000, "Bangumi 4xx remains the original request error"); }
+            Assert(v0.Count == fallbackCount, "Bangumi 4xx does not issue a v0 fallback request");
+        }
+        finally { await service.Logout("bangumi"); }
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private DateTimeOffset _now = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan duration) => _now += duration;
     }
 }

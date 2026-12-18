@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using OcPlayer.CoreAdapter;
@@ -57,11 +58,76 @@ internal static partial class Program
             using var runtime = new CoreRuntime(resource);
             runtime.Tmdb.Settings.Save(new TmdbPreferences(ApiKey: "fixture-tmdb-secret", PreferText: true, ReplaceImages: true, UseMirror: true,
                 ApiMirror: fixture.Url + "3", ImageMirror: fixture.Url + "t/p"));
+            // A pre-upgrade cache entry is unexpired but lacks collection_id /
+            // backdrops. It must be refetched exactly once instead of being
+            // treated as complete forever.
+            var legacyCacheKey = "zh-CN:movie/7";
+            var legacyCachePath = Path.Combine(data, "Tmdb",
+                Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(legacyCacheKey))) + ".json");
+            Directory.CreateDirectory(Path.GetDirectoryName(legacyCachePath)!);
+            File.WriteAllText(legacyCachePath, JsonSerializer.Serialize(new
+            {
+                Key = legacyCacheKey, FetchedAt = DateTimeOffset.UtcNow,
+                Data = JsonSerializer.SerializeToElement(new { id = 7, title = "Stale legacy title", overview = "stale legacy overview", poster_path = "/stale.jpg" })
+            }));
             var media = new DemoMedia("movie", "Untranslated", "", "2024", "", "", "", TmdbId: 7);
             var enriched = await runtime.Tmdb.Enrich(media, "fixture", default);
             Assert(enriched.Title == "English fallback" && enriched.Description == "English synopsis" && enriched.Artwork == fixture.Url + "t/p/w780/poster.jpg",
                 "TMDB requests use configured mirror and apply Core English fallback with rewritten artwork");
+            Assert(enriched.Stills is { Length: 2 } && enriched.Stills[0].EndsWith("/t/p/w780/best.jpg", StringComparison.Ordinal)
+                && enriched.Stills[1].EndsWith("/t/p/w780/low.jpg", StringComparison.Ordinal)
+                && enriched.CollectionId == 70,
+                "TMDB movie enrichment exposes ranked landscape stills and the movie collection id");
+            Assert(fixture.Requests.Count(x => x.StartsWith("/3/movie/7")) == 2,
+                "a legacy TMDB entity cache without new metadata is refetched once (primary and English fallback)");
             Assert(fixture.Requests.Any(x => x.Contains("language=zh-CN")) && fixture.Requests.Any(x => x.Contains("language=en-US")), "TMDB fallback makes real primary and English requests");
+            var collection = await runtime.Tmdb.Collection(70, default);
+            Assert(collection is { Title: "Series name" } && collection.Parts.Length == 2
+                && collection.Parts[0].Id == 701 && collection.Parts[0].Year == 2012
+                && collection.Parts[1].Title == "Part Two" && collection.Parts[1].BackdropPath == "/part-two-backdrop.jpg",
+                "TMDB collection parsing preserves all parts, dates and backdrops needed by the Windows rail");
+            Assert(runtime.Tmdb.LinkedItemIDs("fixture", 7).SequenceEqual(new[] { "movie" })
+                && runtime.Tmdb.LinkedItemIDs("other-tenant", 7).Length == 0,
+                "TMDB reverse link lookup is tenant scoped and finds the enriched movie");
+            await runtime.Tmdb.Collection(70, default);
+            Assert(fixture.Requests.Count(x => x.StartsWith("/3/collection/70")) == 1,
+                "the new collection entity cache is reused without a second request");
+            var currentMovie = new DemoMedia("part-two", "Server title", "", "2021", "", "", "", Kind: "movie",
+                TmdbId: 702, CollectionId: 70);
+            var withCollection = await MovieCollectionService.AttachAsync(currentMovie, runtime.Tmdb, null, null, default);
+            Assert(withCollection.CollectionTitle == "Series name" && withCollection.MovieCollection is { Length: 2 }
+                && withCollection.MovieCollection[0] is { TmdbId: 701, Item: null, Title: "Part One", Overview: "First part", Year: 2012 }
+                && withCollection.MovieCollection[0].Artwork.EndsWith("/t/p/w780/part-one-backdrop.jpg", StringComparison.Ordinal)
+                && withCollection.MovieCollection[1] is { TmdbId: 702, Item.Id: "part-two", Title: "Part Two" }
+                && withCollection.MovieCollection[1].Artwork.EndsWith("/t/p/w780/part-two-backdrop.jpg", StringComparison.Ordinal),
+                "the Windows movie collection rail sorts parts by release date, keeps an unowned placeholder and maps the current movie");
+            var legacyKey = "zh-CN:movie/9";
+            var legacyPath = Path.Combine(data, "Tmdb",
+                Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(legacyKey))) + ".json");
+            File.WriteAllText(legacyPath, JsonSerializer.Serialize(new
+            {
+                Key = legacyKey, FetchedAt = DateTimeOffset.UtcNow,
+                Data = JsonSerializer.SerializeToElement(new
+                {
+                    id = 9, title = "Legacy Nine", overview = "Legacy overview",
+                    poster_path = "/legacy-poster.jpg", backdrop_path = "/legacy-backdrop.jpg",
+                    collection_id = 70
+                })
+            }));
+            var slowMedia = new DemoMedia("slow", "Slow", "", "2024", "", "", "", TmdbId: 9);
+            var slowEnrich = runtime.Tmdb.Enrich(slowMedia, "fixture", default);
+            var slowCompleted = await Task.WhenAny(slowEnrich, Task.Delay(TimeSpan.FromSeconds(8)));
+            Assert(slowCompleted == slowEnrich, "a slow legacy TMDB refresh returns the cached payload promptly");
+            var legacy = await slowEnrich;
+            Assert(legacy.Title == "Legacy Nine" && legacy.Stills is { Length: 1 }
+                && legacy.Stills[0].EndsWith("/t/p/w1280/legacy-backdrop.jpg", StringComparison.Ordinal)
+                && legacy.CollectionId == 70,
+                "a pre-upgrade cache keeps its fallback still and collection id while refreshing");
+            fixture.ReleaseMovie9.TrySetResult();
+            using var refreshedBudget = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var refreshed = await runtime.Tmdb.Enrich(slowMedia, "fixture", refreshedBudget.Token);
+            Assert(refreshed.Title == "Fresh Nine" && refreshed.Stills is { Length: 2 },
+                "the background TMDB refresh upgrades the legacy cache once the server answers");
             var series = new DemoMedia("show", "Series", "", "2024", "", "", "", Kind: "series", SelectedSeasonId: "tmdb:2", SeasonNumber: 1, TmdbId: 8,
                 Episodes: [new DemoEpisode(1, "wrong season", "", SeasonNumber: 1)]);
             var show = await runtime.Tmdb.Enrich(series, "fixture", default);
@@ -189,6 +255,7 @@ internal static partial class Program
         private readonly System.Collections.Concurrent.ConcurrentBag<Task> _responses = [];
         public string Url { get; }
         public System.Collections.Concurrent.ConcurrentBag<string> Requests { get; } = [];
+        public TaskCompletionSource ReleaseMovie9 { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public SettingsHttpFixture()
         {
             _listener.Start(); var port = ((IPEndPoint)_listener.LocalEndpoint).Port;
@@ -214,12 +281,28 @@ internal static partial class Program
                 var length = int.Parse(headers.GetValueOrDefault("Content-Length", "0")); var body = new StringBuilder(); var character = new char[1];
                 while (Encoding.UTF8.GetByteCount(body.ToString()) < length) { if (await reader.ReadAsync(character.AsMemory(), _stop.Token) == 0) break; body.Append(character[0]); }
                 Requests.Add(request[1]); var uri = new Uri(Url.TrimEnd('/') + request[1]); var path = uri.AbsolutePath;
+                if (path == "/3/movie/9") await ReleaseMovie9.Task.WaitAsync(_stop.Token);
                 var query = uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Split('=', 2))
                     .ToDictionary(x => Uri.UnescapeDataString(x[0]), x => x.Length > 1 ? Uri.UnescapeDataString(x[1].Replace('+', ' ')) : "");
                 var english = query.GetValueOrDefault("language") == "en-US";
                 object response = path switch
                 {
-                    "/3/movie/7" => new { id = 7, title = english ? "English fallback" : null, overview = english ? "English synopsis" : null, poster_path = "/poster.jpg", release_date = "2024-01-01" },
+                    "/3/movie/7" => new { id = 7, title = english ? "English fallback" : null, overview = english ? "English synopsis" : null, poster_path = "/poster.jpg",
+                        release_date = "2024-01-01", belongs_to_collection = new { id = 70, name = "Series name" },
+                        images = new { backdrops = new[] {
+                            new { file_path = "/low.jpg", aspect_ratio = 1.78, width = 1280, height = 720, vote_average = 5.0, vote_count = 2 },
+                            new { file_path = "/best.jpg", aspect_ratio = 1.78, width = 1920, height = 1080, vote_average = 8.0, vote_count = 5 },
+                            new { file_path = "/vertical.jpg", aspect_ratio = 0.6, width = 1000, height = 1600, vote_average = 9.0, vote_count = 50 } } } },
+                    "/3/collection/70" => new { id = 70, name = "Series name", overview = "Collection overview", images = new { backdrops = new[] { new { file_path = "/collection-backdrop.jpg", aspect_ratio = 1.78, width = 1920, height = 1080, vote_average = 8.0, vote_count = 4 } } },
+                        parts = new[] {
+                            new { id = 701, title = "Part One", original_title = "Original One", overview = "First part", poster_path = "/part-one-poster.jpg", backdrop_path = "/part-one-backdrop.jpg", release_date = "2012-11-17", vote_average = 7.9 },
+                            new { id = 702, title = "Part Two", original_title = "Original Two", overview = "Second part", poster_path = "/part-two-poster.jpg", backdrop_path = "/part-two-backdrop.jpg", release_date = "2021-03-08", vote_average = 8.1 } } },
+                    "/3/movie/9" => new { id = 9, title = "Fresh Nine", overview = "Fresh overview",
+                        poster_path = "/fresh-poster.jpg", backdrop_path = "/fresh-backdrop.jpg",
+                        belongs_to_collection = new { id = 70, name = "Series name" },
+                        images = new { backdrops = new[] {
+                            new { file_path = "/fresh-still-a.jpg", aspect_ratio = 1.78, width = 1920, height = 1080, vote_average = 8.0, vote_count = 5 },
+                            new { file_path = "/fresh-still-b.jpg", aspect_ratio = 1.78, width = 1280, height = 720, vote_average = 5.0, vote_count = 2 } } } },
                     "/3/tv/8" => new { id = 8, name = "Series", overview = "Series overview", seasons = new[] { new { season_number = 1, name = "Season 1" }, new { season_number = 2, name = "Season 2" } } },
                     "/3/tv/8/season/2" => new { season_number = 2, name = "Season 2", overview = "Season overview", episodes = new[] { new { id = 81, episode_number = 1, name = "First", overview = "Episode overview", air_date = "2024-01-01" }, new { id = 82, episode_number = 2, name = "Future", overview = "Future overview", air_date = "2099-01-01" } } },
                     "/3/tv/8/season/1" => new { season_number = 1, name = "Season 1", overview = "First season", episodes = Array.Empty<object>() },

@@ -9,7 +9,9 @@ public sealed record DemoMedia(string Id, string Title, string OriginalTitle, st
     double? CommunityRating = null, string? SeriesTitle = null, long? TmdbId = null,
     string? OfficialRating = null, DemoMedia[]? Similar = null, DemoMedia[]? Members = null, int? MemberCount = null,
     string? DetailWarning = null, string? SeasonOverview = null, string? FileSourceId = null,
-    string? FileLibraryId = null, string? MatchStatus = null)
+    string? FileLibraryId = null, string? MatchStatus = null,
+    string[]? Stills = null, long? CollectionId = null, string? CollectionTitle = null,
+    DemoMovieCollectionEntry[]? MovieCollection = null)
 {
     public bool IsPlayed => Played ?? Progress >= 100;
 
@@ -64,6 +66,18 @@ public sealed record DemoMedia(string Id, string Title, string OriginalTitle, st
         "interstellar" => "interstellar-backdrop.jpg", "dune" => "dune-still.jpg", _ => Artwork
     });
 }
+
+/// <summary>电影详情页「同系列电影」轨道的一项；<see cref="Item"/> 为空表示片库未入库占位。</summary>
+public sealed record DemoMovieCollectionEntry(long TmdbId, string Title, string Overview, int? Year,
+    string Artwork, DemoMedia? Item);
+
+public sealed record TmdbCollectionPart(long Id, string Title, string OriginalTitle, string Overview,
+    string PosterPath, string BackdropPath, string ReleaseDate, double VoteAverage)
+{
+    public int? Year => int.TryParse(ReleaseDate.Length >= 4 ? ReleaseDate[..4] : "", out var year) ? year : null;
+}
+
+public sealed record TmdbCollectionData(string Title, TmdbCollectionPart[] Parts);
 
 public sealed record DemoPerson(string Name, string Role, string Artwork);
 

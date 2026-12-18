@@ -84,7 +84,11 @@ internal sealed class TmdbService
 {
     public const long CapacityBytes = 64L * 1024 * 1024;
     public long UsedBytes => CacheFiles.UsedBytes(_directory, CacheFiles.HashedJson);
-    private sealed record Cached(string Key, DateTimeOffset FetchedAt, JsonElement Data);
+    // Bump when the cached entity shape starts carrying fields that old entries
+    // cannot have (collection parts, stills). An old entry is re-fetched once
+    // instead of being treated as complete just because its TTL has not expired.
+    private const int CacheFormatVersion = 1;
+    private sealed record Cached(string Key, DateTimeOffset FetchedAt, JsonElement Data, int Version = 0);
     private readonly OcpCoreClient _core;
     private readonly string _directory;
     private readonly Dictionary<string, Cached> _cache = [];
@@ -194,6 +198,13 @@ internal sealed class TmdbService
         return response.Data.Clone();
     }
     public Task<JsonElement> Search(string query, string mediaType, int? year, CancellationToken token) => Call("tmdb.search", new { query, mediaType, year }, token);
+    private static readonly TimeSpan LegacyCacheRefreshWait = TimeSpan.FromSeconds(2.5);
+    private static void Observe(Task task)
+    {
+        _ = task.ContinueWith(static completed => _ = completed.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
     private async Task<JsonElement> Entity(string key, CancellationToken token)
     {
         var cacheKey = Settings.Current.Language + ":" + key;
@@ -204,9 +215,14 @@ internal sealed class TmdbService
         var now = DateTimeOffset.UtcNow;
         Cached? cached;
         lock (_cacheGate) _cache.TryGetValue(cacheKey, out cached);
-        if (cached is not null && now - cached.FetchedAt < ttl) return cached.Data;
+        if (cached is not null && cached.Version == CacheFormatVersion && now - cached.FetchedAt < ttl) return cached.Data;
         var name = Hash(cacheKey) + ".json";
         var filePath = Path.Combine(_directory, name);
+        // An unexpired pre-upgrade entry still carries a collection id and a
+        // fallback backdrop. Do not hide those rails behind a slow network
+        // refresh: use the old payload while the refresh runs, then keep the
+        // refreshed payload for the next visit.
+        Cached? legacy = cached is { } && now - cached.FetchedAt < ttl ? cached : null;
         if (cached is null)
         {
             var diskCached = await Task.Run(() =>
@@ -216,7 +232,8 @@ internal sealed class TmdbService
                     if (!File.Exists(filePath)) return null;
                     try
                     {
-                        if (JsonSerializer.Deserialize<Cached>(File.ReadAllText(filePath)) is { } loaded && loaded.Key == cacheKey && now - loaded.FetchedAt < ttl)
+                        if (JsonSerializer.Deserialize<Cached>(File.ReadAllText(filePath)) is { } loaded
+                            && loaded.Key == cacheKey && now - loaded.FetchedAt < ttl)
                             return loaded;
                     }
                     catch (Exception ex) when (ex is JsonException or IOException) { }
@@ -226,9 +243,32 @@ internal sealed class TmdbService
             if (diskCached is not null)
             {
                 RememberCache(cacheKey, diskCached, generation);
-                return diskCached.Data;
+                if (diskCached.Version == CacheFormatVersion) return diskCached.Data;
+                legacy = diskCached;
             }
         }
+        // A legacy refresh can outlive the caller's short detail-page budget.
+        // It must not depend on a caller token that may already be disposed;
+        // cache generation still prevents writing after Clear().
+        var refresh = RefreshEntity(cacheKey, key, name, filePath, ttl, generation,
+            legacy is null ? token : CancellationToken.None);
+        if (legacy is null) return await refresh.ConfigureAwait(false);
+        try
+        {
+            return await refresh.WaitAsync(LegacyCacheRefreshWait, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Write("debug", $"TMDB 缓存刷新暂未完成（{key}），先显示旧缓存：{ex.Message}");
+            Observe(refresh);
+            return legacy.Data;
+        }
+    }
+
+    private async Task<JsonElement> RefreshEntity(string cacheKey, string key, string name, string filePath,
+        TimeSpan ttl, long generation, CancellationToken token)
+    {
         var keyLock = AcquireEntityLock(cacheKey);
         try
         {
@@ -237,7 +277,8 @@ internal sealed class TmdbService
             {
                 lock (_cacheGate)
                 {
-                    if (_cache.TryGetValue(cacheKey, out cached) && DateTimeOffset.UtcNow - cached.FetchedAt < ttl)
+                    if (_cache.TryGetValue(cacheKey, out var cached)
+                        && cached.Version == CacheFormatVersion && DateTimeOffset.UtcNow - cached.FetchedAt < ttl)
                         return cached.Data;
                 }
                 await _gate.WaitAsync(token).ConfigureAwait(false);
@@ -284,7 +325,7 @@ internal sealed class TmdbService
                 finally { _gate.Release(); }
                 if (Volatile.Read(ref _clearGeneration) == generation)
                 {
-                    var fresh = new Cached(cacheKey, DateTimeOffset.UtcNow, data);
+                    var fresh = new Cached(cacheKey, DateTimeOffset.UtcNow, data, CacheFormatVersion);
                     RememberCache(cacheKey, fresh, generation);
                     await Task.Run(() => Write(name, fresh, generation)).ConfigureAwait(false);
                     if (Interlocked.CompareExchange(ref _pruneQueued, 1, 0) == 0)
@@ -309,6 +350,39 @@ internal sealed class TmdbService
     {
         if (!Settings.Current.Configured) return null;
         return await Entity($"tv/{seriesId}/season/{number}", token).ConfigureAwait(false);
+    }
+
+    /// <summary>TMDB 合集数据（名称与全部 parts），供电影详情的「同系列电影」轨道使用。</summary>
+    public async Task<TmdbCollectionData?> Collection(long id, CancellationToken token)
+    {
+        if (!Settings.Current.Configured) return null;
+        var entity = await Entity($"collection/{id}", token).ConfigureAwait(false);
+        var parts = Json.Get(entity, "parts");
+        if (parts.ValueKind != JsonValueKind.Array) return null;
+        var parsed = new List<TmdbCollectionPart>();
+        foreach (var part in parts.EnumerateArray())
+        {
+            var tmdbId = (long)Json.Number(part, "id");
+            if (tmdbId <= 0) continue;
+            parsed.Add(new(tmdbId, Json.Text(part, "title"), Json.Text(part, "original_title"),
+                Json.Text(part, "overview"), Json.Text(part, "poster_path"),
+                Json.Text(part, "backdrop_path"), Json.Text(part, "release_date"),
+                Json.Number(part, "vote_average")));
+        }
+        return new(Json.First(entity, "name", "title"), parsed.ToArray());
+    }
+
+    /// <summary>反查当前账号下指向某个 TMDB 电影条目的本地条目 id，顺序稳定。</summary>
+    public string[] LinkedItemIDs(string tenant, long tmdbId)
+    {
+        var entityKey = "movie/" + tmdbId;
+        var prefix = tenant + ":";
+        lock (_linksGate)
+            return _links.Where(pair => pair.Value == entityKey && pair.Key.StartsWith(prefix, StringComparison.Ordinal))
+                .Select(pair => pair.Key[prefix.Length..])
+                .Where(id => id.Length > 0)
+                .OrderBy(id => id, StringComparer.Ordinal)
+                .ToArray();
     }
     private async Task<string?> Resolve(DemoMedia media, string tenant, CancellationToken token)
     {
@@ -401,6 +475,13 @@ internal sealed class TmdbService
             }
         }
         var genres = Json.Get(entity, "genres"); var cast = Json.Get(entity, "cast");
+        var collectionId = (long)Json.Number(entity, "collection_id");
+        if (collectionId <= 0)
+        {
+            var belongs = Json.Get(entity, "belongs_to_collection");
+            if (belongs.ValueKind == JsonValueKind.Object) collectionId = (long)Json.Number(belongs, "id");
+        }
+        var stills = StillUrls(entity, Image);
         return media with { TmdbId = (long)Json.Number(entity, "id"), Title = Text(media.Title, Json.First(entity, "title", "name")),
             OriginalTitle = Text(media.OriginalTitle, Json.First(entity, "original_title", "original_name")), Description = Text(media.Description, Json.Text(entity, "overview")),
             Category = Text(media.Category, genres.ValueKind == JsonValueKind.Array ? string.Join(" / ", genres.EnumerateArray().Select(x => x.GetString())) : ""),
@@ -408,7 +489,21 @@ internal sealed class TmdbService
             DetailArtwork = Art(media.DetailArtwork, Json.Text(entity, "backdrop_path"), "original"),
             CommunityRating = media.CommunityRating ?? (Json.Number(entity, "vote_average") > 0 ? Json.Number(entity, "vote_average") : null),
             Cast = media.Cast is { Length: > 0 } ? media.Cast : cast.ValueKind == JsonValueKind.Array ? cast.EnumerateArray().Select(x => new DemoPerson(Json.Text(x, "name"), Json.Text(x, "character"), Image(Json.Text(x, "profile_path"), "w185"))).ToArray() : null,
-            Seasons = seasons, Episodes = episodes, SeasonOverview = seasonOverview };
+            Seasons = seasons, Episodes = episodes, SeasonOverview = seasonOverview,
+            Stills = stills, CollectionId = collectionId > 0 ? collectionId : null };
+    }
+
+    private string[] StillUrls(JsonElement entity, Func<string, string, string> image)
+    {
+        var paths = Json.Get(entity, "backdrops");
+        var urls = new List<string>();
+        if (paths.ValueKind == JsonValueKind.Array)
+            foreach (var path in paths.EnumerateArray())
+                if (path.ValueKind == JsonValueKind.String && path.GetString() is { Length: > 0 } value)
+                    urls.Add(image(value, "w780"));
+        if (urls.Count == 0 && Json.Text(entity, "backdrop_path") is { Length: > 0 } single)
+            urls.Add(image(single, "w1280"));
+        return urls.Where(url => url.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
     }
     public async Task EnrichLibrary(MediaServer server, IProgress<TmdbBatchProgress>? progress, CancellationToken token)
     {
