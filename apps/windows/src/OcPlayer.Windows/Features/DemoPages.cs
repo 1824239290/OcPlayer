@@ -286,7 +286,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         }
         UpdateSynopsis(); page.Children.Add(synopsis);
         var fileInfo = new DetailRegion();
-        void UpdateFileInfo() => fileInfo.Set((media.FileSourceId, media.Kind == "series" ? media.Episodes?.FirstOrDefault(x => x.Number == model.SelectedEpisode)?.MediaId : media.Id), () => MediaInformation(media));
+        void UpdateFileInfo() => fileInfo.Set((model.DemoMode, media.FileSourceId, media.Kind == "series" ? media.Episodes?.FirstOrDefault(x => x.Number == model.SelectedEpisode)?.MediaId : media.Id, model.DemoMode ? media.DurationSeconds : 0), () => MediaInformation(media));
         var picker = new DetailRegion();
         if(media.Kind=="series")
         {
@@ -359,9 +359,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
             }
             section.Children.Add(new HorizontalMediaRail(cast, "演员")); return section;
         }
-        page.Children.Add(Text("媒体信息",16,true));
-        if (model.DemoMode) foreach(var (heading,fields) in new[]{("视频",new[]{"分辨率          1920 × 1080 · 16:9","编码              H264 · High","码率              1.7 Mbps","帧率              23.976 fps","动态范围      SDR","位深              8 bit"}),("音频",new[]{"音轨              日语 · AAC · stereo (2ch) · 48 kHz"}),("文件",new[]{"容器              MP4","大小              364.8 MB",$"时长              {(int)(media.DurationSeconds/60)} 分钟"})}){var block=Stack(10);block.Children.Add(Text(heading,13,true));foreach(var field in fields)block.Children.Add(Muted(field,12));page.Children.Add(Panel(block,new Thickness(18)));}
-        else page.Children.Add(fileInfo);
+        page.Children.Add(fileInfo);
         var members = new DetailRegion(); if (media.Kind == "boxSet") page.Children.Add(members);
         var stillsRegion = new DetailRegion(); page.Children.Add(stillsRegion);
         var similarRegion = new DetailRegion(); page.Children.Add(similarRegion);
@@ -385,7 +383,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
                 if (chapterOwner != media.Id) LoadChapters(media);
             }
             UpdateSynopsis();
-            if (!model.DemoMode) UpdateFileInfo();
+            UpdateFileInfo();
             if (!model.DemoMode && model.BangumiEnabled && media.Kind == "series")
                 association.Set((media.SeriesId, media.TmdbId, media.SeasonNumber), () => new IntegrationPages(pageLayout, navigate, open).MediaAssociation(media));
             castRegion.Visibility = media.Cast is { Length: > 0 } ? Visibility.Visible : Visibility.Collapsed;

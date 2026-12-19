@@ -105,6 +105,47 @@ public sealed partial class MainWindow
                 Check(Walk(PageHost).OfType<Button>().Any(x => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(x) == "分集排序：倒序"), "episode direction toggle renders descending control");
                 await Refresh("detail-info");
                 Check(Texts().Contains("简介65"), "second detail page uses selected episode overview");
+                var mediaInfoCard = Walk(PageHost).OfType<Border>().Single(x => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(x) == "MediaInfoCard");
+                PageHost.UpdateLayout();
+                var mediaInfoTexts = Walk(mediaInfoCard).OfType<TextBlock>().Select(x => x.Text).ToArray();
+                Check(Texts().Contains("媒体信息") && new[] { "视频", "音频", "文件" }.All(mediaInfoTexts.Contains) && !mediaInfoTexts.Contains("字幕"),
+                    "detail media information shows only the groups supplied by the source");
+                Check(new[] { "分辨率", "1920×1080 · 16:9", "编码", "H264 · High", "码率", "1.7 Mbps", "帧率", "23.976 fps", "动态范围", "SDR", "位深", "8 bit",
+                        "音轨", "日语 · AAC · stereo (2ch) · 48 kHz", "容器", "MP4", "大小", "364.8 MB", "时长", "23 分钟" }.All(mediaInfoTexts.Contains),
+                    "detail media information uses the macOS label/value formatting");
+                var infoRows = Walk(mediaInfoCard).OfType<Grid>()
+                    .Where(x => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(x) == "MediaInfoRow").ToArray();
+                Check(infoRows.Length == 10, "detail media information renders one compact row per value");
+                var rowLabels = infoRows.Select(row => Walk(row).OfType<TextBlock>().First()).ToArray();
+                static double RowPosition(UIElement element, UIElement relativeTo, bool vertical)
+                {
+                    var point = element.TransformToVisual(relativeTo).TransformPoint(new global::Windows.Foundation.Point());
+                    return Math.Round(vertical ? point.Y : point.X);
+                }
+                var infoColumns = rowLabels.Select(label => RowPosition(label, mediaInfoCard, false)).Distinct().Count();
+                var infoLines = rowLabels.Select(label => RowPosition(label, mediaInfoCard, true)).Distinct().Count();
+                var infoWideEnough = mediaInfoCard.ActualWidth >= 2 * 280 + 8 + 12 * 2 + 2;
+                Check(infoColumns >= (infoWideEnough ? 2 : 1) && (!infoWideEnough || infoLines < infoRows.Length), $"detail media information flows into {infoColumns} columns across {infoLines} lines");
+                var infoMaxHeight = infoWideEnough ? 360 : 420;
+                Check(mediaInfoCard.ActualHeight is > 0 && mediaInfoCard.ActualHeight < infoMaxHeight, $"detail media information card stays compact ({mediaInfoCard.ActualHeight:0} DIP)");
+                Check(MediaInfoLabel.Bitrate(24_500_000) == "24.5 Mbps" && MediaInfoLabel.Bitrate(1_000_000) == "1.0 Mbps"
+                    && MediaInfoLabel.Bitrate(800_000) == "800 kbps" && MediaInfoLabel.Bitrate(0) is null && MediaInfoLabel.Bitrate(-1) is null
+                    && MediaInfoLabel.Size(12_345_678_900) == "12.35 GB" && MediaInfoLabel.Size(1_073_741_824) == "1.07 GB" && MediaInfoLabel.Size(0) is null
+                    && MediaInfoLabel.FrameRate(23.976) == "23.976 fps" && MediaInfoLabel.FrameRate(25) == "25 fps" && MediaInfoLabel.FrameRate(29.97) == "29.970 fps" && MediaInfoLabel.FrameRate(0) is null
+                    && MediaInfoLabel.Resolution(3840, 2160) == "3840×2160 · 16:9" && MediaInfoLabel.Resolution(854, 480) == "854×480 · 1.78:1" && MediaInfoLabel.Resolution(0, 1080) is null,
+                    "media info label matches macOS bitrate, size, frame-rate and resolution formatting");
+                Check(MediaInfoLabel.Channels(8, "7.1") == "7.1 (8ch)" && MediaInfoLabel.Channels(null, "stereo") == "stereo"
+                    && MediaInfoLabel.Channels(2, null) == "2ch" && MediaInfoLabel.Channels(2, "  ") == "2ch" && MediaInfoLabel.Channels(null, null) is null
+                    && MediaInfoLabel.SampleRate(48_000) == "48 kHz" && MediaInfoLabel.SampleRate(44_100) == "44.1 kHz" && MediaInfoLabel.SampleRate(0) is null
+                    && MediaInfoLabel.DynamicRange("DOVIWithEL") == "杜比视界" && MediaInfoLabel.DynamicRange("HDR10Plus") == "HDR10+"
+                    && MediaInfoLabel.DynamicRange("Unknown") is null && MediaInfoLabel.DynamicRange("  ") is null
+                    && MediaInfoLabel.ColorPrimaries("bt2020nc") == "BT.2020" && MediaInfoLabel.ColorTransfer("smpte2084") == "PQ"
+                    && MediaInfoLabel.ColorPrimaries("future-space") == "future-space",
+                    "media info label matches macOS channels, sample-rate, HDR and colour formatting");
+                Check(MediaInfoLabel.Codec("hevc") == "HEVC" && MediaInfoLabel.Container("mkv") == "MKV"
+                    && MediaInfoLabel.Codec("  ") is null && MediaInfoLabel.Language("  ") is null && MediaInfoLabel.Language("zzz") == "zzz"
+                    && MediaInfoLabel.Duration(1_450) == "24 分钟" && MediaInfoLabel.Duration(5_400) == "1 小时 30 分" && MediaInfoLabel.Duration(0) is null,
+                    "media info label handles blank/unknown input and duration formatting");
                 var recommendationCard = Walk(PageHost).OfType<Button>().First(x => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(x).EndsWith("，查看详情"));
                 Check(HasTransparentCardHover(recommendationCard), "detail recommendation media cards keep hover and pressed backgrounds transparent");
                 var restored = new ViewModels.DemoViewModel(); Check(restored.EpisodesDescending, "new view-model restores episode order");
@@ -122,6 +163,13 @@ public sealed partial class MainWindow
                     .Where(x => x.Foreground is SolidColorBrush b && b.Color.R + b.Color.G + b.Color.B > 500 && x.ActualWidth > 0 && x.Text.Length > 0)
                     .Select(x => x.Text).ToArray();
                 Check(whiteDetailTexts.Length == 0, "light theme detail contains no white foreground text: " + string.Join(", ", whiteDetailTexts));
+                await Refresh("detail-info");
+                var lightInfoCard = Walk(PageHost).OfType<Border>().Single(x => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(x) == "MediaInfoCard");
+                var whiteInfoTexts = Walk(lightInfoCard).OfType<TextBlock>()
+                    .Where(x => x.Foreground is SolidColorBrush b && b.Color.R + b.Color.G + b.Color.B > 500 && x.ActualWidth > 0 && x.Text.Length > 0)
+                    .Select(x => x.Text).ToArray();
+                Check(whiteInfoTexts.Length == 0 && Walk(lightInfoCard).OfType<TextBlock>().Any(x => x.Text == "1920×1080 · 16:9"),
+                    "light theme detail media information card stays readable: " + string.Join(", ", whiteInfoTexts));
                 _model.ThemeMode = "dark"; SetTheme(false); await Task.Delay(100);
                 var movie = DemoCatalog.All.First(x => x.Kind == "movie") with { Played = true, Progress = 100 };
                 _model.SelectedMedia = movie; await Refresh("detail");
@@ -255,6 +303,24 @@ public sealed partial class MainWindow
             check(bodyImages.Length > 0, "detail refresh fixture includes actual episode and recommendation image controls");
             await WaitFor(() => bodyImages.All(x => x.Source is not null));
             var bodySources = bodyImages.Select(x => x.Source).ToArray();
+            await WaitFor(() => Walk(bodyPage).OfType<TextBlock>().Any(x => x.Text == "共 2 个版本"));
+            var infoTexts = Walk(bodyPage).OfType<TextBlock>().Select(x => x.Text).ToArray();
+            check(infoTexts.Contains("媒体信息") && new[] { "视频", "音频", "字幕", "文件" }.All(infoTexts.Contains),
+                "real media info renders the macOS group order from the core projection");
+            check(new[] { "1920×1080 · 16:9", "HEVC · Main 10", "24.5 Mbps", "23.976 fps", "HDR10", "BT.2020 · PQ", "10 bit", "MKV", "12.35 GB", "1 小时 30 分", "Show.S01E01.1080p.mkv" }.All(infoTexts.Contains),
+                "real media info formats video and file values like macOS MediaInfoLabel");
+            var japanese = MediaInfoLabel.Language("jpn"); var english = MediaInfoLabel.Language("eng"); var chinese = MediaInfoLabel.Language("zho");
+            check(japanese is not null && english is not null && chinese is not null
+                && infoTexts.Contains("日语") && infoTexts.Contains("音轨 2") && infoTexts.Contains("简中")
+                && infoTexts.Contains($"{japanese} · AAC · stereo (2ch) · 48 kHz · 192 kbps · 默认")
+                && infoTexts.Contains($"{english} · AAC · 5.1 (6ch) · 48 kHz · 384 kbps")
+                && infoTexts.Contains($"{chinese} · ASS · 外挂 · 默认"),
+                "real media info lists every audio/subtitle track with channels, rate and flags");
+            var mediaInfoCardElement = Walk(bodyPage).OfType<Border>().First(x => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(x) == "MediaInfoCard");
+            var mediaInfoTop = mediaInfoCardElement.TransformToVisual((UIElement)scroll.Content).TransformPoint(new global::Windows.Foundation.Point()).Y;
+            scroll.ChangeView(null, Math.Max(0, mediaInfoTop - 48), null, true); await Task.Delay(80);
+            await Capture("detail-info-media");
+            scroll.ChangeView(null, 0, null, true); await Task.Delay(80);
             check(scroll.ScrollableHeight > 50, "cached detail information provides a real scrollable viewport for refresh verification");
             scroll.ChangeView(null, 50, null, true); await Task.Delay(60);
             var offset = scroll.VerticalOffset;
@@ -271,6 +337,10 @@ public sealed partial class MainWindow
                 "title-only background refresh preserves episode artwork and recommendation bitmap sources");
             check((await server.CachedDetail(input))?.Title == "Refreshed series", "successful UI refresh also updates the disk cache");
             CheckQuiet("successful background refresh");
+            _model.SelectedEpisode = 2;
+            RefreshPlaybackPage("detail-info");
+            await WaitFor(() => Walk(PageHost).OfType<StackPanel>().FirstOrDefault(x => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(x) == "MediaInfoSection") is not { Visibility: Visibility.Visible });
+            check(_model.Route == "detail-info", "an episode without media sources hides the whole media information section");
 
             fixture.PauseDetails();
             OpenDetail(input); await fixture.DetailStarted.WaitAsync(TimeSpan.FromSeconds(5));
@@ -584,6 +654,28 @@ public sealed partial class MainWindow
                     if (_similarGate is { } gate) await gate.Task.WaitAsync(_stop.Token);
                     status = FailSimilar ? 503 : 200;
                     body = new { Items = FailSimilar ? Array.Empty<object>() : new object[] { new { Id = "sim1", Name = "Similar Series", Type = "Series", ImageTags = new { Primary = "similar-poster" } } } };
+                }
+                else if (path.EndsWith("/Items") && Uri.UnescapeDataString(uri.Query).Contains("ids=e1", StringComparison.Ordinal))
+                {
+                    body = new
+                    {
+                        Items = new[] { new
+                        {
+                            Id = "e1", Name = "Episode 1", Type = "Episode",
+                            MediaSources = new object[]
+                            {
+                                new { Id = "other", Container = "mp4", Size = 1000L, RunTimeTicks = 5400L * 10_000_000L, Path = "/media/other.mp4", SupportsDirectPlay = false, SupportsDirectStream = false },
+                                new { Id = "best", Container = "mkv", Size = 12_345_678_900L, RunTimeTicks = 5400L * 10_000_000L, Path = "/media/Show.S01E01.1080p.mkv", SupportsDirectPlay = true, SupportsDirectStream = true,
+                                    MediaStreams = new object[]
+                                    {
+                                        new { Type = "Video", Codec = "hevc", Width = 1920, Height = 1080, BitRate = 24_500_000L, AverageFrameRate = 23.976, Profile = "Main 10", BitDepth = 10, VideoRangeType = "HDR10", ColorPrimaries = "bt2020", ColorTransfer = "smpte2084", IsInterlaced = false },
+                                        new { Type = "Audio", Codec = "aac", Language = "jpn", Channels = 2, ChannelLayout = "stereo", SampleRate = 48000, BitRate = 192_000L, Title = "日语", IsDefault = true },
+                                        new { Type = "Audio", Codec = "aac", Language = "eng", Channels = 6, ChannelLayout = "5.1", SampleRate = 48000, BitRate = 384_000L, IsDefault = false },
+                                        new { Type = "Subtitle", Codec = "ass", Language = "zho", Title = "简中", IsExternal = true, IsForced = false, IsDefault = true }
+                                    } }
+                            }
+                        } }
+                    };
                 }
                 else if (path == "/3/tv/700") body = new { id = 700, name = "Enriched series", overview = "Enriched series synopsis",
                     seasons = new[] { new { season_number = 1, name = "Season 1", overview = "Enriched season synopsis" } } };

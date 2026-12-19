@@ -120,15 +120,9 @@ internal sealed partial class IntegrationPages
     }
     private static Grid BgmResponsiveGrid(IEnumerable<FrameworkElement> items, double minimum, double spacing = 18, int maximum = 5, bool stretchRows = false)
     {
-        var grid = new Grid { ColumnSpacing = spacing, RowSpacing = spacing }; foreach (var item in items) { if (stretchRows) item.VerticalAlignment = VerticalAlignment.Stretch; grid.Children.Add(item); }
-        var previousColumns = 0;
-        void Arrange()
-        {
-            var columns = Math.Clamp((int)((grid.ActualWidth + spacing) / (minimum + spacing)), 1, maximum); if (columns == previousColumns) return; previousColumns = columns;
-            grid.ColumnDefinitions.Clear(); grid.RowDefinitions.Clear(); for (var i = 0; i < columns; i++) grid.ColumnDefinitions.Add(new ColumnDefinition());
-            for (var i = 0; i < grid.Children.Count; i++) { if (i % columns == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); var item = (FrameworkElement)grid.Children[i]; Grid.SetColumn(item, i % columns); Grid.SetRow(item, i / columns); }
-        }
-        grid.SizeChanged += (_, _) => Arrange(); Arrange(); return grid;
+        var values = items.ToArray();
+        if (stretchRows) foreach (var item in values) item.VerticalAlignment = VerticalAlignment.Stretch;
+        return ResponsiveGrid.Create(values, minimum, spacing, spacing, maximum);
     }
     private static JsonElement[] BgmProgressWindow(JsonElement[] sorted, int size = 50)
     {
