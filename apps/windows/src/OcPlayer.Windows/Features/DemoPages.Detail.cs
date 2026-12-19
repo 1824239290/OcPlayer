@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -96,89 +95,6 @@ internal sealed partial class DemoPages
             finally { more.IsEnabled = true; }
         }; return root;
     }
-    private readonly Dictionary<string, JsonElement> _fileInfoCache = [];
-    private readonly Queue<string> _fileInfoCacheOrder = [];
-    private UIElement MediaInformation(DemoMedia media)
-    {
-        var root = Stack(10); var itemId = media.Kind == "series" ? media.Episodes?.FirstOrDefault(x => x.Number == model.SelectedEpisode)?.MediaId : media.Id;
-        if (media.FileSourceId is { } sourceId && App.Core is { } core && itemId is not null)
-        {
-            CancellationTokenSource? lifetime = null;
-            root.Unloaded += (_, _) => { lifetime?.Cancel(); lifetime?.Dispose(); lifetime = null; };
-            root.Loaded += async (_, _) =>
-            {
-                lifetime?.Cancel(); lifetime?.Dispose(); lifetime = new CancellationTokenSource();
-                var token = lifetime.Token;
-                try
-                {
-                    var detail = await core.FileLibrary.Sdk.DetailAsync(sourceId, itemId, token);
-                    if (token.IsCancellationRequested) return;
-                    root.Children.Clear();
-                    foreach (var asset in detail.Assets)
-                        root.Children.Add(Muted($"{asset.RelativePath}\n{asset.Size / 1048576d:N1} MiB · {(asset.Available ? "可播放" : "文件不可访问")}"));
-                    if (detail.Assets.Length == 0) root.Children.Add(Muted("此条目没有可用的媒体文件。"));
-                }
-                catch (OperationCanceledException) { }
-                catch (Exception ex) { if (!token.IsCancellationRequested) root.Children.Add(Muted(ex.Message)); }
-            };
-            return root;
-        }
-        if (App.Core?.Server is not { } server || itemId is null || media.SourceUri is not null || media.Kind == "boxSet")
-        { root.Children.Add(Muted("此条目暂无服务器媒体信息。")); return root; }
-        var key = server.Profile.Id + ":" + server.Profile.UserId + ":" + itemId;
-        usingPlaceholder();
-        void usingPlaceholder() { root.Children.Add(new ProgressRing { IsActive = true, Width = 24, Height = 24 }); }
-        var disposed = false; CancellationTokenSource? cancellation = null;
-        root.Unloaded += (_, _) => { disposed = true; cancellation?.Cancel(); cancellation?.Dispose(); cancellation = null; };
-        async void Load(bool force = false)
-        {
-            cancellation?.Cancel(); cancellation?.Dispose(); cancellation = new CancellationTokenSource();
-            var token = cancellation.Token;
-            try
-            {
-                JsonElement file;
-                if (!force && _fileInfoCache.TryGetValue(key, out var cached)) file = cached;
-                else
-                {
-                    var info = await server.Request("media.fileInfo", new { itemId }, token);
-                    file = info.GetProperty("fileInfo").Clone();
-                    if (!_fileInfoCache.ContainsKey(key))
-                    {
-                        if (_fileInfoCache.Count >= 64 && _fileInfoCacheOrder.TryDequeue(out var oldest)) _fileInfoCache.Remove(oldest);
-                        _fileInfoCacheOrder.Enqueue(key);
-                    }
-                    _fileInfoCache[key] = file;
-                }
-                if (disposed || token.IsCancellationRequested) return; root.Children.Clear();
-                if (file.ValueKind != JsonValueKind.Object) { root.Children.Add(Muted("服务器未提供此文件的媒体信息。")); return; }
-                root.Children.Add(Muted("共 " + J(file, "sourceCount", "1") + " 个版本"));
-                if (file.TryGetProperty("video", out var video) && video.ValueKind == JsonValueKind.Object)
-                {
-                    var width = N(video, "width"); var height = N(video, "height");
-                    Add("视频", new[] { "分辨率 / 宽高比  " + (width > 0 && height > 0 ? $"{width} × {height} · {width / height:0.###}:1" : "未知"),
-                        "编码 / Profile  " + J(video, "codec") + " · " + J(video, "profile"), "码率  " + Bitrate(N(video,"bitrate")),
-                        "帧率  " + J(video,"frameRate") + " fps", "动态范围  " + J(video,"videoRangeType"),
-                        "色彩  " + J(video,"colorPrimaries") + " · " + J(video,"colorTransfer") + " · " + J(video,"colorSpace") + " · " + J(video,"colorRange"),
-                        "位深 / 扫描  " + J(video,"bitDepth") + " bit · " + (J(video,"isInterlaced") == "True" ? "隔行" : "逐行") });
-                }
-                if (file.TryGetProperty("audioTracks", out var tracks) && tracks.ValueKind == JsonValueKind.Array)
-                    foreach (var track in tracks.EnumerateArray()) Add("音轨", new[] { J(track,"title") + " · " + J(track,"language") + " · " + J(track,"codec"), J(track,"channels") + " 声道 · " + J(track,"channelLayout") + " · " + J(track,"sampleRate") + " Hz · " + Bitrate(N(track,"bitrate")) + Flags(track) });
-                if (file.TryGetProperty("subtitleTracks", out var subtitles) && subtitles.ValueKind == JsonValueKind.Array)
-                    foreach (var track in subtitles.EnumerateArray()) Add("字幕", new[] { J(track,"title") + " · " + J(track,"language") + " · " + J(track,"codec") + Flags(track) });
-                Add("文件", new[] { "容器  " + J(file,"container"), "大小  " + (N(file,"sizeBytes") / 1048576).ToString("N1") + " MiB", "文件名  " + J(file,"fileName"), "时长  " + TimeSpan.FromSeconds(Math.Max(0,N(file,"durationSeconds"))).ToString(@"hh\:mm\:ss") });
-                root.Children.Add(Button("刷新媒体信息", () => Load(true)));
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { if (!disposed && !token.IsCancellationRequested) { root.Children.Clear(); root.Children.Add(Muted("媒体信息加载失败：" + ex.Message)); root.Children.Add(Button("重试", () => Load(true))); } }
-        }
-        void Add(string heading, string[] fields) { var block = Stack(8); block.Children.Add(Text(heading, 13, true)); foreach (var field in fields) block.Children.Add(Muted(field, 12)); root.Children.Add(Panel(block, new Thickness(18))); }
-        root.Loaded += (_, _) => { disposed = false; Load(); }; return root;
-    }
-    private static string Flags(JsonElement value) => string.Join("", new[] { ("isDefault", " · 默认"), ("isForced", " · 强制"), ("isExternal", " · 外挂") }.Where(x => value.TryGetProperty(x.Item1, out var flag) && flag.ValueKind == JsonValueKind.True).Select(x => x.Item2));
-    private static string J(JsonElement value, string name, string fallback = "") => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var field) && field.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) ? field.ToString() : fallback;
-    private static double N(JsonElement value, string name) => double.TryParse(J(value, name), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : 0;
-    private static string Bitrate(double value) => value <= 0 ? "未知" : value >= 1000000 ? $"{value / 1000000:0.##} Mbps" : $"{value / 1000:0.#} kbps";
-
     private UIElement StillsRail(string[] stills)
     {
         var section = Stack(10);
