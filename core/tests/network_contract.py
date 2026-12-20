@@ -24,6 +24,9 @@ class Handler(BaseHTTPRequestHandler):
         self.server.records.append({'path': self.path, 'port': self.client_address[1],
             'authorization': self.headers.get('Authorization', ''),
             'cookie': self.headers.get('Cookie', ''), 'agent': self.headers.get('User-Agent', '')})
+        request_recorded = getattr(self.server, 'request_recorded', None)
+        if request_recorded is not None:
+            request_recorded.set()
 
     def respond(self, value, status=200, headers=None):
         body = json.dumps(value).encode()
@@ -207,12 +210,11 @@ class NetworkContract(unittest.TestCase):
 
     def test_cancelled_request_does_not_block_shared_executor_or_other_requests(self):
         self.success('request.prepare', requestId='slow')
+        self.server.request_recorded = threading.Event()
         with concurrent.futures.ThreadPoolExecutor() as pool:
             pending = pool.submit(self.call, 'bangumi.request', url=self.base + '/slow', requestId='slow')
-            deadline = time.monotonic() + 1
-            while not self.server.records and time.monotonic() < deadline:
-                time.sleep(0.005)
-            self.assertTrue(self.server.records)
+            self.assertTrue(self.server.request_recorded.wait(timeout=5))
+            self.assertEqual(self.server.records[0]['path'], '/slow')
             self.success('endpoint.probe', url=self.base)
             start = time.monotonic()
             self.success('request.cancel', requestId='slow')
