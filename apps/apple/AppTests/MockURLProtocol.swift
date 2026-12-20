@@ -74,8 +74,31 @@ enum TestSupport {
             "name": "OcPlayer \(tag)",
             "html_url": "https://github.com/test/test/releases/tag/\(tag)",
             "published_at": "2026-09-01T10:00:00Z",
-            "prerelease": false
+            "prerelease": false,
+            "assets": [
+                { "name": "OcPlayer-macOS-arm64.zip", "browser_download_url": "https://example.com/mac.zip" },
+                { "name": "OcPlayer-ios-unsigned.ipa", "browser_download_url": "https://example.com/ios.ipa" }
+            ]
         }
         """
+    }
+
+    static func releaseListJSON(_ releases: [(String, Bool)]) -> String {
+        let body = releases.map { tag, prerelease in
+            """
+            {
+                "tag_name": "\(tag)",
+                "html_url": "https://github.com/test/test/releases/tag/\(tag)",
+                "published_at": "2026-09-01T10:00:00Z",
+                "prerelease": \(prerelease),
+                "draft": false,
+                "assets": [
+                    { "name": "OcPlayer-macOS-arm64.zip", "browser_download_url": "https://example.com/\(tag).zip" },
+                    { "name": "OcPlayer-ios-unsigned.ipa", "browser_download_url": "https://example.com/\(tag).ipa" }
+                ]
+            }
+            """
+        }.joined(separator: ",")
+        return "[\(body)]"
     }
 }

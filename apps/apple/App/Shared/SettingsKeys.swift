@@ -99,6 +99,8 @@ enum SettingsKeys {
     /// 更新检查：用户选择忽略提醒的版本号。
     /// 串里的 `OcPlayer` 大小写是历史原样——改掉等于丢用户的忽略记录。
     static let updateIgnoredVersion = "dev.jumusu.OcPlayer.ignoredVersion"
+    /// 更新检查通道（stable / preview）。
+    static let updateChannel = "dev.jumusu.ocplayer.update.channel"
 }
 
 extension UserDefaults {

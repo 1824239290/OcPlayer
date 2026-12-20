@@ -9,6 +9,9 @@ on:
       version:
         type: string
         default: ''
+      release-tag:
+        type: string
+        default: ''
       artifact-name:
         type: string
         default: windows-verification
@@ -86,9 +89,11 @@ jobs:
       - name: Verify self-contained installer packaging
         env:
           RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_TAG: ${{ inputs.release-tag }}
         run: |
           $package = @{ OutputDirectory = 'artifacts/verification/windows-installer' }
           if ($env:RELEASE_VERSION) { $package.Version = $env:RELEASE_VERSION }
+          if ($env:RELEASE_TAG) { $package.ReleaseTag = $env:RELEASE_TAG }
           ./scripts/package-windows.ps1 @package
       - name: Upload Windows evidence and installer
         if: always()

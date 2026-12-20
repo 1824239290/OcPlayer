@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Unified release tag (macOS + iOS + Windows), for example v0.4.0"
+        description: "Unified release tag (macOS + iOS + Windows), for example v0.5.0"
         required: true
 
 permissions:
@@ -68,6 +68,11 @@ jobs:
           release_commit="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
           git checkout --detach "$release_commit"
           test -d apps/apple || { echo 'Use the historical tag workflow for pre-monorepo releases' >&2; exit 2; }
+          configured_version="$(sed -n 's/^MARKETING_VERSION *= *//p' apps/apple/Config/App.xcconfig | head -1 | tr -d '[:space:]')"
+          if [[ "$windows_version" != "$configured_version" ]]; then
+            echo "Release tag $RELEASE_TAG does not match MARKETING_VERSION=$configured_version" >&2
+            exit 2
+          fi
           echo "commit=$release_commit" >> "$GITHUB_OUTPUT"
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "windows_version=$windows_version" >> "$GITHUB_OUTPUT"
@@ -312,6 +317,9 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            if [[ "$RELEASE_TAG" == *-* ]]; then
+              gh release edit "$RELEASE_TAG" --prerelease --latest=false
+            fi
             gh release upload "$RELEASE_TAG" dist/* --clobber
             exit 0
           fi
@@ -344,7 +352,7 @@ jobs:
             flags+=(--generate-notes)
           fi
           if [[ "$RELEASE_TAG" == *-* ]]; then
-            flags+=(--prerelease)
+            flags+=(--prerelease --latest=false)
           fi
           gh release create "$RELEASE_TAG" dist/* "${flags[@]}"
 
@@ -460,6 +468,7 @@ jobs:
     with:
       ref: ${{ needs.tests.outputs.commit }}
       version: ${{ needs.tests.outputs.windows_version }}
+      release-tag: ${{ needs.tests.outputs.tag }}
       artifact-name: OcPlayer-${{ needs.tests.outputs.tag }}-Windows-x64
 
   windows-publish:

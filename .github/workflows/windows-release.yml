@@ -44,6 +44,7 @@ jobs:
     with:
       ref: ${{ needs.source.outputs.commit }}
       version: ${{ needs.source.outputs.version }}
+      release-tag: ${{ needs.source.outputs.tag }}
       artifact-name: windows-release
   publish:
     needs: [source, build]

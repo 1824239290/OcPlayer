@@ -10,7 +10,7 @@ internal sealed record RuntimePreferences(
     string SubtitleLanguage = "zh-Hans", string SubtitlePosition = "unset", int SubtitleMargin = 0,
     string? SubtitleColor = null, string? SubtitleOutlineColor = null, int SubtitleOutlineWidth = 0,
     bool? SubtitleBold = null, bool OverrideSubtitleStyles = false, string QualityEnhancement = "off",
-    string UserAgent = "", bool DetailedLogging = false, bool DanmakuDiagnostics = false)
+    string UserAgent = "", bool DetailedLogging = false, bool DanmakuDiagnostics = false, string UpdateChannel = "stable")
 {
     public string EffectiveUserAgent => string.IsNullOrWhiteSpace(UserAgent) ? "OcPlayer/0.3.0 (Windows)" : UserAgent;
     public RuntimePreferences Validated()
@@ -22,10 +22,13 @@ internal sealed record RuntimePreferences(
             || SubtitleMargin is < 0 or > 200 || SubtitleMargin % 10 != 0 || SubtitleOutlineWidth is < 0 or > 32
             || !new[] { "off", "artcnn-f16", "artcnn-f32", "artcnn-f16-denoise" }.Contains(QualityEnhancement))
             throw new ArgumentException("播放或字幕设置无效。");
+        if (!new[] { "stable", "preview" }.Contains(UpdateChannel, StringComparer.OrdinalIgnoreCase))
+            throw new ArgumentException("更新通道无效。");
         static string? Color(string? raw) => string.IsNullOrWhiteSpace(raw) ? null : Regex.IsMatch(raw, "^#[0-9a-fA-F]{8}$")
             ? raw.ToUpperInvariant() : throw new ArgumentException("颜色请输入 #RRGGBBAA（含透明度）。");
         return this with { UserAgent = new string((UserAgent ?? "").Where(c => !char.IsControl(c)).ToArray()).Trim(),
-            SubtitleColor = Color(SubtitleColor), SubtitleOutlineColor = Color(SubtitleOutlineColor) };
+            SubtitleColor = Color(SubtitleColor), SubtitleOutlineColor = Color(SubtitleOutlineColor),
+            UpdateChannel = UpdateChannel.ToLowerInvariant() };
     }
 }
 

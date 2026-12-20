@@ -81,7 +81,7 @@ Core-enabled macOS 的完整接入检查：
 - 公共验证：`artifacts/verification`；Core 缓存：`core/target`。
 - Windows 产物：`apps/windows/artifacts`、`apps/windows/native/OcPlayerCore`；Apple 产物：`apps/apple/.local-build`、`apps/apple/dist`。
 - 公共 Swift 绑定只在 `core/bindings/apple/OcPlayerCore` 修改；禁止重新复制到 Apple Packages。
-- Apple 使用 `v*`、Windows 使用 `windows/v*`；发行检查与打包始终检出同一标签提交。
-- Windows 更新器默认读取 GitHub 同仓库的稳定 `windows/v*` 发行，保留 `OCP_UPDATE_FEED` 和旧单对象响应；不会要求 GitHub runner 访问内网 Gitea 来发布安装包。
-- GitHub 的 `latest` 保留给 Apple `v*`，以兼容现有 Apple 更新器。Windows 发行创建和重发均使用 `--latest=false`；将来独立发布 Core SDK 也必须设置 `make_latest=false`。
+- 统一 `v*` 标签构建 macOS、iOS 与 Windows，Windows-only 发行兼容 `windows/v*`。发行检查与打包始终检出同一标签提交，统一标签的基础版本须与 `App.xcconfig` 的 `MARKETING_VERSION` 一致。
+- 各端更新器从 GitHub 同仓库的发行列表筛选当前平台可安装的版本，默认接收正式版，用户可在「设置 → 关于」切换到 Preview 通道。Preview 通道同时接收预发布版和正式版，版本比较与忽略记录保留完整预发布标签。Windows 继续支持 `OCP_UPDATE_FEED` 和旧单对象响应。
+- 统一 Preview 标签使用 `--prerelease --latest=false`。Windows-only 发行和独立 Core SDK 发行使用 `--latest=false`，GitHub 的 `latest` 指向统一正式版。
 - 提交代码和标签同步到 Gitea/GitHub 后核对对象 ID。旧仓库在验收与切换完成前不归档。

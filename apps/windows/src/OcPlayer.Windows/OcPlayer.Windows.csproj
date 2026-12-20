@@ -10,9 +10,15 @@
     <UseWinUI>true</UseWinUI>
     <!-- Installer releases publish an unpackaged, fully self-contained application. -->
     <WindowsPackageType>None</WindowsPackageType>
+    <!-- ReleaseTag is injected by the release packager and defaults to the
+         conventional stable tag for direct/developer builds. -->
+    <ReleaseTag Condition="'$(ReleaseTag)' == ''">v$(Version)</ReleaseTag>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="ReleaseTag" Value="$(ReleaseTag)" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\OcPlayer.CoreAdapter\OcPlayer.CoreAdapter.csproj" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.6.5" />

@@ -42,6 +42,9 @@
 	<!-- 构建时注入的 Git 提交哈希，用于版本号关于页展示与启动日志排查 -->
 	<key>GitCommit</key>
 	<string>$(GIT_COMMIT_HASH)</string>
+	<!-- 发布构建可注入完整 GitHub tag（例如 v0.5.0-preview.1）。旧构建回退到稳定版本号。 -->
+	<key>ReleaseTag</key>
+	<string>$(RELEASE_TAG)</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

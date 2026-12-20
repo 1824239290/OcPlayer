@@ -2,6 +2,7 @@
 param(
     [ValidateSet('x64', 'ARM64')][string]$Platform = 'x64',
     [string]$Version,
+    [string]$ReleaseTag,
     [int]$BuildNumber = 0,
     [string]$CoreRoot = (Join-Path $PSScriptRoot '..\..\..\core'),
     [string]$VcRuntimeDirectory,
@@ -22,6 +23,8 @@ if (!$Version) {
     $Version = $versionSetting.Matches[0].Groups[1].Value
 }
 if ($Version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw "Invalid application version: $Version" }
+if (!$ReleaseTag) { $ReleaseTag = "v$Version" }
+if ($ReleaseTag -notmatch '^(windows/)?v\d+\.\d+\.\d+(\.\d+)?([-+][A-Za-z0-9.-]+)?$') { throw "Invalid release tag: $ReleaseTag" }
 if ($BuildNumber -le 0) {
     $buildValue = if ($env:BUILD_NUMBER) { $env:BUILD_NUMBER } else { $env:GITHUB_RUN_NUMBER }
     if ($buildValue) {
@@ -82,7 +85,7 @@ if (!$SkipPublish) {
     $staging = Join-Path $OutputDirectory ('publish-' + [Guid]::NewGuid().ToString('N'))
     $rid = if ($Platform -eq 'ARM64') { 'win-arm64' } else { 'win-x64' }
     Invoke-Checked dotnet @('publish', "$workspace\src\OcPlayer.Windows\OcPlayer.Windows.csproj", '-c', 'Release', '-r', $rid,
-        "-p:Platform=$Platform", "-p:Version=$Version", "-p:InformationalVersion=$Version+build.$BuildNumber", "-p:OcpCoreRoot=$([IO.Path]::GetFullPath($CoreRoot))\",
+        "-p:Platform=$Platform", "-p:Version=$Version", "-p:ReleaseTag=$ReleaseTag", "-p:InformationalVersion=$Version+build.$BuildNumber", "-p:OcpCoreRoot=$([IO.Path]::GetFullPath($CoreRoot))\",
         '-p:SelfContained=true', '-p:WindowsAppSDKSelfContained=true', '-p:WindowsAppSdkDeploymentManagerInitialize=false',
         '-p:PublishSingleFile=false', '-p:PublishTrimmed=false', '-p:PublishReadyToRun=true', '-p:DebugType=None', '-p:DebugSymbols=false', '-o', $staging)
     if (Test-Path -LiteralPath $publishDirectory) {
@@ -164,7 +167,7 @@ Invoke-Checked $iscc @(
     "$workspace\installer\OcPlayer.iss"
 )
 if ($CertificateThumbprint) { Invoke-Checked $signTool @('sign', '/sha1', $CertificateThumbprint, '/fd', 'SHA256', '/tr', $TimestampUrl, '/td', 'SHA256', $installer) }
-[ordered]@{ version = $Version; buildNumber = $BuildNumber; platform = $Platform; installer = [IO.Path]::GetFileName($installer); installerFormat = 'InnoSetup'; sha256 = (Get-FileHash -LiteralPath $installer).Hash;
+[ordered]@{ ReleaseTag = $ReleaseTag; version = $Version; buildNumber = $BuildNumber; platform = $Platform; installer = [IO.Path]::GetFileName($installer); installerFormat = 'InnoSetup'; sha256 = (Get-FileHash -LiteralPath $installer).Hash;
     selfContained = $true; signed = [bool]$CertificateThumbprint; coreCommit = $receipt.coreCommit; kernelCommit = $receipt.kernelCommit;
     visualCppRuntime = (Get-Item -LiteralPath (Join-Path $publishDirectory 'vcruntime140.dll')).VersionInfo.FileVersion } |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputDirectory 'release.json') -Encoding utf8

@@ -4,7 +4,7 @@
   <img src="apps/apple/Docs/images/home.jpg" alt="OcPlayer 首页：媒体库、继续观看与海报氛围背景" width="880">
 </p>
 
-为 Jellyfin / Emby / 飞牛影视打造的原生播放器，也可以把**本地文件夹、WebDAV 与 SMB 共享**直接添加为媒体来源（TMDB 自动刮削）。主力支持 **macOS** 与 **iOS / iPadOS**（SwiftUI），仓库内同时维护跨平台共享 Rust Core 与 **Windows** 客户端（WinUI 3 + .NET 10，**目前因测试设备损坏处于搁置状态**）。播放内核基于 Rust 编写的 [liberika](https://github.com/AimesSoft/liberika)（原名 Erika，内置 FFmpeg 解码 + libass 字幕渲染），弹幕接入弹弹play，另集成观影统计、Bangumi 追番与 MoviePilot 找片 / 下载 / 订阅。
+为 Jellyfin / Emby / 飞牛影视打造的原生播放器，也可以把**本地文件夹、WebDAV 与 SMB 共享**直接添加为媒体来源（TMDB 自动刮削）。支持 **macOS** 与 **iOS / iPadOS**（SwiftUI）和 Windows 客户端（WinUI 3 + .NET 10），并维护跨平台共享 Rust Core。播放内核基于 Rust 编写的 [liberika](https://github.com/AimesSoft/liberika)（原名 Erika，内置 FFmpeg 解码 + libass 字幕渲染），弹幕接入弹弹play，另集成观影统计、Bangumi 追番与 MoviePilot 找片 / 下载 / 订阅。
 
 <table>
   <tr>
@@ -33,16 +33,18 @@ Bangumi / MoviePilot 不用可在设置里停用，相关入口会自动隐藏�
 
 - **macOS**：macOS 26 及以上（Apple Silicon）
 - **iOS / iPadOS**：iOS 26 及以上（iPhone / iPad）
-- **Windows**（当前搁置，测试设备损坏）：Windows 11（最低 Windows 10 1809，x64）
+- **Windows**：Windows 11（最低 Windows 10 1809，x64）
 - **服务器**：Jellyfin 10.x / 12.x、Emby 4.x、飞牛影视（fnOS TrimMedia，v1.2.1102 实机验证）；也可以只用本地 / WebDAV / SMB 文件媒体库
 
 ## 下载
 
-预编译版本见 [GitHub Releases](https://github.com/1824239290/OcPlayer/releases)（Apple 使用 `v*` 标签，Windows 预留 `windows/v*` 标签，各端独立发版）：
+预编译版本见 [GitHub Releases](https://github.com/1824239290/OcPlayer/releases)（统一 `v*` 标签构建 macOS、iOS 与 Windows；Windows-only 更新可使用 `windows/v*` 标签）：
 
 - **macOS**：`OcPlayer-<版本>-macOS-arm64.dmg`（附 SHA256 校验文件），打开把 App 拖进「应用程序」
 - **iOS / iPadOS**：`OcPlayer-<版本>-ios-unsigned.ipa`（附 SHA256 校验文件），未签名，用 [AltStore](https://altstore.io/) / [Sideloadly](https://sideloadly.io/) / TrollStore 等工具重签安装
-- **Windows**：当前开发已**搁置（测试设备损坏）**，暂不跟进发版；仓库保留完整源码与 Inno Setup 打包脚本，有需要可自行从源码构建
+- **Windows**：`OcPlayer-<版本>-x64(<构建号>)-Setup.exe`（自包含安装程序，附 `SHA256SUMS-windows.txt`）
+
+在「设置 → 关于 → 更新通道」可选择「正式版」或「Preview」。默认接收正式版，Preview 通道同时接收预发布版和正式版的较新更新。
 
 > [!NOTE]
 > 产物未经 Apple 公证。macOS 首次打开若遇 Gatekeeper 提示，进入「系统设置 → 隐私与安全性」在安全性分区找到 App 点「仍要打开」即可；iOS 的签名与证书问题请参考所选侧载工具的说明。
@@ -67,7 +69,7 @@ Bangumi / MoviePilot 不用可在设置里停用，相关入口会自动隐藏�
 | 目录 | 说明 | 开发状态 | 组件文档 |
 | --- | --- | --- | --- |
 | `apps/apple/` | macOS / iOS / iPadOS 客户端（SwiftUI、Xcode、SwiftPM） | 积极维护 | [Apple README](apps/apple/README.md) |
-| `apps/windows/` | Windows 桌面客户端（WinUI 3、.NET 10、C#） | 搁置（测试设备损坏） | [Windows README](apps/windows/README.md) |
+| `apps/windows/` | Windows 桌面客户端（WinUI 3、.NET 10、C#） | 随统一版本发版 | [Windows README](apps/windows/README.md) |
 | `core/` | 跨平台共享核心（Rust、C ABI、Swift / C# 绑定） | 维护中 | [Core README](core/README.md) |
 | `docs/` | 仓库级统一开发文档与架构说明 | — | [开发与构建](docs/DEVELOPMENT.md) · [架构与平台边界](docs/ARCHITECTURE.md) |
 
@@ -90,9 +92,9 @@ cd OcPlayer
 
 打包分别使用 `./scripts/package-macos.sh` 和 `./scripts/package-ios.sh`，更多细节见 [apps/apple/README.md](apps/apple/README.md)。
 
-### Windows（搁置：测试设备损坏）
+### Windows
 
-> Windows 客户端目前因测试设备损坏已搁置开发，以下构建步骤保留供自行编译参考。
+Windows 客户端支持统一版本发布，以下内容介绍本地构建与打包流程。
 
 需要 .NET 10 SDK、Visual Studio C++ 工具链（x64）、Rust/MSVC、Python、含 `libclang.dll` 的 LLVM，以及构建内核所需的 CMake 与 Ninja。Windows 克隆需开启长路径支持：
 
