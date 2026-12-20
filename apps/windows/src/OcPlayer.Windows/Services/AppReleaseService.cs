@@ -131,12 +131,12 @@ internal static class AppReleaseService
             foreach (var release in data.EnumerateArray())
             {
                 if (release.ValueKind != JsonValueKind.Object) continue;
-                var tag = Json.Text(release, "tag_name");
-                var prerelease = release.TryGetProperty("prerelease", out var prereleaseValue) && prereleaseValue.ValueKind == JsonValueKind.True;
-                var draft = release.TryGetProperty("draft", out var draftValue) && draftValue.ValueKind == JsonValueKind.True;
-                if (draft || (selectedChannel == UpdateChannel.Stable && (prerelease || tag.Split('+')[0].Contains('-')))
-                    || !IsWindowsTag(tag) || !HasWindowsAsset(release)) continue;
-                if (selected is null || CompareVersions(Json.Text(release, "tag_name"), Json.Text(selected.Value, "tag_name")) > 0) selected = release;
+                var candidateTag = Json.Text(release, "tag_name");
+                var candidatePrerelease = release.TryGetProperty("prerelease", out var candidatePrereleaseValue) && candidatePrereleaseValue.ValueKind == JsonValueKind.True;
+                var candidateDraft = release.TryGetProperty("draft", out var candidateDraftValue) && candidateDraftValue.ValueKind == JsonValueKind.True;
+                if (candidateDraft || (selectedChannel == UpdateChannel.Stable && (candidatePrerelease || candidateTag.Split('+')[0].Contains('-')))
+                    || !IsWindowsTag(candidateTag) || !HasWindowsAsset(release)) continue;
+                if (selected is null || CompareVersions(candidateTag, Json.Text(selected.Value, "tag_name")) > 0) selected = release;
             }
             if (selected is null) return null;
             data = selected.Value;
