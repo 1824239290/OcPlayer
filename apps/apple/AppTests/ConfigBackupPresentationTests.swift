@@ -50,7 +50,7 @@ final class ConfigBackupPresentationTests: XCTestCase {
             picker.delegate?.documentPicker?(picker, didPickDocumentsAt: [url])
             if providerDelay > 0 {
                 try await self.waitUntil("慢速读取不应阻塞选择器关闭或主线程") {
-                    host.presentedViewController == nil
+                    self.documentPicker(in: host) == nil
                 }
             }
             try await self.waitUntil("选择备份后没有恢复确认框") {
