@@ -20,6 +20,20 @@ struct AboutSettingsView: View {
             SettingsGlassSection {
                 KeyValueRow(label: "版本", value: AppVersion.displayString)
                 SettingsGlassDivider()
+                Picker("更新通道", selection: Binding(
+                    get: { updateChecker.channel },
+                    set: { channel in
+                        guard channel != updateChecker.channel else { return }
+                        updateChecker.setChannel(channel)
+                        Task { await updateChecker.checkForUpdates(isUserInitiated: true) }
+                    }
+                )) {
+                    ForEach(UpdateChannel.allCases, id: \.self) { channel in
+                        Text(channel.title).tag(channel)
+                    }
+                }
+                .pickerStyle(.menu)
+                SettingsGlassDivider()
                 UpdateCheckRow(
                     checker: updateChecker,
                     onShowRelease: { release in

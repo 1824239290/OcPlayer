@@ -8,14 +8,16 @@ final class AppUpdateCheckerTests: XCTestCase {
 
     private func makeChecker(
         defaults: UserDefaults,
-        checkInterval: TimeInterval = 24 * 60 * 60
+        checkInterval: TimeInterval = 24 * 60 * 60,
+        currentReleaseTag: String = AppVersion.currentReleaseTag
     ) -> AppUpdateChecker {
         AppUpdateChecker(
             repoOwner: "test",
             repoName: "test",
             session: URLSession(configuration: TestSupport.mockedSessionConfiguration()),
             defaults: defaults,
-            checkInterval: checkInterval
+            checkInterval: checkInterval,
+            currentReleaseTag: currentReleaseTag
         )
     }
 
@@ -108,5 +110,49 @@ final class AppUpdateCheckerTests: XCTestCase {
 
         checker.clearIgnoredVersion()
         XCTAssertNil(checker.ignoredVersion)
+    }
+
+    func testPreviewChannelUsesSemverPrereleaseOrderingAndStableChannelFiltersIt() async {
+        let defaults = TestSupport.isolatedDefaults("AppUpdateCheckerTests.channel")
+        let counter = RequestCounter()
+        MockURLProtocol.handler = { request in
+            counter.increment()
+            return TestSupport.response(TestSupport.releaseListJSON([
+                ("v0.5.0", false),
+                ("v0.5.1-preview.2", true),
+                ("v0.5.1-preview.10", true),
+            ]), status: 200, for: request.url!)
+        }
+        let checker = makeChecker(
+            defaults: defaults,
+            checkInterval: 24 * 60 * 60,
+            currentReleaseTag: "v0.5.0-preview.2")
+        checker.setChannel(.preview)
+
+        await checker.checkForUpdates(isUserInitiated: true)
+        guard case .updateAvailable(let preview) = checker.state else {
+            return XCTFail("Preview channel should expose the highest numeric prerelease")
+        }
+        XCTAssertEqual(preview.tagName, "v0.5.1-preview.10")
+        XCTAssertEqual(counter.count, 1)
+
+        checker.setChannel(.stable)
+        await checker.checkForUpdates(isUserInitiated: true)
+        guard case .updateAvailable(let stable) = checker.state else {
+            return XCTFail("Stable channel should offer the stable build over an installed preview")
+        }
+        XCTAssertEqual(stable.tagName, "v0.5.0")
+        XCTAssertEqual(counter.count, 2)
+    }
+
+    func testChannelSelectionPersistsAndSameValueDoesNotResetThrottle() async {
+        let defaults = TestSupport.isolatedDefaults("AppUpdateCheckerTests.channelPersistence")
+        let checker = makeChecker(defaults: defaults)
+        XCTAssertEqual(checker.channel, .stable)
+        checker.setChannel(.stable)
+        XCTAssertNil(defaults.object(forKey: SettingsKeys.updateChannel))
+        checker.setChannel(.preview)
+        XCTAssertEqual(checker.channel, .preview)
+        XCTAssertEqual(defaults.string(forKey: SettingsKeys.updateChannel), "preview")
     }
 }

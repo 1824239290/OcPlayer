@@ -201,6 +201,14 @@ internal static partial class Program
             Assert(windowsRelease is { Version: "v1001.0.0", Notes: "Windows fixture" } && windowsRelease.DownloadUrl == fixture.Url + "windows-download",
                 "shared repository update feed selects the newest stable Windows tag and excludes Apple, Core, drafts and prereleases");
             Assert(AppReleaseService.CompareVersions("windows/v1001.0.0", "v1000.0.0") > 0, "Windows tag namespace preserves numeric version comparison");
+            Environment.SetEnvironmentVariable("OCP_UPDATE_FEED", fixture.Url + "preview-releases");
+            RuntimeSettings.Save(RuntimeSettings.Current with { UpdateChannel = "preview" });
+            var previewRelease = await AppReleaseService.Check();
+            Assert(previewRelease is { Version: "v1003.0.0-preview.1" } && previewRelease.DownloadUrl == fixture.Url + "unified-preview-download",
+                "preview channel accepts unified v* prereleases and selects a compatible Windows installer");
+            RuntimeSettings.Save(RuntimeSettings.Current with { UpdateChannel = "stable" });
+            var stableUnified = await AppReleaseService.Check();
+            Assert(stableUnified is { Version: "v1002.0.0" }, "stable channel excludes the unified prerelease while retaining its stable release");
             Environment.SetEnvironmentVariable("OCP_UPDATE_FEED", fixture.Url + "release-page-one");
             Assert((await AppReleaseService.Check())?.Version == "v1001.0.0", "update lookup follows same-origin pagination when Apple releases fill the first page");
             Environment.SetEnvironmentVariable("OCP_UPDATE_FEED", fixture.Url + "non-windows-releases");
@@ -317,15 +325,18 @@ internal static partial class Program
                     "/v1/search/episodes" => new { success = true, animes = query.GetValueOrDefault("anime") is "Alias title" or "Alternate alias"
                         ? new object[] { new { animeId = 91, animeTitle = "Alias title", type = "tvseries", episodes = new[] { new { episodeId = 91001, episodeTitle = "第1集" } } } } : [] },
                     "/v1/comment/91001" or "/v1/comments/91001" => new { count = 1, comments = new[] { new { p = "1,1,16777215", m = "alias fixture" } } },
-                    "/release" => new { tag_name = "v999.0.0", published_at = "2026-11-16T00:00:00Z", body = "Fixture changes", html_url = Url + "download" },
+                    "/release" => new { tag_name = "v999.0.0", published_at = "2026-11-16T00:00:00Z", body = "Fixture changes", html_url = Url + "download", assets = new object[] { new { name = "OcPlayer-v999.0.0-Setup.exe", browser_download_url = Url + "setup" } } },
                     "/releases" or "/release-page-two" => new[] {
-                        new { tag_name = "v9999.0.0", published_at = "2026-11-17T00:00:00Z", body = "Apple fixture", html_url = Url + "apple-download", draft = false, prerelease = false },
-                        new { tag_name = "core/v9999.0.0", published_at = "2026-11-17T00:00:00Z", body = "Core fixture", html_url = Url + "core-download", draft = false, prerelease = false },
-                        new { tag_name = "windows/v1000.0.0", published_at = "2026-11-17T00:00:00Z", body = "Older fixture", html_url = Url + "older-download", draft = false, prerelease = false },
-                        new { tag_name = "windows/v1001.0.0", published_at = "2026-11-16T00:00:00Z", body = "Windows fixture", html_url = Url + "windows-download", draft = false, prerelease = false },
-                        new { tag_name = "windows/v1002.0.0", published_at = "2026-11-17T00:00:00Z", body = "Draft fixture", html_url = Url + "draft-download", draft = true, prerelease = false },
-                        new { tag_name = "windows/v1003.0.0", published_at = "2026-11-17T00:00:00Z", body = "Prerelease fixture", html_url = Url + "prerelease-download", draft = false, prerelease = true } },
-                    "/non-windows-releases" or "/release-page-one" => new[] { new { tag_name = "v9999.0.0", published_at = "2026-11-17T00:00:00Z", body = "Apple fixture", html_url = Url + "apple-download" } },
+                        new { tag_name = "v9999.0.0", published_at = "2026-11-17T00:00:00Z", body = "Apple fixture", html_url = Url + "apple-download", draft = false, prerelease = false, assets = new object[] { new { name = "OcPlayer-v9999.0.0-macOS-arm64.zip", browser_download_url = Url + "apple-asset" } } },
+                        new { tag_name = "core/v9999.0.0", published_at = "2026-11-17T00:00:00Z", body = "Core fixture", html_url = Url + "core-download", draft = false, prerelease = false, assets = Array.Empty<object>() },
+                        new { tag_name = "windows/v1000.0.0", published_at = "2026-11-17T00:00:00Z", body = "Older fixture", html_url = Url + "older-download", draft = false, prerelease = false, assets = new object[] { new { name = "OcPlayer-windows-v1000.0.0-Setup.exe", browser_download_url = Url + "older-asset" } } },
+                        new { tag_name = "windows/v1001.0.0", published_at = "2026-11-16T00:00:00Z", body = "Windows fixture", html_url = Url + "windows-download", draft = false, prerelease = false, assets = new object[] { new { name = "OcPlayer-windows-v1001.0.0-Setup.exe", browser_download_url = Url + "windows-asset" } } },
+                        new { tag_name = "windows/v1002.0.0", published_at = "2026-11-17T00:00:00Z", body = "Draft fixture", html_url = Url + "draft-download", draft = true, prerelease = false, assets = new object[] { new { name = "OcPlayer-windows-v1002.0.0-Setup.exe", browser_download_url = Url + "draft-asset" } } },
+                        new { tag_name = "windows/v1003.0.0", published_at = "2026-11-17T00:00:00Z", body = "Prerelease fixture", html_url = Url + "prerelease-download", draft = false, prerelease = true, assets = new object[] { new { name = "OcPlayer-windows-v1003.0.0-Setup.exe", browser_download_url = Url + "prerelease-asset" } } } },
+                    "/preview-releases" => new[] {
+                        new { tag_name = "v1002.0.0", published_at = "2026-11-17T00:00:00Z", body = "Unified stable fixture", html_url = Url + "unified-stable-download", draft = false, prerelease = false, assets = new object[] { new { name = "OcPlayer-v1002.0.0-Setup.exe", browser_download_url = Url + "unified-stable-asset" } } },
+                        new { tag_name = "v1003.0.0-preview.1", published_at = "2026-11-18T00:00:00Z", body = "Unified preview fixture", html_url = Url + "unified-preview-download", draft = false, prerelease = true, assets = new object[] { new { name = "OcPlayer-v1003.0.0-preview.1-Setup.exe", browser_download_url = Url + "unified-preview-asset" } } } },
+                    "/non-windows-releases" or "/release-page-one" => new[] { new { tag_name = "v9999.0.0", published_at = "2026-11-17T00:00:00Z", body = "Apple fixture", html_url = Url + "apple-download", assets = new object[] { new { name = "OcPlayer-v9999.0.0-macOS-arm64.zip", browser_download_url = Url + "apple-asset" } } } },
                     _ => new { ok = true }
                 };
                 var bytes = path == "/poster.jpg" ? new byte[] { 1, 2, 3, 4 } : Encoding.UTF8.GetBytes(JsonSerializer.Serialize(response));

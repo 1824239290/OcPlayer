@@ -11,37 +11,79 @@ internal sealed partial class RuntimeSettingsPages
     {
         var information = Section(page, "OcPlayer Windows");
         Add(information, SettingsUi.Row("应用版本", SettingsUi.Value(AppReleaseService.DisplayVersion)));
+        var channel = new ComboBox
+        {
+            ItemsSource = new[] { "正式版", "Preview" },
+            SelectedIndex = AppReleaseService.Channel == UpdateChannel.Preview ? 1 : 0,
+            MinWidth = 120, FontSize = 13
+        };
+        Add(information, SettingsUi.Row("更新通道", channel, field: true));
         Add(information, SettingsUi.Row("共享核心", SettingsUi.Value(App.Core?.Version ?? "未就绪")));
         Add(information, SettingsUi.Row("播放内核", SettingsUi.Value("liberika " + KernelVersion.Read())));
         var updates = Section(page, "更新");
         var state = Note("尚未检查更新。");
-        Button? view = null; Button? check = null;
-        check = AsyncAction("检查更新", async () =>
+        Button? view = null;
+        Button? check = null;
+        var checkGeneration = 0;
+        async Task CheckForUpdates()
         {
+            var generation = ++checkGeneration;
+            var selectedChannel = AppReleaseService.Channel;
+            channel.IsEnabled = false;
+            check!.IsEnabled = false;
             state.Text = "正在检查更新…";
             try
             {
                 var release = await AppReleaseService.Check();
-                state.Text = release?.IsNewer == true ? "发现新版本：" + release.Version + (AppReleaseService.IgnoredVersion == release.Version ? "（已忽略自动提醒）" : "") : "当前已是最新版本。";
+                if (generation != checkGeneration || selectedChannel != AppReleaseService.Channel) return;
+                state.Text = release?.IsNewer == true ? "发现新版本：" + release.Version + (release.IsIgnored ? "（已忽略自动提醒）" : "") : "当前已是最新版本。";
                 if (view is not null) view.Visibility = release?.IsNewer == true ? Visibility.Visible : Visibility.Collapsed;
-                check!.Content = "重新检查更新";
-                if (release?.IsNewer == true) await ShowRelease(page.XamlRoot, release);
+                check.Content = "重新检查更新";
+                if (release?.IsNewer == true && page.XamlRoot is { } root) await ShowRelease(root, release);
             }
-            catch (Exception ex) { state.Text = "检查更新失败：" + ex.Message; check!.Content = "重试"; }
-        }); Add(updates, check);
+            catch (Exception ex)
+            {
+                if (generation != checkGeneration || selectedChannel != AppReleaseService.Channel) return;
+                state.Text = "检查更新失败：" + ex.Message;
+                check.Content = "重试";
+            }
+            finally
+            {
+                if (generation == checkGeneration && selectedChannel == AppReleaseService.Channel)
+                {
+                    channel.IsEnabled = true;
+                    check.IsEnabled = true;
+                }
+            }
+        }
+        check = AsyncAction("检查更新", CheckForUpdates);
+        Add(updates, check);
         view = AsyncAction("查看新版说明", async () => { if (AppReleaseService.Latest is { } release) await ShowRelease(page.XamlRoot, release); });
         view.Visibility = AppReleaseService.Latest?.IsNewer == true ? Visibility.Visible : Visibility.Collapsed; Add(updates, view); Add(updates, state);
+        channel.SelectionChanged += async (_, _) =>
+        {
+            if (channel.SelectedIndex < 0) return;
+            var selectedChannel = channel.SelectedIndex == 1 ? UpdateChannel.Preview : UpdateChannel.Stable;
+            if (selectedChannel == AppReleaseService.Channel) return;
+            AppReleaseService.Channel = selectedChannel;
+            if (view is not null) view.Visibility = Visibility.Collapsed;
+            await CheckForUpdates();
+        };
         var links = Section(page, "");
         Add(links, Action($"开源许可证 · {OpenSourceCatalog.Count} 项", () => navigate("settings:开源许可证")));
         Add(links, AsyncAction("项目主页", async () => { await global::Windows.System.Launcher.LaunchUriAsync(new Uri("https://github.com/1824239290/OcPlayer")); }));
         page.Children.Add(Note("This product uses the TMDB API but is not endorsed or certified by TMDB."));
     }
     internal static readonly SemaphoreSlim DialogGate = new(1, 1);
-    internal static async Task<ContentDialogResult?> ShowDialogSafe(ContentDialog dialog)
+    internal static async Task<ContentDialogResult?> ShowDialogSafe(ContentDialog dialog, Func<bool>? shouldShow = null)
     {
         if (dialog.XamlRoot is null) return null;
         await DialogGate.WaitAsync();
-        try { return await dialog.ShowAsync(); }
+        try
+        {
+            if (shouldShow is not null && !shouldShow()) return null;
+            return await dialog.ShowAsync();
+        }
         catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException)
         {
             AppDiagnostics.Write("warning", "显示对话框失败：" + ex.Message);
@@ -54,22 +96,24 @@ internal sealed partial class RuntimeSettingsPages
         try
         {
             var release = await AppReleaseService.Check();
-            if (release?.IsNewer == true && release.Version != AppReleaseService.IgnoredVersion && owner.XamlRoot is not null) await ShowRelease(owner.XamlRoot, release);
+            if (release?.IsNewer == true && !release.IsIgnored && owner.XamlRoot is not null) await ShowRelease(owner.XamlRoot, release);
         }
         catch (Exception ex) { AppDiagnostics.Write("debug", "自动检查更新失败：" + ex.Message); }
     }
     private static async Task ShowRelease(XamlRoot root, AppRelease release)
     {
+        var selectedChannel = AppReleaseService.Channel;
+        if (AppReleaseService.Latest != release) return;
         var panel = new StackPanel { Spacing = 12, Width = Math.Min(460, Math.Max(200, root.Size.Width - 100)) };
         panel.Children.Add(Note("发布日期：" + (release.PublishedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "未提供")));
         panel.Children.Add(new TextBlock { Text = string.IsNullOrWhiteSpace(release.Notes) ? "此版本未提供更新日志。" : release.Notes, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
         var dialog = new ContentDialog { XamlRoot = root, Title = "OcPlayer " + release.Version, Content = new ScrollViewer { Content = panel, MaxHeight = 440 },
             PrimaryButtonText = "前往下载", SecondaryButtonText = "忽略此版本", CloseButtonText = "关闭" };
-        var result = await ShowDialogSafe(dialog);
+        var result = await ShowDialogSafe(dialog, () => AppReleaseService.Channel == selectedChannel && AppReleaseService.Latest == release);
         if (result == ContentDialogResult.Primary && Uri.TryCreate(release.DownloadUrl, UriKind.Absolute, out var downloadUri)
             && (downloadUri.Scheme == "https" || downloadUri.Scheme == "http" && downloadUri.IsLoopback))
             await global::Windows.System.Launcher.LaunchUriAsync(downloadUri);
-        if (result == ContentDialogResult.Secondary) AppReleaseService.Ignore(release.Version);
+        if (result == ContentDialogResult.Secondary) AppReleaseService.Ignore(release.Tag);
     }
     private void Licenses(StackPanel page)
     {

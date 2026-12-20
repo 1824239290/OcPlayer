@@ -17,6 +17,11 @@ if not BASH and os.name == "nt":
     candidate = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git/bin/bash.exe"
     if candidate.is_file():
         BASH = str(candidate)
+BASH_TOOLS = Path(BASH).parent if BASH else None
+if BASH_TOOLS and BASH_TOOLS.name.lower() == "bin" and BASH_TOOLS.parent.name.lower() != "usr":
+    git_usr_bin = BASH_TOOLS.parent / "usr" / "bin"
+    if git_usr_bin.is_dir():
+        BASH_TOOLS = git_usr_bin
 
 
 @unittest.skipUnless(BASH, "Requires Bash for Apple tooling fixture checks")
@@ -118,8 +123,12 @@ elif tool == "codesign":
 
     def invoke(self, platform, architecture="arm64", failure=""):
         environment = os.environ.copy()
+        path_entries = [str(self.tools)]
+        if BASH_TOOLS:
+            path_entries.append(str(BASH_TOOLS))
+        path_entries.append(environment["PATH"])
         environment.update(
-            PATH=str(self.tools) + os.pathsep + environment["PATH"],
+            PATH=os.pathsep.join(path_entries),
             MOCK_LOG=str(self.log),
             MOCK_ARCH=architecture,
             MOCK_RUST_HOST="aarch64-apple-darwin" if architecture == "arm64" else "x86_64-apple-darwin",

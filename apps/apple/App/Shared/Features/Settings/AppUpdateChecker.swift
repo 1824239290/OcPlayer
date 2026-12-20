@@ -12,6 +12,18 @@ public enum AppVersion {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
     }
 
+    /// 当前安装包对应的完整发布 tag。发布脚本注入 `ReleaseTag`，开发包和旧版包
+    /// 没有该字段时按稳定版本回退。
+    public static var currentReleaseTag: String {
+        if let raw = Bundle.main.object(forInfoDictionaryKey: "ReleaseTag") as? String {
+            let tag = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tag.isEmpty, !tag.contains("$("), tag.first == "v" || tag.first == "V" {
+                return tag
+            }
+        }
+        return "v\(currentShortVersion)"
+    }
+
     /// 构建时注入的 Git commit 标识（如 "e657463"、"e657463-dirty" 或本地 Xcode 调试 "dev"）
     public static var gitCommit: String? {
         guard let raw = Bundle.main.object(forInfoDictionaryKey: "GitCommit") as? String else {
@@ -25,10 +37,11 @@ public enum AppVersion {
     }
 
     public static var displayString: String {
+        let release = currentReleaseTag
         if let commit = gitCommit {
-            return "v\(currentShortVersion) (Build \(currentBuildVersion) · \(commit))"
+            return "\(release) (Build \(currentBuildVersion) · \(commit))"
         }
-        return "v\(currentShortVersion) (Build \(currentBuildVersion))"
+        return "\(release) (Build \(currentBuildVersion))"
     }
 
     /// 比较两个版本号（如 "1.2.0" 和 "1.2.1" 或带 "v" 前缀）
@@ -52,23 +65,42 @@ public enum AppVersion {
                 return .orderedDescending // current is newer
             }
         }
-        // 数字部分同号时按预发布规则：正式版 > 预发布版（装了 0.1.6-beta.1 的
-        // 用户要能收到 0.1.6 正式版提醒，原先两者 sanitize 后同号被当成「最新」）。
-        let currentIsPrerelease = hasPrereleaseSuffix(current)
-        let remoteIsPrerelease = hasPrereleaseSuffix(remote)
-        if currentIsPrerelease && !remoteIsPrerelease { return .orderedAscending }
-        if !currentIsPrerelease && remoteIsPrerelease { return .orderedDescending }
+        let currentParts = prereleaseIdentifiers(current)
+        let remoteParts = prereleaseIdentifiers(remote)
+        if currentParts == nil && remoteParts != nil { return .orderedDescending }
+        if currentParts != nil && remoteParts == nil { return .orderedAscending }
+        guard let currentParts, let remoteParts else { return .orderedSame }
+        for i in 0..<max(currentParts.count, remoteParts.count) {
+            guard i < currentParts.count else { return .orderedAscending }
+            guard i < remoteParts.count else { return .orderedDescending }
+            let left = currentParts[i]
+            let right = remoteParts[i]
+            if let leftNumber = Int(left), let rightNumber = Int(right) {
+                if leftNumber < rightNumber { return .orderedAscending }
+                if leftNumber > rightNumber { return .orderedDescending }
+            } else if let _ = Int(left) {
+                return .orderedAscending
+            } else if let _ = Int(right) {
+                return .orderedDescending
+            } else {
+                let result = left.compare(right, options: .literal)
+                if result != .orderedSame { return result }
+            }
+        }
         return .orderedSame
     }
 
-    /// 原始版本串里带预发布后缀（-beta.1 / +readahead.1 等非数字点号字符）。
-    private static func hasPrereleaseSuffix(_ version: String) -> Bool {
+    /// 按点拆分预发布标识。加号后的构建元数据不参与版本先后比较。
+    private static func prereleaseIdentifiers(_ version: String) -> [String]? {
         var v = version.trimmingCharacters(in: .whitespacesAndNewlines)
         if v.hasPrefix("v") || v.hasPrefix("V") { v.removeFirst() }
-        return v.contains { !$0.isNumber && $0 != "." }
+        v = v.split(separator: "+", maxSplits: 1).first.map(String.init) ?? v
+        guard let separator = v.firstIndex(of: "-") else { return nil }
+        let suffix = String(v[v.index(after: separator)...])
+        return suffix.isEmpty ? nil : suffix.split(separator: ".").map(String.init)
     }
 
-    public static func isNewer(remote: String, than current: String = currentShortVersion) -> Bool {
+    public static func isNewer(remote: String, than current: String = currentReleaseTag) -> Bool {
         compare(current: current, remote: remote) == .orderedAscending
     }
 
@@ -85,6 +117,29 @@ public enum AppVersion {
     }
 }
 
+public enum UpdateChannel: String, Codable, Sendable, CaseIterable {
+    case stable
+    case preview
+
+    public var title: String {
+        switch self {
+        case .stable: return "正式版"
+        case .preview: return "Preview"
+        }
+    }
+}
+
+public struct GitHubReleaseAsset: Codable, Sendable, Identifiable {
+    public var id: String { browserDownloadURL.absoluteString }
+    public let name: String
+    public let browserDownloadURL: URL
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case browserDownloadURL = "browser_download_url"
+    }
+}
+
 /// GitHub Release 数据模型
 public struct GitHubRelease: Codable, Sendable, Identifiable {
     public var id: String { tagName }
@@ -94,6 +149,8 @@ public struct GitHubRelease: Codable, Sendable, Identifiable {
     public let htmlURL: URL
     public let publishedAt: Date?
     public let isPrerelease: Bool?
+    public let isDraft: Bool?
+    public let assets: [GitHubReleaseAsset]
 
     enum CodingKeys: String, CodingKey {
         case tagName = "tag_name"
@@ -102,6 +159,20 @@ public struct GitHubRelease: Codable, Sendable, Identifiable {
         case htmlURL = "html_url"
         case publishedAt = "published_at"
         case isPrerelease = "prerelease"
+        case isDraft = "draft"
+        case assets
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        tagName = try values.decode(String.self, forKey: .tagName)
+        name = try values.decodeIfPresent(String.self, forKey: .name)
+        body = try values.decodeIfPresent(String.self, forKey: .body)
+        htmlURL = try values.decode(URL.self, forKey: .htmlURL)
+        publishedAt = try values.decodeIfPresent(Date.self, forKey: .publishedAt)
+        isPrerelease = try values.decodeIfPresent(Bool.self, forKey: .isPrerelease)
+        isDraft = try values.decodeIfPresent(Bool.self, forKey: .isDraft)
+        assets = try values.decodeIfPresent([GitHubReleaseAsset].self, forKey: .assets) ?? []
     }
 
     public init(
@@ -110,7 +181,9 @@ public struct GitHubRelease: Codable, Sendable, Identifiable {
         body: String? = nil,
         htmlURL: URL,
         publishedAt: Date? = nil,
-        isPrerelease: Bool? = nil
+        isPrerelease: Bool? = nil,
+        isDraft: Bool? = nil,
+        assets: [GitHubReleaseAsset] = []
     ) {
         self.tagName = tagName
         self.name = name
@@ -118,6 +191,24 @@ public struct GitHubRelease: Codable, Sendable, Identifiable {
         self.htmlURL = htmlURL
         self.publishedAt = publishedAt
         self.isPrerelease = isPrerelease
+        self.isDraft = isDraft
+        self.assets = assets
+    }
+
+    public var isStable: Bool {
+        isPrerelease != true && tagName.split(separator: "+", maxSplits: 1).first?.contains("-") != true
+    }
+
+    /// 发布资产上传完成后才提示对应平台升级。
+    public var hasCompatibleAppleAsset: Bool {
+        #if os(iOS) || os(tvOS)
+        return assets.contains { $0.name.lowercased().contains("ios") && $0.name.lowercased().hasSuffix(".ipa") }
+        #else
+        return assets.contains { asset in
+            let name = asset.name.lowercased()
+            return name.contains("macos") && !name.contains(".dsym.") && (name.hasSuffix(".dmg") || name.hasSuffix(".zip"))
+        }
+        #endif
     }
 }
 
@@ -152,6 +243,9 @@ public final class AppUpdateChecker {
     /// 落到隔离域 —— 「上次检查时间」这类写入不该落在开发者本机的真实偏好里。
     public static let shared = AppUpdateChecker(defaults: OcPlayerStorage.defaultPreferences)
 
+    public private(set) var channel: UpdateChannel
+    private var checkGeneration = 0
+
     public private(set) var state: State = .idle
 
     /// 上一次**拿到结果**（含 404 兜底）的时间。持久化：冷启动的自动检查按它节流。
@@ -183,13 +277,15 @@ public final class AppUpdateChecker {
     private let defaults: UserDefaults
     /// 自动检查（启动 / 进设置页）的最短间隔；用户点「检查」不走节流。
     private let checkInterval: TimeInterval
+    private let currentReleaseTag: String
 
     public init(
         repoOwner: String? = nil,
         repoName: String? = nil,
         session: URLSession = .shared,
         defaults: UserDefaults = .standard,
-        checkInterval: TimeInterval = 24 * 60 * 60
+        checkInterval: TimeInterval = 24 * 60 * 60,
+        currentReleaseTag: String = AppVersion.currentReleaseTag
     ) {
         // 仓库归属从 Info.plist 读（挪窝只改 plist，不动代码）；缺省兜底旧值，
         // 测试可显式注入。
@@ -199,6 +295,8 @@ public final class AppUpdateChecker {
         self.session = session
         self.defaults = defaults
         self.checkInterval = checkInterval
+        self.currentReleaseTag = currentReleaseTag
+        self.channel = UpdateChannel(rawValue: defaults.string(forKey: SettingsKeys.updateChannel) ?? "") ?? .stable
     }
 
     private static func configuredRepo() -> (owner: String, name: String) {
@@ -222,6 +320,17 @@ public final class AppUpdateChecker {
         ignoredVersion = nil
     }
 
+    /// 切换通道后立即允许下一次检查。忽略记录按完整 tag 保留。
+    public func setChannel(_ value: UpdateChannel) {
+        guard channel != value else { return }
+        channel = value
+        checkGeneration += 1
+        defaults.set(value.rawValue, forKey: SettingsKeys.updateChannel)
+        defaults.removeObject(forKey: SettingsKeys.updateLastCheckedAt)
+        state = .idle
+        promptRelease = nil
+    }
+
     /// 检查更新
     /// - Parameter isUserInitiated: 是否为用户主动点击（若是且有新版，无论是否曾被忽略均弹出弹窗）
     public func checkForUpdates(isUserInitiated: Bool = false) async {
@@ -231,57 +340,84 @@ public final class AppUpdateChecker {
            Date().timeIntervalSince(last) < checkInterval {
             return
         }
+        checkGeneration += 1
+        let generation = checkGeneration
+        let selectedChannel = channel
         state = .checking
         do {
-            guard let url = URL(string: "https://api.github.com/repos/\(repoOwner)/\(repoName)/releases/latest") else {
+            guard let url = URL(string: "https://api.github.com/repos/\(repoOwner)/\(repoName)/releases?per_page=100") else {
                 state = .failed("无效的请求地址")
                 return
             }
 
-            var request = URLRequest(url: url)
-            request.httpMethod = "GET"
-            request.timeoutInterval = 12
-            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            request.setValue("OcPlayer/\(AppVersion.currentShortVersion)", forHTTPHeaderField: "User-Agent")
-
-            let (data, response) = try await session.data(for: request)
-
-            guard let httpResponse = response as? HTTPURLResponse else {
-                state = .failed("服务器响应无效")
-                return
-            }
-
-            if httpResponse.statusCode == 404 {
-                // 仓库没有任何 Release、仓库挪走或转私有，GitHub 都回 404——App 区分
-                // 不了。维持「视为最新」的兜底语义，但记日志留排查线索（原先是纯静默，
-                // 仓库挪窝后更新检查会永远安静地失效）。
-                AppDiagnostics.logWarning(
-                    "更新检查 404：仓库无 Release 或仓库地址已变更",
-                    fields: [
-                        "owner": .string(repoOwner),
-                        "repo": .string(repoName),
-                    ])
-                state = .upToDate(version: AppVersion.currentShortVersion)
-                stampLastChecked()
-                return
-            }
-
-            guard (200...299).contains(httpResponse.statusCode) else {
-                if httpResponse.statusCode == 403 {
-                    state = .failed("GitHub 访问频繁，请稍后重试")
-                } else {
-                    state = .failed("请求失败 (\(httpResponse.statusCode))")
+            var nextURL: URL? = url
+            var visited = Set<URL>()
+            var release: GitHubRelease?
+            while let pageURL = nextURL, visited.count < 20 {
+                guard visited.insert(pageURL).inserted else {
+                    state = .failed("更新服务返回了重复的分页地址")
+                    return
                 }
-                return
-            }
+                var request = URLRequest(url: pageURL)
+                request.httpMethod = "GET"
+                request.timeoutInterval = 12
+                request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                request.setValue("OcPlayer/\(AppVersion.currentShortVersion)", forHTTPHeaderField: "User-Agent")
 
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            let release = try decoder.decode(GitHubRelease.self, from: data)
+                let (data, response) = try await session.data(for: request)
+                guard generation == checkGeneration else { return }
+                guard let httpResponse = response as? HTTPURLResponse else {
+                    state = .failed("服务器响应无效")
+                    return
+                }
+                if httpResponse.statusCode == 404 {
+                    AppDiagnostics.logWarning(
+                        "更新检查 404：仓库无 Release 或仓库地址已变更",
+                        fields: ["owner": .string(repoOwner), "repo": .string(repoName)])
+                    break
+                }
+                guard (200...299).contains(httpResponse.statusCode) else {
+                    state = .failed(httpResponse.statusCode == 403
+                        ? "GitHub 访问频繁，请稍后重试"
+                        : "请求失败 (\(httpResponse.statusCode))")
+                    return
+                }
+
+                let decoder = JSONDecoder()
+                decoder.dateDecodingStrategy = .iso8601
+                let releases: [GitHubRelease]
+                if let list = try? decoder.decode([GitHubRelease].self, from: data) {
+                    releases = list
+                } else {
+                    releases = [try decoder.decode(GitHubRelease.self, from: data)]
+                }
+                for candidate in releases {
+                    guard candidate.isDraft != true,
+                          candidate.isStable || selectedChannel == .preview,
+                          candidate.tagName.range(of: #"^v[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$"#, options: .regularExpression) != nil,
+                          candidate.hasCompatibleAppleAsset else { continue }
+                    if release == nil || AppVersion.isNewer(remote: candidate.tagName, than: release!.tagName) {
+                        release = candidate
+                    }
+                }
+
+                nextURL = nil
+                if let link = httpResponse.value(forHTTPHeaderField: "Link"),
+                   let match = link.range(of: #"<[^>]+>;\s*rel="next""#, options: .regularExpression),
+                   let closing = link[match].firstIndex(of: ">") {
+                    let address = String(link[link.index(after: match.lowerBound)..<closing])
+                    guard let next = URL(string: address, relativeTo: pageURL)?.absoluteURL,
+                          next.scheme == url.scheme, next.host == url.host, next.port == url.port else {
+                        state = .failed("更新服务返回了无效的分页地址")
+                        return
+                    }
+                    nextURL = next
+                }
+            }
 
             stampLastChecked()
 
-            if AppVersion.isNewer(remote: release.tagName) {
+            if let release, AppVersion.isNewer(remote: release.tagName, than: currentReleaseTag) {
                 state = .updateAvailable(release)
 
                 if isUserInitiated {
@@ -291,9 +427,10 @@ public final class AppUpdateChecker {
                     promptRelease = release
                 }
             } else {
-                state = .upToDate(version: release.tagName)
+                state = .upToDate(version: release?.tagName ?? currentReleaseTag)
             }
         } catch {
+            guard generation == checkGeneration else { return }
             // 请求被取消（设置页离页 `.task` 收尾）不是错误：复位 idle 让下次进来能自愈。
             // 原先落 default 分支写 `网络异常: cancelled`，而重进设置页有 `.idle` 守卫——
             // 错误态就此钉死，只能靠手动点「重试」。

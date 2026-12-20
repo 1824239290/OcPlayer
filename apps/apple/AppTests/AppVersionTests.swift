@@ -38,6 +38,16 @@ final class AppVersionTests: XCTestCase {
         XCTAssertFalse(AppVersion.isNewer(remote: "0.9.9", than: "1.0.0"))
     }
 
+    func testPrereleaseSequenceUsesNumericIdentifiers() {
+        XCTAssertEqual(AppVersion.compare(current: "v0.5.0-preview.1", remote: "v0.5.0-preview.2"), .orderedAscending)
+        XCTAssertEqual(AppVersion.compare(current: "v0.5.0-preview.2", remote: "v0.5.0-preview.10"), .orderedAscending)
+        XCTAssertEqual(AppVersion.compare(current: "v0.5.0-preview.10", remote: "v0.5.0-preview.2"), .orderedDescending)
+        XCTAssertEqual(AppVersion.compare(current: "v0.5.0-preview.1", remote: "v0.5.0"), .orderedAscending)
+        XCTAssertEqual(AppVersion.compare(current: "v0.5.0", remote: "v0.5.0-preview.1"), .orderedDescending)
+        XCTAssertEqual(AppVersion.compare(current: "v0.5.0-preview.1+build.1", remote: "v0.5.0-preview.1+build.2"), .orderedSame)
+        XCTAssertEqual(AppVersion.compare(current: "v0.5.0+build.1", remote: "v0.5.0"), .orderedSame)
+    }
+
     func testDecodeGitHubRelease() throws {
         let json = """
         {
