@@ -42,6 +42,7 @@ public sealed partial class MainWindow : Window
     private readonly PageTransitionController _transitions;
     private readonly Controls.ScrollEdgeFade _scrollEdgeFade;
     private readonly WindowBoundsAnimator _windowBoundsAnimator;
+    private readonly LaunchExperienceView _launchExperience;
     private Storyboard? _playerOverlayStoryboard;
     private bool _dismissingPlayer;
     private readonly global::Windows.UI.ViewManagement.UISettings _uiSettings = new();
@@ -66,6 +67,12 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        _launchExperience = new LaunchExperienceView();
+        // Cover the floating app header as well as the page so both are revealed
+        // together. Native Windows caption buttons remain available above XAML.
+        Grid.SetRowSpan(_launchExperience, 2);
+        Root.Children.Add(_launchExperience);
+        _launchExperience.Begin(ShouldShowLaunchExperience(), LaunchAnimationsEnabled());
         InitializeBrowserParity();
         Title = App.DemoMode ? "OcPlayer · WinUI Demo" : "OcPlayer";
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Branding", "OcPlayer.ico"));
@@ -113,6 +120,7 @@ public sealed partial class MainWindow : Window
             DismissPlayer(false);
             StopPlayerOverlayTransition();
             _windowBoundsAnimator.Dispose();
+            _launchExperience.Dispose();
             if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) _uiSettings.AnimationsEnabledChanged -= AnimationsEnabledChanged;
             _ambient.Dispose();
             _transitions.Dispose();
@@ -147,6 +155,7 @@ public sealed partial class MainWindow : Window
         };
         SetCaptionTheme();
 #if DEBUG
+        AttachLaunchExperienceVerification();
         AttachFileLibraryVerification();
         AttachPlayerVerification();
         AttachBrowsingVerification();
@@ -161,13 +170,40 @@ public sealed partial class MainWindow : Window
                 ?? Environment.GetCommandLineArgs().Skip(1).FirstOrDefault(x => !x.StartsWith('-') && (File.Exists(x) || Uri.TryCreate(x, UriKind.Absolute, out var u) && u.Scheme is "http" or "https" or "file"));
             Root.Loaded += (_, _) =>
             {
-                if (App.Core is null) Notify("无法加载播放核心：" + App.CoreError);
+                if (App.Core is null) { Notify("无法加载播放核心：" + App.CoreError); _launchExperience.HomeReady(); }
                 else if (!string.IsNullOrWhiteSpace(open)) OpenSource(open);
                 else if (App.Core.FileLibrary.ActiveId is not null) RestoreFileSource();
                 else if (App.Core.Server is not null) LoadHome();
                 else if (_localPlayerMode) Notify("点击标题栏的「打开文件」，选择本地视频开始播放。");
+                else _launchExperience.HomeReady();
             };
         }
+    }
+
+    private bool LaunchAnimationsEnabled()
+    {
+#if DEBUG
+        // Preview changes only the launch motion policy; App still initializes Core normally.
+        if (Environment.GetCommandLineArgs().Contains("--launch-preview")) return true;
+#endif
+        return _uiSettings.AnimationsEnabled;
+    }
+
+    private static bool ShouldShowLaunchExperience()
+    {
+        if (App.DemoMode) return false;
+        foreach (var argument in Environment.GetCommandLineArgs().Skip(1))
+        {
+            if (argument.StartsWith("--verify-", StringComparison.Ordinal)
+                || argument.StartsWith("--demo-", StringComparison.Ordinal)
+                || argument is "--detail-controls-preview" or "--header-actions-preview" or "--nav-preview"
+                || argument.StartsWith("--open=", StringComparison.Ordinal))
+                return false;
+            if (!argument.StartsWith("-", StringComparison.Ordinal)
+                && (File.Exists(argument) || Uri.TryCreate(argument, UriKind.Absolute, out var uri) && uri.Scheme is "file" or "http" or "https"))
+                return false;
+        }
+        return true;
     }
 
     private void Navigate(string route)
@@ -366,6 +402,7 @@ public sealed partial class MainWindow : Window
 
     private void PresentPlayer(DemoMedia media, PlaybackSource? source = null)
     {
+        _launchExperience.FinishImmediately();
         _afterPlayback?.Cancel();
         if (_dismissingPlayer && _player is not null) DismissPlayer(false, restoreWindow: false);
         else if (_player is not null && _playingSource?.FileLibrarySourceId is not null) DismissPlayer(false, restoreWindow: false);
@@ -830,6 +867,7 @@ public sealed partial class MainWindow : Window
         UpdateAmbientActivity();
         if (!_uiSettings.AnimationsEnabled)
         {
+            if (!LaunchAnimationsEnabled()) _launchExperience.FinishImmediately();
             if (_windowBoundsAnimator.IsAnimating) _windowBoundsAnimator.Cancel(snapToTarget: true);
             CompletePlayerOverlayTransition();
         }
@@ -1155,7 +1193,7 @@ public sealed partial class MainWindow : Window
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { if (generation == _loadGeneration) { server.HomeRefreshFailed("刷新失败：" + ex.Message); Notify(server.HomeWarning!); } }
-        finally { if (generation == _loadGeneration) { _model.HomeLoading = false; RefreshHomePage(); } }
+        finally { if (generation == _loadGeneration) { _model.HomeLoading = false; RefreshHomePage(); _launchExperience.HomeReady(); } }
     }
     private async Task VerifySupplementedResumeInBackground(MediaServer server, CancellationToken token)
     {
