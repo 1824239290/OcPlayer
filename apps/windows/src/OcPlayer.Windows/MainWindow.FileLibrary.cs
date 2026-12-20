@@ -86,7 +86,7 @@ public sealed partial class MainWindow
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { if (generation == _loadGeneration) Notify("文件媒体库加载失败：" + ex.Message); }
-        finally { if (generation == _loadGeneration) { _model.HomeLoading = false; RefreshHomePage(); } }
+        finally { if (generation == _loadGeneration) { _model.HomeLoading = false; RefreshHomePage(); _launchExperience.HomeReady(); } }
     }
     private async Task LoadFileLibrary(bool append, bool debounce)
     {
