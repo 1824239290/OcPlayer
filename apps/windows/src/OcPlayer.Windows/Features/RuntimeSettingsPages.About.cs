@@ -72,7 +72,7 @@ internal sealed partial class RuntimeSettingsPages
         var links = Section(page, "");
         Add(links, Action($"开源许可证 · {OpenSourceCatalog.Count} 项", () => navigate("settings:开源许可证")));
         Add(links, AsyncAction("项目主页", async () => { await global::Windows.System.Launcher.LaunchUriAsync(new Uri("https://github.com/1824239290/OcPlayer")); }));
-        page.Children.Add(Note("This product uses the TMDB API but is not endorsed or certified by TMDB."));
+        page.Children.Add(SettingsUi.TmdbAttribution());
     }
     internal static readonly SemaphoreSlim DialogGate = new(1, 1);
     internal static async Task<ContentDialogResult?> ShowDialogSafe(ContentDialog dialog, Func<bool>? shouldShow = null)

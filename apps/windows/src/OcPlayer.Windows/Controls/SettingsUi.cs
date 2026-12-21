@@ -1,6 +1,8 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using static OcPlayer.Windows.Controls.DemoUi;
 
 namespace OcPlayer.Windows.Controls;
@@ -8,11 +10,41 @@ namespace OcPlayer.Windows.Controls;
 // Shared settings geometry and live theme resources for all settings pages.
 internal static class SettingsUi
 {
+    private const string TmdbAttributionText = "This product uses the TMDB API but is not endorsed or certified by TMDB.";
+
     public static TextBlock Caption(string text, double size = 12) => new()
     {
         Text = text, FontSize = size, IsTextSelectionEnabled = true,
         Style = (Style)Application.Current.Resources["SettingsCaptionStyle"]
     };
+
+    public static StackPanel TmdbAttribution()
+    {
+        var footer = new StackPanel
+        {
+            Spacing = 10,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Margin = new Thickness(0, 12, 0, 4)
+        };
+        var logo = new Image
+        {
+            Source = new SvgImageSource
+            {
+                UriSource = new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "Branding", "tmdb.svg"))
+            },
+            Width = 96,
+            Height = 42,
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        var caption = Caption(TmdbAttributionText);
+        caption.TextAlignment = TextAlignment.Center;
+        caption.HorizontalAlignment = HorizontalAlignment.Center;
+        caption.MaxWidth = 640;
+        footer.Children.Add(logo);
+        footer.Children.Add(caption);
+        return footer;
+    }
 
     public static TextBlock Value(string text) => new()
     {
