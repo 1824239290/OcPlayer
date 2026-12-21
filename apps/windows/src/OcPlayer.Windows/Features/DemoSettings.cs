@@ -36,8 +36,7 @@ internal sealed class DemoSettings(DemoViewModel model, PageLayout pageLayout, A
             }
             section.Children.Add(SettingsUi.Card(rows)); page.Children.Add(section);
         }
-        var footer = SettingsUi.Caption("TMDB\nThis product uses the TMDB API but is not endorsed or certified by TMDB.");
-        footer.TextAlignment = TextAlignment.Center; page.Children.Add(footer);
+        page.Children.Add(SettingsUi.TmdbAttribution());
         var scroll=pageLayout.Scroll(page, new Thickness(24,16,24,32)); scroll.SizeChanged+=(_,_)=>page.Width=Math.Min(680,Math.Max(0,scroll.ActualWidth-48)); return scroll;
     }
     public UIElement Subpage(string name)
@@ -101,7 +100,7 @@ internal sealed class DemoSettings(DemoViewModel model, PageLayout pageLayout, A
                 Group("日志与诊断",Toggle("详细日志",true),Note("打开后记录 debug 级链路细节；改动从下一次播放生效。"),SettingsLine("日志文件",Muted("diagnostics-demo.jsonl")),SettingsLine("记录数 / 大小",Muted("20 条 · 5 KB")),Link("导出诊断包…","诊断导出"),Link("清空日志","日志清理"),Toggle("弹幕诊断日志",false)); break;
             case "关于":
                 Group("",SettingsLine("OcPlayer",Text("v0.3.0 · Windows Demo")),Note("原生媒体播放与媒体库管理"),Link("开源许可证","开源许可证"),Link("项目主页","项目主页"));
-                page.Children.Add(Note("This product uses the TMDB API but is not endorsed or certified by TMDB."));break;
+                page.Children.Add(SettingsUi.TmdbAttribution());break;
             default:
                 Group(name,Note("离线演示：此操作不会修改 macOS 配置或连接真实服务。"),Button("返回",()=>navigate("settings")));break;
         }

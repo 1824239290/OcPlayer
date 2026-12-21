@@ -310,6 +310,22 @@ internal sealed class NativePlayerVerification : Window
                     }
                     Check(descendants.OfType<TextBlock>().Any(x => x.Text.Length > 0), "runtime settings page builds and renders: " + name);
                     scroll.ChangeView(null, double.MaxValue, null, true); await Task.Delay(100);
+                    if (name is "设置" or "关于")
+                    {
+                        var logo = descendants.OfType<Image>().Single(x => x.Source is SvgImageSource);
+                        var bitmap = new RenderTargetBitmap();
+                        await bitmap.RenderAsync(logo);
+                        var pixels = (await bitmap.GetPixelsAsync()).ToArray();
+                        var gradientPixels = 0;
+                        for (var index = 0; index < pixels.Length; index += 4)
+                        {
+                            if (pixels[index + 3] > 127 && pixels[index] > pixels[index + 2] + 20
+                                && pixels[index + 1] > pixels[index + 2] + 20) gradientPixels++;
+                        }
+                        Check(gradientPixels > 100, "TMDB footer renders the official colored logo: " + name);
+                        Check(descendants.OfType<TextBlock>().Any(x => x.Text == "This product uses the TMDB API but is not endorsed or certified by TMDB."),
+                            "TMDB footer retains the official attribution sentence: " + name);
+                    }
                     await Capture("settings-" + name + "-expanded-lower", scroll);
                     foreach (var expander in Walk(scroll).OfType<Expander>().ToArray()) expander.IsExpanded = false;
                     scroll.ChangeView(null, 0, null, true); scroll.RequestedTheme = ElementTheme.Light;
