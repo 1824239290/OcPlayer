@@ -72,6 +72,46 @@ internal sealed class LibraryCard : Button
         else grid.Children.Add(new FontIcon { Glyph = library.CollectionType.Equals("boxsets", StringComparison.OrdinalIgnoreCase) ? "\uE7FD" : "\uEB9F",
             FontSize = 32, Style = (Style)Application.Current.Resources["MutedIconStyle"] });
 
+        if (library.Artwork.Length == 0)
+        {
+            var shade = new Border
+            {
+                Background = new LinearGradientBrush
+                {
+                    StartPoint = new global::Windows.Foundation.Point(0.5, 0),
+                    EndPoint = new global::Windows.Foundation.Point(0.5, 1),
+                    GradientStops =
+                    {
+                        new GradientStop { Color = Color.FromArgb(0x4D, 0, 0, 0), Offset = 0 },
+                        new GradientStop { Color = Color.FromArgb(0x7A, 0, 0, 0), Offset = 0.5 },
+                        new GradientStop { Color = Color.FromArgb(0x5C, 0, 0, 0), Offset = 1 }
+                    }
+                }
+            };
+            Grid.SetRowSpan(shade, Math.Max(1, grid.RowDefinitions.Count));
+            Grid.SetColumnSpan(shade, Math.Max(1, grid.ColumnDefinitions.Count));
+            grid.Children.Add(shade);
+
+            var title = new TextBlock
+            {
+                Text = library.Name,
+                FontSize = 30,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Colors.White),
+                TextAlignment = TextAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxLines = 2,
+                MaxWidth = CoverWidth - 36,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false
+            };
+            Grid.SetRowSpan(title, Math.Max(1, grid.RowDefinitions.Count));
+            Grid.SetColumnSpan(title, Math.Max(1, grid.ColumnDefinitions.Count));
+            grid.Children.Add(title);
+        }
+
         return new Border { Child = grid, CornerRadius = new CornerRadius(10) };
 
         FrameworkElement AddImage(string source, int row, int column, double width, double height)
