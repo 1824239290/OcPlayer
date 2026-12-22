@@ -28,6 +28,7 @@
     <Compile Include="..\..\src\OcPlayer.Windows\Services\RuntimeSettings.cs" Link="RuntimeSettings.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\SettingsBackup.cs" Link="SettingsBackup.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\AppReleaseService.cs" Link="AppReleaseService.cs" />
+    <Compile Include="..\..\src\OcPlayer.Windows\Services\AppUpdateInstaller.cs" Link="AppUpdateInstaller.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\ImageDiskCache.cs" Link="ImageDiskCache.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\AppDiagnostics.cs" Link="AppDiagnostics.cs" />
     <Compile Include="..\..\src\OcPlayer.Windows\Services\TmdbService.cs" Link="TmdbService.cs" />

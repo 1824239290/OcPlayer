@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### 改动
+
+- **macOS 应用内下载更新**（2026-12-22）。发现新版本后，更新弹窗与「设置 → 关于」可选择「下载并更新」：应用下载对应的 `OcPlayer-<tag>-macOS-arm64.zip`，校验 GitHub 资产 SHA-256（旧 Release 没有 `digest` 时回退同页的 `SHA256SUMS.txt`），解压后校验 `codesign --verify --deep --strict`、Bundle ID 与版本，验过的包暂存在应用旁的 `.ocplayer-update-<uuid>`；点「重启并更新」先关掉弹窗并等它撤下（AppKit 在 modal sheet 未关闭时会拒绝 `NSApp.terminate`），再用 `renamex_np(RENAME_SWAP)` 原子替换整个 bundle，旧包保留到旧进程退出，由独立 session 的 helper 等旧 PID 退出后清理暂存并 `open -n` 打开新版本。下载失败、校验失败或目录不可写会留在当前版本并显示原因；切换更新通道会丢弃已准备好的旧包；没有 macOS zip 的 Release 仍走「前往 GitHub」。回归：`AppUpdateInstallerTests` 5 条、`AppUpdateCheckerTests` 8 条、`AppVersionTests` 7 条通过，macOS Debug `build-for-testing` 通过；CUA 实测临时副本 0.4.0 → GitHub v0.4.1 下载、校验、关弹窗、替换、自动重启成功，更新后的 bundle 无 `com.apple.quarantine`、暂存目录已清理。
+
+- **Windows 应用内下载更新**（2026-12-22）。Windows 的更新弹窗和「设置 → 关于」现在可从 Release 的 Windows 安装包资产直接下载：解析 `-Setup.exe` 的 URL、大小和 GitHub `digest`（缺失时取同页 `SHA256SUMS-windows.txt`），在 App 内显示进度，流式下载到 `%TEMP%\OcPlayerUpdate\<guid>\Setup.exe` 并校验 SHA-256。点「重启并更新」后由一个独立的隐藏 PowerShell 助手等当前进程退出，按记录的安装范围（`/CURRENTUSER` 或 `/ALLUSERS`）用 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /DIR=<当前目录>` 静默升级，再重新打开新版本；失败会重新打开旧版本，按机器安装时可能出现一次 UAC。首次发现无安装包资产的旧源时仍保留「前往下载」。回归：更新服务在 .NET 10 本地 harness 中验证了 Release 资产解析、下载、正常 digest、`SHA256SUMS-windows.txt` 回退、错误摘要拒绝和清理；`SettingsParityVerification` 新增同样的下载/校验断言；Windows 集成测试工程在 macOS 上以 `EnableWindowsTargeting=true` 编译通过，真实 Windows 全量构建需 Windows runner。
+
 ## [0.5.0-preview.1] · 2026-12-21 · 三端更新通道与媒体库、播放体验升级
 
 ### 改动

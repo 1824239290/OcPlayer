@@ -17,6 +17,20 @@ public partial class App : Application
         catch (Exception ex) { CoreError = ex.Message; throw; }
     }
 
+    /// Close the main window through the normal AppWindow.Closing path so playback
+    /// progress is finished before the helper starts replacing files.
+    internal static void CloseMainWindowForUpdate()
+    {
+        if (Current is App app && app._window is { } window)
+        {
+            // The first Close is cancelled by AppWindow.Closing to finish reports;
+            // Exit only after the real Closed event, when that cleanup is complete.
+            window.Closed += (_, _) => Current?.Exit();
+            window.Close();
+        }
+        else Current?.Exit();
+    }
+
     internal static void LeaveDemo() => DemoMode = false;
 
     public App()
@@ -32,6 +46,7 @@ public partial class App : Application
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
+        AppUpdateInstaller.CleanupStaleDownloads();
         var launchArguments = Environment.GetCommandLineArgs();
         var callbackIndex = Array.IndexOf(launchArguments, BangumiOAuthBrowser.CallbackArgument);
         if (callbackIndex >= 0)
