@@ -52,7 +52,30 @@ internal static class AppUpdateInstaller
         get { lock (Gate) return _status; }
     }
 
+    public static string? PreparedInstallerPath
+    {
+        get { lock (Gate) return _installerPath; }
+    }
+
     public static event Action<AppUpdateStatus>? Changed;
+
+    /// Remove abandoned update files/directories from earlier app runs.
+    public static void CleanupStaleDownloads()
+    {
+        try
+        {
+            var root = Path.Combine(Path.GetTempPath(), "OcPlayerUpdate");
+            if (!Directory.Exists(root)) return;
+            foreach (var directory in Directory.EnumerateDirectories(root))
+                if (Directory.GetLastWriteTimeUtc(directory) < DateTime.UtcNow.AddDays(-1)) TryDeleteDirectory(directory);
+            foreach (var file in Directory.EnumerateFiles(root))
+                if (File.GetLastWriteTimeUtc(file) < DateTime.UtcNow.AddDays(-1)) File.Delete(file);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppDiagnostics.Write("debug", "清理更新临时文件失败：" + ex.Message);
+        }
+    }
 
     public static async Task<bool> DownloadAndPrepareAsync(AppRelease release, CancellationToken token = default)
     {
@@ -184,6 +207,7 @@ internal static class AppUpdateInstaller
         string version;
         lock (Gate)
         {
+            if (_status.Phase == AppUpdatePhase.Installing) return true;
             if (_status.Phase != AppUpdatePhase.Ready || _installerPath is null || _installerVersion is null
                 || !File.Exists(_installerPath))
             {
@@ -243,8 +267,9 @@ internal static class AppUpdateInstaller
             executable = Path.Combine(installDirectory, "OcPlayer.Windows.exe");
         if (!File.Exists(executable)) throw new InvalidOperationException("找不到当前应用的可执行文件。");
 
-        var helperDirectory = Path.Combine(Path.GetTempPath(), "OcPlayerUpdate", "helper-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(helperDirectory);
+        // Keep helper + log in the installer's own workspace: the helper's finally block
+        // removes this directory when the install ends (or the next cleanup removes it).
+        var helperDirectory = Path.GetDirectoryName(installerPath) ?? throw new InvalidOperationException("更新包目录无效。");
         var scriptPath = Path.Combine(helperDirectory, "apply-update.ps1");
         var logPath = Path.Combine(helperDirectory, "apply-update.log");
         File.WriteAllText(scriptPath, HelperScript, new UTF8Encoding(false));

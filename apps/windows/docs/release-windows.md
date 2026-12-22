@@ -67,7 +67,7 @@ Studio 时，用 `-VcRuntimeDirectory` 指向官方 `Microsoft.VC143.CRT` 目录
 
 「设置 → 关于」和新版本提示在发现带有 Windows 安装包资产的 Release 后，可以点「下载并更新」直接在应用内下载。下载器只接受同仓库 Release 的 `*-Setup.exe`，用 GitHub 资产 `digest` 的 SHA-256 校验（旧资产没有 `digest` 时回退同页的 `SHA256SUMS-windows.txt`），包先保存在 `%TEMP%\OcPlayerUpdate\<guid>\Setup.exe`，校验通过后按钮变为「重启并更新」。
 
-点「重启并更新」会先起一个独立的 PowerShell 助手，再沿正常的窗口关闭路径退出应用。助手等当前进程退出后，用 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS` 静默运行安装包，`/DIR=` 沿用当前安装目录，并按 `Software\OcPlayer\Windows\Installer\InstallLocation` 判断 `/CURRENTUSER` 或 `/ALLUSERS`（按机器安装时会出现一次 UAC）；安装成功后用新版本重新打开应用，失败则重新打开原版本。下载在关闭更新弹窗后仍会继续，重新打开「查看新版说明」即可看到进度或点重启。非安装版（例如开发目录直接运行）也会把安装包指向该目录，不需要手动拖入安装包。
+点「重启并更新」会先起一个独立的 PowerShell 助手，再沿正常的窗口关闭路径退出应用。助手等当前进程退出后，用 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS` 静默运行安装包，`/DIR=` 沿用当前安装目录，并按 `Software\OcPlayer\Windows\Installer\InstallLocation` 判断 `/CURRENTUSER` 或 `/ALLUSERS`（按机器安装时会出现一次 UAC）；安装成功后用新版本重新打开应用，失败则重新打开原版本。下载在关闭更新弹窗后仍会继续，重新打开「查看新版说明」即可看到进度或点重启。
 安装程序记录选定的安装目录与安装范围，后续升级默认沿用。静默安装时可通过
 `/VERYSILENT /CURRENTUSER /DIR="D:\Apps\OcPlayer"` 或 `/VERYSILENT /ALLUSERS /DIR="D:\Apps\OcPlayer"`
 指定范围与路径；显式指定的路径优先于已记录的目录。

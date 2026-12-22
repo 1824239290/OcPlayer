@@ -65,6 +65,13 @@ internal sealed partial class RuntimeSettingsPages
             if (channel.SelectedIndex < 0) return;
             var selectedChannel = channel.SelectedIndex == 1 ? UpdateChannel.Preview : UpdateChannel.Stable;
             if (selectedChannel == AppReleaseService.Channel) return;
+            if (AppUpdateInstaller.Status.IsBusy)
+            {
+                // A download or install for the current channel is in flight; keep both
+                // channels consistent until it reaches Ready or fails.
+                channel.SelectedIndex = AppReleaseService.Channel == UpdateChannel.Preview ? 1 : 0;
+                return;
+            }
             AppUpdateInstaller.DiscardPreparedUpdate();
             AppReleaseService.Channel = selectedChannel;
             if (view is not null) view.Visibility = Visibility.Collapsed;

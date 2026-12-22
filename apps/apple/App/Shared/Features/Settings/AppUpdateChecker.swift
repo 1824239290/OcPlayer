@@ -282,6 +282,10 @@ public final class AppUpdateChecker {
 
     public private(set) var channel: UpdateChannel
     private var checkGeneration = 0
+    #if os(macOS)
+    /// 下载/解包期间的检查（例如用户切换更新通道）不能直接丢弃，等收尾后补跑。
+    private var checkAfterPreparedUpdate = false
+    #endif
 
     public private(set) var state: State = .idle
 
@@ -368,7 +372,11 @@ public final class AppUpdateChecker {
         channel = value
         checkGeneration += 1
         #if os(macOS)
-        installer.discardPreparedUpdate()
+        if installer.phase.isBusy {
+            checkAfterPreparedUpdate = true
+        } else {
+            installer.discardPreparedUpdate()
+        }
         #endif
         defaults.set(value.rawValue, forKey: SettingsKeys.updateChannel)
         defaults.removeObject(forKey: SettingsKeys.updateLastCheckedAt)
@@ -381,7 +389,10 @@ public final class AppUpdateChecker {
     public func checkForUpdates(isUserInitiated: Bool = false) async {
         #if os(macOS)
         // 下载 / 解包 / 安装不能和一次新检查同时改 state。
-        if installer.phase.isBusy { return }
+        if installer.phase.isBusy {
+            checkAfterPreparedUpdate = true
+            return
+        }
         #endif
         // 冷启动每次都直打 GitHub API 既没必要也容易撞限流：自动检查按间隔节流。
         // 用户点按钮永远放行——他明确要看结果，缓存 24h 反而是坏体验。
@@ -518,6 +529,11 @@ public final class AppUpdateChecker {
         await installer.downloadAndPrepare(
             release: release,
             sessionConfiguration: session.configuration)
+        if checkAfterPreparedUpdate {
+            checkAfterPreparedUpdate = false
+            installer.discardPreparedUpdate()
+            await checkForUpdates(isUserInitiated: true)
+        }
     }
 
     /// 替换 bundle、安排退场后重启，并请求 App 退出。失败时 installer.phase 变为 `.failed`。

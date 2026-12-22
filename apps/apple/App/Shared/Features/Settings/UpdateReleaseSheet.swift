@@ -213,6 +213,10 @@ struct UpdateReleaseSheet: View {
                 if !hasSheet { break }
                 try? await Task.sleep(for: .milliseconds(50))
             }
+            if NSApp.windows.contains(where: { $0.isVisible && ($0.isSheet || $0.sheetParent != nil) }) {
+                // 5 秒后还有别的 sheet 挡着：先不装，保住 .ready，等用户重新点。
+                return
+            }
             // 也让 SwiftUI 完成 sheet item 绑定的清理，再进入 termination 流程。
             try? await Task.sleep(for: .milliseconds(100))
             AppUpdateChecker.shared.installAndRestartForUpdate()

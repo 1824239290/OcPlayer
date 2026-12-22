@@ -225,11 +225,12 @@ internal static partial class Program
             Assert(downloaded && AppUpdateInstaller.Status is { Phase: AppUpdatePhase.Ready, Version: "v2000.0.0" }
                 && AppUpdateInstaller.Status.Received == SettingsHttpFixture.UpdateFixtureBytes.Length,
                 "Windows in-app update downloads and verifies the release installer asset");
-            var downloadedFiles = Directory.GetFiles(Path.Combine(Path.GetTempPath(), "OcPlayerUpdate"), "Setup.exe", SearchOption.AllDirectories);
-            Assert(downloadedFiles.Length == 1 && File.ReadAllBytes(downloadedFiles[0]).SequenceEqual(SettingsHttpFixture.UpdateFixtureBytes),
+            var downloadedFile = AppUpdateInstaller.PreparedInstallerPath;
+            Assert(downloadedFile is not null && File.ReadAllBytes(downloadedFile).SequenceEqual(SettingsHttpFixture.UpdateFixtureBytes),
                 "downloaded Windows installer is staged byte-for-byte in the update workspace");
             AppUpdateInstaller.DiscardPreparedUpdate();
-            Assert(AppUpdateInstaller.Status.Phase == AppUpdatePhase.Idle, "discarding a prepared Windows update returns to idle");
+            Assert(AppUpdateInstaller.Status.Phase == AppUpdatePhase.Idle && AppUpdateInstaller.PreparedInstallerPath is null,
+                "discarding a prepared Windows update returns to idle and clears its staged path");
             Environment.SetEnvironmentVariable("OCP_UPDATE_FEED", fixture.Url + "update-releases-bad");
             var badRelease = await AppReleaseService.Check();
             Assert(badRelease?.Installer?.Sha256 is not null, "the bad update fixture has a declared but wrong digest");

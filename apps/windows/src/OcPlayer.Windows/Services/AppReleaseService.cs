@@ -158,7 +158,18 @@ internal static class AppReleaseService
     internal static string NormalizeTag(string value) => value.StartsWith("windows/", StringComparison.Ordinal) ? value["windows/".Length..] : value;
     private static bool IsWindowsTag(string value) => Regex.IsMatch(value, @"^(?:windows/)?v\d+\.\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$");
     private static bool HasWindowsAsset(JsonElement release)
-        => FindInstallerAsset(release) is not null;
+    {
+        if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array) return false;
+        foreach (var asset in assets.EnumerateArray())
+        {
+            if (asset.ValueKind != JsonValueKind.Object) continue;
+            var name = Json.Text(asset, "name").ToLowerInvariant();
+            if (name.Contains("arm64") && RuntimeInformation.OSArchitecture != Architecture.Arm64) continue;
+            if (name.EndsWith("-setup.exe", StringComparison.Ordinal)
+                || name.Contains("windows") && (name.EndsWith(".exe", StringComparison.Ordinal) || name.EndsWith(".msix", StringComparison.Ordinal))) return true;
+        }
+        return false;
+    }
 
     private static AppUpdateAsset? FindInstallerAsset(JsonElement release)
     {

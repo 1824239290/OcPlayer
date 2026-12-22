@@ -64,7 +64,7 @@ final class AppUpdateInstaller {
 
     /// 丢弃已准备好的更新（例如切换了更新通道）。
     func discardPreparedUpdate() {
-        guard case .ready = phase else { return }
+        guard !phase.isBusy else { return }
         if let staged {
             try? FileManager.default.removeItem(at: staged.workspaceURL)
         }
@@ -591,13 +591,23 @@ enum UpdatePackage {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
+        // A pipe can fill up if ditto/codesign is chatty while we waitUntilExit.
+        // A temp file drains both streams without blocking the child.
+        let outputURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ocplayer-update-tool-\(UUID().uuidString).log")
+        try Data().write(to: outputURL)
+        let outputHandle = try FileHandle(forWritingTo: outputURL)
+        process.standardOutput = outputHandle
+        process.standardError = outputHandle
+        defer {
+            try? outputHandle.close()
+            try? FileManager.default.removeItem(at: outputURL)
+        }
         try process.run()
         process.waitUntilExit()
+        try? outputHandle.close()
         guard process.terminationStatus == 0 else {
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let data = (try? Data(contentsOf: outputURL)) ?? Data()
             let output = String(decoding: data, as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             throw UpdateCommandFailure(
