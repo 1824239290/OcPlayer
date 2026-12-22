@@ -207,7 +207,8 @@ final class AppUpdateInstallerTests: XCTestCase {
             repoName: "test",
             session: URLSession(configuration: TestSupport.mockedSessionConfiguration()),
             defaults: TestSupport.isolatedDefaults("AppUpdateInstallerTests.\(UUID().uuidString)"),
-            checkInterval: 0)
+            checkInterval: 0,
+            currentReleaseTag: "v0.4.1")
         checker.installer = AppUpdateInstaller(
             bundleURL: installed,
             terminate: {},
@@ -220,7 +221,7 @@ final class AppUpdateInstallerTests: XCTestCase {
         let releaseData = try encoder.encode(release)
         MockURLProtocol.handler = { request in
             guard let url = request.url else { throw URLError(.badURL) }
-            if url.path.hasSuffix("/releases/latest") {
+            if url.path.hasSuffix("/releases") {
                 let response = HTTPURLResponse(
                     url: url, statusCode: 200, httpVersion: nil,
                     headerFields: ["Content-Type": "application/json"])!

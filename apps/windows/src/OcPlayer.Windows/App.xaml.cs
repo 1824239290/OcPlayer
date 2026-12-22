@@ -17,6 +17,14 @@ public partial class App : Application
         catch (Exception ex) { CoreError = ex.Message; throw; }
     }
 
+    /// Close the main window through the normal AppWindow.Closing path so playback
+    /// progress is finished before the helper starts replacing files.
+    internal static void CloseMainWindowForUpdate()
+    {
+        if (Current is App app && app._window is { } window) window.Close();
+        else Current?.Exit();
+    }
+
     internal static void LeaveDemo() => DemoMode = false;
 
     public App()

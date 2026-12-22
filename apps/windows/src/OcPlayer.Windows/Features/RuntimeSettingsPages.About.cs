@@ -65,6 +65,7 @@ internal sealed partial class RuntimeSettingsPages
             if (channel.SelectedIndex < 0) return;
             var selectedChannel = channel.SelectedIndex == 1 ? UpdateChannel.Preview : UpdateChannel.Stable;
             if (selectedChannel == AppReleaseService.Channel) return;
+            AppUpdateInstaller.DiscardPreparedUpdate();
             AppReleaseService.Channel = selectedChannel;
             if (view is not null) view.Visibility = Visibility.Collapsed;
             await CheckForUpdates();
@@ -107,13 +108,129 @@ internal sealed partial class RuntimeSettingsPages
         var panel = new StackPanel { Spacing = 12, Width = Math.Min(460, Math.Max(200, root.Size.Width - 100)) };
         panel.Children.Add(Note("发布日期：" + (release.PublishedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "未提供")));
         panel.Children.Add(new TextBlock { Text = string.IsNullOrWhiteSpace(release.Notes) ? "此版本未提供更新日志。" : release.Notes, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+
+        if (release.Installer is null)
+        {
+            var fallback = new ContentDialog { XamlRoot = root, Title = "OcPlayer " + release.Version, Content = new ScrollViewer { Content = panel, MaxHeight = 440 },
+                PrimaryButtonText = "前往下载", SecondaryButtonText = "忽略此版本", CloseButtonText = "关闭" };
+            var fallbackResult = await ShowDialogSafe(fallback, () => AppReleaseService.Channel == selectedChannel && AppReleaseService.Latest == release);
+            if (fallbackResult == ContentDialogResult.Primary && Uri.TryCreate(release.DownloadUrl, UriKind.Absolute, out var downloadUri)
+                && (downloadUri.Scheme == "https" || downloadUri.Scheme == "http" && downloadUri.IsLoopback))
+                await global::Windows.System.Launcher.LaunchUriAsync(downloadUri);
+            if (fallbackResult == ContentDialogResult.Secondary) AppReleaseService.Ignore(release.Tag);
+            return;
+        }
+
+        var progress = new ProgressBar { Minimum = 0, Maximum = 1, Visibility = Visibility.Collapsed };
+        var updateState = Note("可以在应用内下载并安装这个版本，完成后会重启。");
+        panel.Children.Add(progress);
+        panel.Children.Add(updateState);
+        var manualUriValid = Uri.TryCreate(release.DownloadUrl, UriKind.Absolute, out var manualUri)
+            && (manualUri.Scheme == "https" || manualUri.Scheme == "http" && manualUri.IsLoopback);
+        panel.Children.Add(new HyperlinkButton { Content = "前往 GitHub 下载", NavigateUri = manualUriValid ? manualUri : null });
+
         var dialog = new ContentDialog { XamlRoot = root, Title = "OcPlayer " + release.Version, Content = new ScrollViewer { Content = panel, MaxHeight = 440 },
-            PrimaryButtonText = "前往下载", SecondaryButtonText = "忽略此版本", CloseButtonText = "关闭" };
-        var result = await ShowDialogSafe(dialog, () => AppReleaseService.Channel == selectedChannel && AppReleaseService.Latest == release);
-        if (result == ContentDialogResult.Primary && Uri.TryCreate(release.DownloadUrl, UriKind.Absolute, out var downloadUri)
-            && (downloadUri.Scheme == "https" || downloadUri.Scheme == "http" && downloadUri.IsLoopback))
-            await global::Windows.System.Launcher.LaunchUriAsync(downloadUri);
-        if (result == ContentDialogResult.Secondary) AppReleaseService.Ignore(release.Tag);
+            PrimaryButtonText = "下载并更新", SecondaryButtonText = "忽略此版本", CloseButtonText = "关闭" };
+        var primaryBusy = false;
+
+        void Apply(AppUpdateStatus status)
+        {
+            if (status.Version is not null && status.Version != release.Tag) status = new(AppUpdatePhase.Idle, release.Tag);
+            switch (status.Phase)
+            {
+                case AppUpdatePhase.Downloading:
+                    progress.Visibility = Visibility.Visible;
+                    progress.IsIndeterminate = status.Total <= 0;
+                    if (status.Total > 0) progress.Value = status.Fraction;
+                    updateState.Text = status.Total > 0
+                        ? $"正在下载更新… {status.Fraction * 100:0}% · {status.Received / 1048576.0:0.1} / {status.Total / 1048576.0:0.1} MB"
+                        : $"正在下载更新… {status.Received / 1048576.0:0.1} MB";
+                    dialog.PrimaryButtonText = "正在下载更新…";
+                    dialog.SecondaryButtonText = "稍后";
+                    dialog.IsPrimaryButtonEnabled = false;
+                    break;
+                case AppUpdatePhase.Verifying:
+                    progress.Visibility = Visibility.Visible;
+                    progress.IsIndeterminate = true;
+                    updateState.Text = "正在校验更新包…";
+                    dialog.PrimaryButtonText = "正在校验更新…";
+                    dialog.SecondaryButtonText = "稍后";
+                    dialog.IsPrimaryButtonEnabled = false;
+                    break;
+                case AppUpdatePhase.Ready:
+                    progress.Visibility = Visibility.Visible;
+                    progress.IsIndeterminate = false;
+                    progress.Value = 1;
+                    updateState.Text = "更新包已下载并校验，重启后完成安装。";
+                    dialog.PrimaryButtonText = "重启并更新";
+                    dialog.SecondaryButtonText = "稍后";
+                    dialog.IsPrimaryButtonEnabled = true;
+                    break;
+                case AppUpdatePhase.Installing:
+                    updateState.Text = "正在安装更新…";
+                    dialog.PrimaryButtonText = "正在安装更新…";
+                    dialog.SecondaryButtonText = "稍后";
+                    dialog.IsPrimaryButtonEnabled = false;
+                    break;
+                case AppUpdatePhase.Failed:
+                    progress.Visibility = Visibility.Collapsed;
+                    updateState.Text = status.Message ?? "更新失败，请重试。";
+                    dialog.PrimaryButtonText = "重试下载";
+                    dialog.SecondaryButtonText = "忽略此版本";
+                    dialog.IsPrimaryButtonEnabled = true;
+                    break;
+                default:
+                    progress.Visibility = Visibility.Collapsed;
+                    updateState.Text = "可以在应用内下载并安装这个版本，完成后会重启。";
+                    dialog.PrimaryButtonText = "下载并更新";
+                    dialog.SecondaryButtonText = "忽略此版本";
+                    dialog.IsPrimaryButtonEnabled = true;
+                    break;
+            }
+        }
+
+        Apply(AppUpdateInstaller.Status.Version == release.Tag
+            ? AppUpdateInstaller.Status : new(AppUpdatePhase.Idle, release.Tag));
+        void OnChanged(AppUpdateStatus status)
+        {
+            if (status.Version is not null && status.Version != release.Tag) return;
+            panel.DispatcherQueue.TryEnqueue(() => Apply(status));
+        }
+        AppUpdateInstaller.Changed += OnChanged;
+        try
+        {
+            dialog.PrimaryButtonClick += async (_, args) =>
+            {
+                args.Cancel = true;
+                if (primaryBusy) return;
+                var status = AppUpdateInstaller.Status;
+                if (status.IsReady && status.Version == release.Tag)
+                {
+                    if (AppUpdateInstaller.StartInstallAndRelaunch())
+                    {
+                        dialog.Hide();
+                        App.CloseMainWindowForUpdate();
+                    }
+                    else Apply(AppUpdateInstaller.Status);
+                    return;
+                }
+                if (status.IsBusy) return;
+                primaryBusy = true;
+                dialog.IsPrimaryButtonEnabled = false;
+                try { await AppUpdateInstaller.DownloadAndPrepareAsync(release); }
+                finally { primaryBusy = false; Apply(AppUpdateInstaller.Status); }
+            };
+            dialog.SecondaryButtonClick += (_, args) =>
+            {
+                args.Cancel = true;
+                var status = AppUpdateInstaller.Status;
+                if (status.IsBusy || status.IsReady) { dialog.Hide(); return; }
+                AppReleaseService.Ignore(release.Tag);
+                dialog.Hide();
+            };
+            await ShowDialogSafe(dialog, () => AppReleaseService.Channel == selectedChannel && AppReleaseService.Latest == release);
+        }
+        finally { AppUpdateInstaller.Changed -= OnChanged; }
     }
     private void Licenses(StackPanel page)
     {

@@ -13,7 +13,10 @@ internal enum UpdateChannel
     Preview
 }
 
-internal sealed record AppRelease(string Tag, DateTimeOffset? PublishedAt, string Notes, string DownloadUrl)
+internal sealed record AppUpdateAsset(string Name, string Url, long Size, string? Sha256);
+
+internal sealed record AppRelease(string Tag, DateTimeOffset? PublishedAt, string Notes, string DownloadUrl,
+    AppUpdateAsset? Installer = null, string? ChecksumUrl = null)
 {
     public string Version => AppReleaseService.NormalizeTag(Tag);
     public bool IsNewer => AppReleaseService.CompareVersions(Tag, AppReleaseService.CurrentReleaseTag) > 0;
@@ -149,22 +152,53 @@ internal static class AppReleaseService
             || !IsWindowsTag(tag) || !HasWindowsAsset(data)) return null;
         var url = Json.Text(data, "html_url");
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !(uri.Scheme == "https" || (uri.Scheme == "http" && uri.IsLoopback))) throw new InvalidOperationException("更新服务返回了无效的下载地址。");
-        return new(tag, DateTimeOffset.TryParse(Json.Text(data, "published_at"), out var date) ? date : null, Json.Text(data, "body"), uri.AbsoluteUri);
+        return new(tag, DateTimeOffset.TryParse(Json.Text(data, "published_at"), out var date) ? date : null, Json.Text(data, "body"), uri.AbsoluteUri,
+            FindInstallerAsset(data), FindChecksumUrl(data));
     }
     internal static string NormalizeTag(string value) => value.StartsWith("windows/", StringComparison.Ordinal) ? value["windows/".Length..] : value;
     private static bool IsWindowsTag(string value) => Regex.IsMatch(value, @"^(?:windows/)?v\d+\.\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$");
     private static bool HasWindowsAsset(JsonElement release)
+        => FindInstallerAsset(release) is not null;
+
+    private static AppUpdateAsset? FindInstallerAsset(JsonElement release)
     {
-        if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array) return false;
+        if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array) return null;
         foreach (var asset in assets.EnumerateArray())
         {
             if (asset.ValueKind != JsonValueKind.Object) continue;
-            var name = Json.Text(asset, "name").ToLowerInvariant();
+            var originalName = Json.Text(asset, "name");
+            var name = originalName.ToLowerInvariant();
             if (name.Contains("arm64") && RuntimeInformation.OSArchitecture != Architecture.Arm64) continue;
-            if (name.EndsWith("-setup.exe", StringComparison.Ordinal)
-                || name.Contains("windows") && (name.EndsWith(".exe", StringComparison.Ordinal) || name.EndsWith(".msix", StringComparison.Ordinal))) return true;
+            if (!(name.EndsWith("-setup.exe", StringComparison.Ordinal)
+                || name.Contains("windows") && name.EndsWith(".exe", StringComparison.Ordinal))) continue;
+            if (!Uri.TryCreate(Json.Text(asset, "browser_download_url"), UriKind.Absolute, out var url)
+                || !(url.Scheme == "https" || (url.Scheme == "http" && url.IsLoopback))) continue;
+            var size = asset.TryGetProperty("size", out var sizeValue) && sizeValue.ValueKind == JsonValueKind.Number && sizeValue.TryGetInt64(out var parsedSize)
+                ? parsedSize : 0;
+            return new(originalName, url.AbsoluteUri, size, ParseSha256Digest(Json.Text(asset, "digest")));
         }
-        return false;
+        return null;
+    }
+
+    private static string? FindChecksumUrl(JsonElement release)
+    {
+        if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array) return null;
+        foreach (var asset in assets.EnumerateArray())
+        {
+            if (asset.ValueKind != JsonValueKind.Object
+                || !string.Equals(Json.Text(asset, "name"), "SHA256SUMS-windows.txt", StringComparison.OrdinalIgnoreCase)) continue;
+            if (Uri.TryCreate(Json.Text(asset, "browser_download_url"), UriKind.Absolute, out var url)
+                && (url.Scheme == "https" || (url.Scheme == "http" && url.IsLoopback))) return url.AbsoluteUri;
+        }
+        return null;
+    }
+
+    internal static string? ParseSha256Digest(string? digest)
+    {
+        const string prefix = "sha256:";
+        if (string.IsNullOrWhiteSpace(digest) || !digest.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return null;
+        var value = digest[prefix.Length..].Trim().ToLowerInvariant();
+        return value.Length == 64 && value.All(Uri.IsHexDigit) ? value : null;
     }
     internal static int CompareVersions(string a, string b)
     {

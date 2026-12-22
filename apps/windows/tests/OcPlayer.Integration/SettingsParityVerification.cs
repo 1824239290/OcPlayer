@@ -213,6 +213,31 @@ internal static partial class Program
             Assert((await AppReleaseService.Check())?.Version == "v1001.0.0", "update lookup follows same-origin pagination when Apple releases fill the first page");
             Environment.SetEnvironmentVariable("OCP_UPDATE_FEED", fixture.Url + "non-windows-releases");
             Assert(await AppReleaseService.Check() is null, "Apple-only release pages do not offer an incompatible Windows update");
+            Environment.SetEnvironmentVariable("OCP_UPDATE_FEED", fixture.Url + "update-releases");
+            var downloadable = await AppReleaseService.Check();
+            Assert(downloadable is { Version: "v2000.0.0" }
+                && downloadable.Installer is { Size: > 0, Sha256: not null }
+                && downloadable.Installer.Url == fixture.Url + "update-installer.bin"
+                && downloadable.Installer.Sha256 == SettingsHttpFixture.UpdateFixtureSha256
+                && downloadable.ChecksumUrl == fixture.Url + "update-checksums.txt",
+                "Windows update release exposes the installer asset, size, SHA-256 digest and checksum fallback URL");
+            var downloaded = await AppUpdateInstaller.DownloadAndPrepareAsync(downloadable!);
+            Assert(downloaded && AppUpdateInstaller.Status is { Phase: AppUpdatePhase.Ready, Version: "v2000.0.0" }
+                && AppUpdateInstaller.Status.Received == SettingsHttpFixture.UpdateFixtureBytes.Length,
+                "Windows in-app update downloads and verifies the release installer asset");
+            var downloadedFiles = Directory.GetFiles(Path.Combine(Path.GetTempPath(), "OcPlayerUpdate"), "Setup.exe", SearchOption.AllDirectories);
+            Assert(downloadedFiles.Length == 1 && File.ReadAllBytes(downloadedFiles[0]).SequenceEqual(SettingsHttpFixture.UpdateFixtureBytes),
+                "downloaded Windows installer is staged byte-for-byte in the update workspace");
+            AppUpdateInstaller.DiscardPreparedUpdate();
+            Assert(AppUpdateInstaller.Status.Phase == AppUpdatePhase.Idle, "discarding a prepared Windows update returns to idle");
+            Environment.SetEnvironmentVariable("OCP_UPDATE_FEED", fixture.Url + "update-releases-bad");
+            var badRelease = await AppReleaseService.Check();
+            Assert(badRelease?.Installer?.Sha256 is not null, "the bad update fixture has a declared but wrong digest");
+            var acceptedBad = await AppUpdateInstaller.DownloadAndPrepareAsync(badRelease!);
+            Assert(!acceptedBad && AppUpdateInstaller.Status.Phase == AppUpdatePhase.Failed
+                && AppUpdateInstaller.Status.Message == "下载的更新包校验失败，请重试。",
+                "Windows in-app update rejects a download whose SHA-256 does not match the release digest");
+            AppUpdateInstaller.DiscardPreparedUpdate();
             await runtime.Tmdb.Clear(); Assert(runtime.Tmdb.EnrichedCount == 0 && runtime.Tmdb.MatchKey(media, "fixture") is null, "clear TMDB removes both mappings and payload data");
             string? danmakuJson = null;
             var danmakuSettings = new DanmakuSettings(() => danmakuJson, value => danmakuJson = value);
@@ -259,6 +284,8 @@ internal static partial class Program
 
     private sealed class SettingsHttpFixture : IDisposable
     {
+        public static readonly byte[] UpdateFixtureBytes = Encoding.UTF8.GetBytes("MZ-OcPlayer-update-installer-fixture");
+        public static readonly string UpdateFixtureSha256 = Convert.ToHexString(SHA256.HashData(UpdateFixtureBytes)).ToLowerInvariant();
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0); private readonly CancellationTokenSource _stop = new(); private readonly Task _loop;
         private readonly System.Collections.Concurrent.ConcurrentBag<Task> _responses = [];
         public string Url { get; }
@@ -337,11 +364,23 @@ internal static partial class Program
                         new { tag_name = "v1002.0.0", published_at = "2026-11-17T00:00:00Z", body = "Unified stable fixture", html_url = Url + "unified-stable-download", draft = false, prerelease = false, assets = new object[] { new { name = "OcPlayer-v1002.0.0-Setup.exe", browser_download_url = Url + "unified-stable-asset" } } },
                         new { tag_name = "v1003.0.0-preview.1", published_at = "2026-11-18T00:00:00Z", body = "Unified preview fixture", html_url = Url + "unified-preview-download", draft = false, prerelease = true, assets = new object[] { new { name = "OcPlayer-v1003.0.0-preview.1-Setup.exe", browser_download_url = Url + "unified-preview-asset" } } } },
                     "/non-windows-releases" or "/release-page-one" => new[] { new { tag_name = "v9999.0.0", published_at = "2026-11-17T00:00:00Z", body = "Apple fixture", html_url = Url + "apple-download", assets = new object[] { new { name = "OcPlayer-v9999.0.0-macOS-arm64.zip", browser_download_url = Url + "apple-asset" } } } },
+                    "/update-releases" => new[] {
+                        new { tag_name = "v2000.0.0", published_at = "2026-12-22T00:00:00Z", body = "Update fixture", html_url = Url + "update-notes", draft = false, prerelease = false,
+                            assets = new object[] {
+                                new { name = "OcPlayer-v2000.0.0-x64-99-Setup.exe", browser_download_url = Url + "update-installer.bin", size = UpdateFixtureBytes.Length, digest = "sha256:" + UpdateFixtureSha256 },
+                                new { name = "SHA256SUMS-windows.txt", browser_download_url = Url + "update-checksums.txt" } } } },
+                    "/update-releases-bad" => new[] {
+                        new { tag_name = "v2000.1.0", published_at = "2026-12-22T00:00:00Z", body = "Bad digest fixture", html_url = Url + "update-bad-notes", draft = false, prerelease = false,
+                            assets = new object[] {
+                                new { name = "OcPlayer-v2000.1.0-x64-99-Setup.exe", browser_download_url = Url + "update-installer.bin", size = UpdateFixtureBytes.Length, digest = "sha256:" + new string('0', 64) } } } },
                     _ => new { ok = true }
                 };
-                var bytes = path == "/poster.jpg" ? new byte[] { 1, 2, 3, 4 } : Encoding.UTF8.GetBytes(JsonSerializer.Serialize(response));
+                var bytes = path == "/poster.jpg" ? new byte[] { 1, 2, 3, 4 }
+                    : path == "/update-installer.bin" ? UpdateFixtureBytes
+                    : Encoding.UTF8.GetBytes(JsonSerializer.Serialize(response));
                 var pagination = path == "/release-page-one" ? $"Link: <{Url}release-page-two>; rel=\"next\"\r\n" : "";
-                var header = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: {(path == "/poster.jpg" ? "image/jpeg" : "application/json")}\r\nContent-Length: {bytes.Length}\r\n{pagination}Connection: close\r\n\r\n");
+                var contentType = path == "/poster.jpg" ? "image/jpeg" : path == "/update-installer.bin" ? "application/octet-stream" : "application/json";
+                var header = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: {contentType}\r\nContent-Length: {bytes.Length}\r\n{pagination}Connection: close\r\n\r\n");
                 await stream.WriteAsync(header, _stop.Token); await stream.WriteAsync(bytes, _stop.Token);
             }
             catch (Exception ex) when (ex is OperationCanceledException or IOException or SocketException) { }
