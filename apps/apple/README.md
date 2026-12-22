@@ -39,6 +39,8 @@ Bangumi / MoviePilot 不用可在设置里停用,入口会全部隐藏。
 - **iOS / iPadOS**:`OcPlayer-<版本>-ios-unsigned.ipa`,未签名,用 [AltStore](https://altstore.io/) / [Sideloadly](https://sideloadly.io/) / TrollStore 等工具重签安装
 
 > 产物未经 Apple 公证。macOS 首次打开若遇 Gatekeeper 提示,进入设置 APP 选择隐私与安全性在安全性分区找到 App 选「打开」即可;iOS 的签名与证书问题请参考所选工具的说明。
+>
+> macOS 版内置应用内更新:在「设置 → 关于 → 检查更新」或新版本弹窗里点「下载并更新」,下载并校验完成后点「重启并更新」即可。应用自己下载的更新包不带浏览器的隔离标记;首次从浏览器安装仍需按上面的 Gatekeeper 步骤放行一次。
 
 ## 快速上手
 

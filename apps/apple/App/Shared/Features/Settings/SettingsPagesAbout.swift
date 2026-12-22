@@ -128,7 +128,7 @@ private struct UpdateCheckRow: View {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.up.circle.fill")
                                 .foregroundStyle(.tint)
-                            Text(checker.ignoredVersion == release.tagName ? "发现新版本 \(release.tagName) (已忽略)" : "发现新版本 \(release.tagName)")
+                            Text(updateRowTitle(for: release))
                                 .font(.callout.weight(.medium))
                                 .foregroundStyle(.tint)
                         }
@@ -149,5 +149,34 @@ private struct UpdateCheckRow: View {
                 }
             }
         }
+    }
+
+    private func updateRowTitle(for release: GitHubRelease) -> String {
+        let base = checker.ignoredVersion == release.tagName
+            ? "发现新版本 \(release.tagName) (已忽略)"
+            : "发现新版本 \(release.tagName)"
+        #if os(macOS)
+        switch checker.installer.phase {
+        case .downloading(let version, let received, let total) where version == release.tagName:
+            if total > 0 {
+                let percent = Int((Double(min(received, total)) / Double(total) * 100).rounded())
+                return "\(base) · 下载中 \(percent)%"
+            }
+            return "\(base) · 下载中"
+        case .verifying(let version) where version == release.tagName:
+            return "\(base) · 正在准备更新…"
+        case .extracting(let version) where version == release.tagName:
+            return "\(base) · 正在准备更新…"
+        case .ready(let version) where version == release.tagName:
+            return "\(base) · 已下载，可重启更新"
+        case .installing(let version) where version == release.tagName:
+            return "\(base) · 正在安装更新…"
+        case .failed(let version, _) where version == release.tagName:
+            return "\(base) · 下载失败，点击重试"
+        default:
+            break
+        }
+        #endif
+        return base
     }
 }

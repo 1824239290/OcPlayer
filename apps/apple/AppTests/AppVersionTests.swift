@@ -56,7 +56,8 @@ final class AppVersionTests: XCTestCase {
             "body": "### 新功能\\n- 支持关于页版本检查",
             "html_url": "https://github.com/1824239290/OcPlayer/releases/tag/v1.2.0",
             "published_at": "2026-08-25T10:00:00Z",
-            "prerelease": false
+            "prerelease": false,
+            "assets": []
         }
         """.data(using: .utf8)!
 

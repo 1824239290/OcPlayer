@@ -133,10 +133,27 @@ public struct GitHubReleaseAsset: Codable, Sendable, Identifiable {
     public var id: String { browserDownloadURL.absoluteString }
     public let name: String
     public let browserDownloadURL: URL
+    public let size: Int64?
+    /// GitHub 现在直接给资产算好的摘要，例如 `sha256:...`；旧发布可能没有。
+    public let digest: String?
 
     enum CodingKeys: String, CodingKey {
         case name
         case browserDownloadURL = "browser_download_url"
+        case size
+        case digest
+    }
+
+    public init(
+        name: String,
+        browserDownloadURL: URL,
+        size: Int64? = nil,
+        digest: String? = nil
+    ) {
+        self.name = name
+        self.browserDownloadURL = browserDownloadURL
+        self.size = size
+        self.digest = digest
     }
 }
 
@@ -212,6 +229,26 @@ public struct GitHubRelease: Codable, Sendable, Identifiable {
     }
 }
 
+extension GitHubRelease {
+    /// macOS 应用内更新要下载的完整 zip（不是 dmg，也不是 dSYM / iOS 资产）。
+    public var macOSUpdateAsset: GitHubReleaseAsset? {
+        let expected = "OcPlayer-\(tagName)-macOS-arm64.zip"
+        if let exact = assets.first(where: { $0.name == expected }) {
+            return exact
+        }
+        return assets.first {
+            $0.name.contains("-macOS-arm64")
+                && $0.name.hasSuffix(".zip")
+                && !$0.name.contains(".dSYM")
+        }
+    }
+
+    /// 兼容没有 `digest` 字段的旧 Release：从同页的 SHA256SUMS.txt 取哈希。
+    public var checksumAsset: GitHubReleaseAsset? {
+        assets.first { $0.name == "SHA256SUMS.txt" }
+    }
+}
+
 /// GitHub Release 检查服务
 @Observable
 @MainActor
@@ -247,6 +284,11 @@ public final class AppUpdateChecker {
     private var checkGeneration = 0
 
     public private(set) var state: State = .idle
+
+    #if os(macOS)
+    /// macOS 应用内下载、校验、替换、重启。检查结果仍在 `state`；下载进度在这里。
+    var installer = AppUpdateInstaller()
+    #endif
 
     /// 上一次**拿到结果**（含 404 兜底）的时间。持久化：冷启动的自动检查按它节流。
     public var lastCheckedDate: Date? {
@@ -325,6 +367,9 @@ public final class AppUpdateChecker {
         guard channel != value else { return }
         channel = value
         checkGeneration += 1
+        #if os(macOS)
+        installer.discardPreparedUpdate()
+        #endif
         defaults.set(value.rawValue, forKey: SettingsKeys.updateChannel)
         defaults.removeObject(forKey: SettingsKeys.updateLastCheckedAt)
         state = .idle
@@ -334,6 +379,10 @@ public final class AppUpdateChecker {
     /// 检查更新
     /// - Parameter isUserInitiated: 是否为用户主动点击（若是且有新版，无论是否曾被忽略均弹出弹窗）
     public func checkForUpdates(isUserInitiated: Bool = false) async {
+        #if os(macOS)
+        // 下载 / 解包 / 安装不能和一次新检查同时改 state。
+        if installer.phase.isBusy { return }
+        #endif
         // 冷启动每次都直打 GitHub API 既没必要也容易撞限流：自动检查按间隔节流。
         // 用户点按钮永远放行——他明确要看结果，缓存 24h 反而是坏体验。
         if !isUserInitiated, let last = lastCheckedDate,
@@ -418,6 +467,9 @@ public final class AppUpdateChecker {
             stampLastChecked()
 
             if let release, AppVersion.isNewer(remote: release.tagName, than: currentReleaseTag) {
+                #if os(macOS)
+                installer.discardPreparedUpdate(ifVersionDiffersFrom: release.tagName)
+                #endif
                 state = .updateAvailable(release)
 
                 if isUserInitiated {
@@ -454,6 +506,26 @@ public final class AppUpdateChecker {
             }
         }
     }
+
+    #if os(macOS)
+    /// 在 App 内下载并准备好这个版本的更新包。完成后 `installer.phase` 为 `.ready`，
+    /// 由用户点「重启并更新」再替换正在运行的 bundle。
+    public func downloadUpdate(_ release: GitHubRelease) async {
+        guard case .updateAvailable(let current) = state,
+              current.tagName == release.tagName
+        else { return }
+        guard !installer.phase.isBusy else { return }
+        await installer.downloadAndPrepare(
+            release: release,
+            sessionConfiguration: session.configuration)
+    }
+
+    /// 替换 bundle、安排退场后重启，并请求 App 退出。失败时 installer.phase 变为 `.failed`。
+    public func installAndRestartForUpdate() {
+        guard case .updateAvailable = state else { return }
+        installer.installAndRelaunch()
+    }
+    #endif
 
     /// 只有「拿到结果」才落时间戳：失败不记，下次冷启动照常重试（本来也只试一次）。
     private func stampLastChecked() {
