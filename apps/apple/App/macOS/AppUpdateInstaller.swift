@@ -342,7 +342,8 @@ final class AppUpdateInstaller {
             &actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0)
         posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
 
-        var argv = ["/bin/sh", "-c", script].map { strdup($0) }
+        let argvStrings: [String] = ["/bin/sh", "-c", script]
+        var argv: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) }
         argv.append(nil)
         defer {
             for pointer in argv {
