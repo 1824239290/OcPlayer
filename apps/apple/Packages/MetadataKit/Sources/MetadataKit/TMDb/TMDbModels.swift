@@ -51,11 +51,18 @@ public struct TMDbEntity: Sendable, Equatable, Codable {
     public var title: String?
     /// 原始语言标题（`original_title` / `original_name`）。**永远非空**，是最后兜底。
     public var originalTitle: String?
+    /// 上映 / 首播日期（`release_date` / `first_air_date`，格式 `yyyy-MM-dd`）。
+    /// Optional 兼容旧缓存。
+    public var releaseDate: String?
     public var overview: String?
     public var posterPath: String?
     /// TMDB `images.posters` 中精选的无字竖版海报（`iso_639_1 == null`）。
     /// 供手机端全屏竖版详情页使用，避免海报自带标题与 ClearLogo 重叠；老缓存解码为 nil。
     public var textlessPosterPath: String?
+    /// 标题 ClearLogo（TMDB `images.logos`）的 `file_path` 列表（已按语言与评分排序，过滤 `.svg`）。
+    ///
+    /// 与 `backdropPaths` 同语义：老缓存解码为 `nil`（触发一次补拉），拉过但 TMDB 无 logo 时为 `[]`。
+    public var logoPaths: [String]?
     public var backdropPath: String?
     /// 剧照（TMDB `images.backdrops`）的 `file_path` 列表，已按推荐顺序排好。
     ///
@@ -98,9 +105,11 @@ public struct TMDbEntity: Sendable, Equatable, Codable {
         mediaType: TMDbMediaType,
         title: String? = nil,
         originalTitle: String? = nil,
+        releaseDate: String? = nil,
         overview: String? = nil,
         posterPath: String? = nil,
         textlessPosterPath: String? = nil,
+        logoPaths: [String]? = [],
         backdropPath: String? = nil,
         backdropPaths: [String]? = nil,
         voteAverage: Double? = nil,
@@ -117,9 +126,11 @@ public struct TMDbEntity: Sendable, Equatable, Codable {
         self.mediaType = mediaType
         self.title = title
         self.originalTitle = originalTitle
+        self.releaseDate = releaseDate
         self.overview = overview
         self.posterPath = posterPath
         self.textlessPosterPath = textlessPosterPath
+        self.logoPaths = logoPaths
         self.backdropPath = backdropPath
         self.backdropPaths = backdropPaths
         self.voteAverage = voteAverage
@@ -133,11 +144,20 @@ public struct TMDbEntity: Sendable, Equatable, Codable {
         self.parts = parts
     }
 
+    /// 便捷读取首选 ClearLogo 路径。
+    public var logoPath: String? { logoPaths?.first }
+
+    /// 上映 / 首播年份（`releaseDate` 前四位）。
+    public var year: Int? {
+        guard let releaseDate, releaseDate.count >= 4 else { return nil }
+        return Int(releaseDate.prefix(4))
+    }
+
     /// 有没有「值得展示」的内容——补全后拿它判断是否落库。
     public var hasDisplayableContent: Bool {
         let hasTitle = !(title ?? "").isEmpty
         let hasOverview = !(overview ?? "").isEmpty
-        return hasTitle || hasOverview || posterPath != nil || textlessPosterPath != nil || backdropPath != nil
+        return hasTitle || hasOverview || posterPath != nil || textlessPosterPath != nil || logoPath != nil || backdropPath != nil
     }
 }
 
@@ -357,12 +377,19 @@ public enum TMDbImageSize: String, Sendable, CaseIterable {
     /// TMDB `/configuration` 声明的竖版海报档位（不含仅适用于 backdrop 的 `w1280`）。
     private static let posterSizedCases: [TMDbImageSize] = [.w92, .w154, .w185, .w342, .w500, .w780]
 
+    /// TMDB `/configuration` 声明的 ClearLogo 档位（`w45` 略过，超过 `w500` 直接取原图）。
+    private static let logoSizedCases: [TMDbImageSize] = [.w92, .w154, .w185, .w500]
+
     static func nearest(to width: Int) -> TMDbImageSize {
         nearest(to: width, from: allCases.filter { $0 != .original })
     }
 
     static func nearestPoster(to width: Int) -> TMDbImageSize {
         nearest(to: width, from: posterSizedCases)
+    }
+
+    static func nearestLogo(to width: Int) -> TMDbImageSize {
+        nearest(to: width, from: logoSizedCases)
     }
 
     private static func nearest(to width: Int, from candidates: [TMDbImageSize]) -> TMDbImageSize {

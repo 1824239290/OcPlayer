@@ -175,10 +175,29 @@ final class TMDbCoordinator {
         return await enricher.overlay(for: item, tenant: tenant)
     }
 
+    /// 按 TMDB 实体键直接取缓存（不发网络，不写 `tmdb_link`）：供未入库条目详情使用。
+    func entityOverlay(key: TMDbEntityKey) async -> TMDbOverlay? {
+        guard let enricher else { return nil }
+        return await enricher.entityOverlay(key: key)
+    }
+
+    /// 后台补齐某个 TMDB 实体（缺失则拉、过期则刷，不写 `tmdb_link`）。
+    @discardableResult
+    func refreshEntity(key: TMDbEntityKey) async -> Bool {
+        guard let enricher else { return false }
+        return await enricher.refreshEntity(key: key)
+    }
+
     /// 取某一季的叠加数据（**不发网络**）。
     func seasonOverlay(seriesLink: TMDbLink, seasonNumber: Int) async -> TMDbOverlay? {
         guard let enricher else { return nil }
         return await enricher.seasonOverlay(seriesLink: seriesLink, seasonNumber: seasonNumber)
+    }
+
+    /// 取某一季的叠加数据（直接按剧集 TMDB id，不发网络）。
+    func seasonOverlay(tvID: Int, seasonNumber: Int) async -> TMDbOverlay? {
+        guard let enricher else { return nil }
+        return await enricher.seasonOverlay(tvID: tvID, seasonNumber: seasonNumber)
     }
 
     /// 确保某一季的数据可用（缺失则拉）。
@@ -186,6 +205,13 @@ final class TMDbCoordinator {
     func refreshSeason(seriesLink: TMDbLink, seasonNumber: Int) async -> Bool {
         guard let enricher else { return false }
         return await enricher.refreshSeason(seriesLink: seriesLink, seasonNumber: seasonNumber)
+    }
+
+    /// 确保某一季的数据可用（直接按剧集 TMDB id）。
+    @discardableResult
+    func refreshSeason(tvID: Int, seasonNumber: Int) async -> Bool {
+        guard let enricher else { return false }
+        return await enricher.refreshSeason(tvID: tvID, seasonNumber: seasonNumber)
     }
 
     /// 取一个 TMDB 合集的缓存（不发网络）：电影详情页的同系列轨道用。

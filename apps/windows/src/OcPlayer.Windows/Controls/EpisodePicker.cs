@@ -1,9 +1,13 @@
+using Microsoft.UI;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Markup;
+using Microsoft.UI.Xaml.Media;
 using OcPlayer.Windows.Preview;
 using static OcPlayer.Windows.Controls.DemoUi;
+using Windows.UI;
 
 namespace OcPlayer.Windows.Controls;
 
@@ -27,7 +31,7 @@ internal sealed class EpisodePicker : StackPanel
 
     public EpisodePicker(UIElement seasonSelector, DemoEpisode[] episodes, int selectedNumber,
         Action<DemoEpisode> select, Action<DemoEpisode> play, Action<DemoEpisode, bool> markWatched,
-        bool expanded = false, bool featureFilm = false)
+        bool expanded = false, bool featureFilm = false, bool allowUnavailableSelection = false)
     {
         Spacing = expanded ? 16 : 10;
         _header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -83,13 +87,14 @@ internal sealed class EpisodePicker : StackPanel
                     Margin = new Thickness(0, 3, 3, 0), IsHitTestVisible = false
                 });
             }
+            var selectable = episode.Available || allowUnavailableSelection;
             var number = new ListViewItem
             {
                 Content = numberContent, Tag = episode,
                 MinWidth = 32, MinHeight = SelectorHeight, Height = SelectorHeight, Padding = new Thickness(0),
                 BorderThickness = new Thickness(0),
                 Margin = new Thickness(0, 0, 6, 0), CornerRadius = new CornerRadius(6),
-                IsEnabled = episode.Available, HorizontalContentAlignment = HorizontalAlignment.Center,
+                IsEnabled = selectable, HorizontalContentAlignment = HorizontalAlignment.Center,
                 VerticalContentAlignment = VerticalAlignment.Stretch
             };
             AutomationProperties.SetName(number, $"{episodeLabel}，{episode.WatchStatus}");
@@ -113,7 +118,23 @@ internal sealed class EpisodePicker : StackPanel
                 image.Opacity = episode.IsPlayed ? .55 : 1;
                 frame.Children.Add(image);
             }
-            if (episode.IsPlayed)
+            if (!episode.Available)
+            {
+                var badgeText = DateTime.TryParse(episode.AirDate, out var airDate) && airDate.Date > DateTime.Today ? "未播出" : "未入库";
+                frame.Children.Add(new Border
+                {
+                    Background = new SolidColorBrush(Color.FromArgb(155, 0, 0, 0)),
+                    CornerRadius = new CornerRadius(4), Padding = new Thickness(5, 2, 5, 2),
+                    Margin = new Thickness(6), HorizontalAlignment = HorizontalAlignment.Left,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Child = new TextBlock
+                    {
+                        Text = badgeText, FontSize = 11, FontWeight = FontWeights.SemiBold,
+                        Foreground = new SolidColorBrush(Colors.White)
+                    }
+                });
+            }
+            else if (episode.IsPlayed)
             {
                 var watched = new Border
                 {
@@ -129,7 +150,7 @@ internal sealed class EpisodePicker : StackPanel
                 Content = new Border { Child = frame, CornerRadius = new CornerRadius(8) },
                 Tag = episode, Width = width + 8, Padding = new Thickness(4),
                 Margin = new Thickness(0, 0, 6, 0), CornerRadius = new CornerRadius(10),
-                IsEnabled = episode.Available, HorizontalContentAlignment = HorizontalAlignment.Stretch
+                IsEnabled = selectable, HorizontalContentAlignment = HorizontalAlignment.Stretch
             };
             AutomationProperties.SetName(card, $"{episodeLabel}，{episode.Title}，{episode.WatchStatus}");
             HoverScaleEffect.Attach(card, () => card.IsSelected);
@@ -153,10 +174,10 @@ internal sealed class EpisodePicker : StackPanel
             var captionBox = new Border
             {
                 Child = caption, Width = width + 8, Padding = new Thickness(4, 0, 4, 0),
-                Margin = new Thickness(0, 0, 6, 0), Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
-                Opacity = episode.Available ? 1 : .36
+                Margin = new Thickness(0, 0, 6, 0), Background = new SolidColorBrush(Colors.Transparent),
+                Opacity = episode.Available ? 1 : allowUnavailableSelection ? .72 : .36
             };
-            captionBox.Tapped += (_, _) => { if (episode.Available) Choose(episode); };
+            captionBox.Tapped += (_, _) => { if (selectable) Choose(episode); };
             captionBox.DoubleTapped += (_, args) => { if (episode.Available) { Choose(episode); play(episode); args.Handled = true; } };
             ToolTipService.SetToolTip(captionBox, featureFilm
                 ? $"正片 · {episode.Title} · {episode.WatchStatus}（双击播放）"
@@ -166,8 +187,9 @@ internal sealed class EpisodePicker : StackPanel
 
         _numbers.SelectionChanged += (_, _) => SelectionChanged(_numbers);
         _cards.SelectionChanged += (_, _) => SelectionChanged(_cards);
-        var initial = episodes.FirstOrDefault(x => x.Available && x.Number == selectedNumber)
-            ?? episodes.FirstOrDefault(x => x.Available);
+        var initial = episodes.FirstOrDefault(x => (x.Available || allowUnavailableSelection) && x.Number == selectedNumber)
+            ?? episodes.FirstOrDefault(x => x.Available)
+            ?? (allowUnavailableSelection ? episodes.FirstOrDefault() : null);
         if (initial is not null) Choose(initial);
         Loaded += (_, _) => DispatcherQueue.TryEnqueue(RevealSelection);
 

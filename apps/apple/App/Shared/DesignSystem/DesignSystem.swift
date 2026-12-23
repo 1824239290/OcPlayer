@@ -192,6 +192,11 @@ struct ItemTitleLogoView: View {
     /// 文本兜底色跟随外观（日间深字 / 夜间白字）。氛围布局没有压暗带兜底时开；
     /// 老横幅恒在暗色图上，保持白字默认。
     var adaptiveText: Bool = false
+    /// 外部已解析好的标题 Logo 取图目标（兼容服务端 logo 与 TMDB ClearLogo）。
+    /// nil = 按 `item.logoImageTag` + `item.imageTarget(server, kind: .logo, ...)` 的既有逻辑。
+    var resolvedTarget: (url: URL?, authHeader: String?, cacheScope: String?)? = nil
+    /// 兜底文本标题与 accessibilityLabel（TMDB 补全后的展示名）。nil = `item.name`。
+    var displayTitle: String? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -206,7 +211,9 @@ struct ItemTitleLogoView: View {
         maxWidth: CGFloat = 420,
         fontSize: CGFloat = 28,
         centered: Bool = false,
-        adaptiveText: Bool = false
+        adaptiveText: Bool = false,
+        resolvedTarget: (url: URL?, authHeader: String?, cacheScope: String?)? = nil,
+        displayTitle: String? = nil
     ) {
         self.item = item
         self.server = server
@@ -215,25 +222,54 @@ struct ItemTitleLogoView: View {
         self.fontSize = fontSize
         self.centered = centered
         self.adaptiveText = adaptiveText
+        self.resolvedTarget = resolvedTarget
+        self.displayTitle = displayTitle
 
-        // 同步从内存缓存中探测：若已有位图缓存，首帧直接上图，0 毫秒闪烁
-        if item.logoImageTag != nil, let server {
-            let maxPixel = Int(max(maxWidth, maxHeight) * 2)
-            let target = item.imageTarget(server, kind: .logo, width: maxPixel)
-            if let url = target.url,
-               let cached = ImagePipeline.shared.memoryCachedImage(
-                   url: url,
-                   authHeader: target.authHeader,
-                   cacheScope: server.profile.imageCacheScope,
-                   maxPixelSize: maxPixel
-               ) {
-                _logoImage = State(initialValue: cached)
-                _loadedKey = State(initialValue: "\(item.id)#\(item.logoImageTag ?? "")")
-            }
+        // 同步从内存缓存中探测：若已有位图缓存，首帧直接上图，0 毫秒闪烁。
+        // 用外部解析好的目标（TMDB ClearLogo 或服务端 logo）而非只看 item.logoImageTag：
+        // 未入库电影没有服务端 logo tag，但缓存里可能已经有 TMDB 的那张。
+        let maxPixel = Int(max(maxWidth, maxHeight) * 2)
+        let target = Self.logoTarget(item: item, server: server,
+                                     resolvedTarget: resolvedTarget, maxPixel: maxPixel)
+        if let url = target.url,
+           let cached = ImagePipeline.shared.memoryCachedImage(
+               url: url,
+               authHeader: target.authHeader,
+               cacheScope: target.cacheScope,
+               maxPixelSize: maxPixel
+           ) {
+            _logoImage = State(initialValue: cached)
+            _loadedKey = State(initialValue: Self.loadKey(itemID: item.id, target: target))
         }
     }
 
+    /// 实际生效的 Logo 取图目标。`resolvedTarget` 有值时一律以它为准（它已经包含了
+    /// 服务端 logo 与 TMDB ClearLogo 的合并结果）；未传时维持原有的服务端取图链。
+    private static func logoTarget(
+        item: MediaItem,
+        server: (any MediaServer)?,
+        resolvedTarget: (url: URL?, authHeader: String?, cacheScope: String?)?,
+        maxPixel: Int
+    ) -> (url: URL?, authHeader: String?, cacheScope: String?) {
+        if let resolvedTarget { return resolvedTarget }
+        guard item.logoImageTag != nil else { return (nil, nil, nil) }
+        let target = item.imageTarget(server, kind: .logo, width: maxPixel)
+        return (target.url, target.authHeader, server?.profile.imageCacheScope)
+    }
+
+    private static func loadKey(
+        itemID: String,
+        target: (url: URL?, authHeader: String?, cacheScope: String?)
+    ) -> String {
+        "\(itemID)#\(target.url?.absoluteString ?? "")#\(target.cacheScope ?? "")"
+    }
+
     var body: some View {
+        let maxPixel = Int(max(maxWidth, maxHeight) * 2)
+        let target = Self.logoTarget(item: item, server: server,
+                                     resolvedTarget: resolvedTarget, maxPixel: maxPixel)
+        let effectiveURL = target.url
+        let title = displayTitle ?? item.name
         Group {
             if let logoImage {
                 Image(platform: logoImage)
@@ -241,9 +277,9 @@ struct ItemTitleLogoView: View {
                     .scaledToFit()
                     .frame(maxWidth: maxWidth, maxHeight: maxHeight, alignment: centered ? .center : .leading)
                     .shadow(color: .black.opacity(0.6), radius: 4, y: 2)
-                    .accessibilityLabel(item.name)
+                    .accessibilityLabel(title)
                     .transition(.section)
-            } else if item.logoImageTag != nil && !loadFailed {
+            } else if effectiveURL != nil && !loadFailed {
                 // 已知有 Logo 且正在加载中（来自磁盘或网络）：展示骨架占位，避免先闪出文字标题
                 SkeletonBlock(cornerRadius: 4)
                     .frame(width: min(maxWidth * 0.55, 180), height: min(maxHeight * 0.55, 28))
@@ -251,7 +287,7 @@ struct ItemTitleLogoView: View {
                     .transition(.section)
             } else {
                 // 未配置 Logo 或加载失败：展示标准文本标题
-                Text(item.name)
+                Text(title)
                     .font(.system(size: fontSize, weight: .bold))
                     .foregroundStyle(adaptiveText && colorScheme == .light ? Color.primary : .white)
                     .lineLimit(2)
@@ -260,9 +296,9 @@ struct ItemTitleLogoView: View {
             }
         }
         .motion(Motion.standard, value: logoImage != nil)
-        .task(id: "\(item.id)#\(item.logoImageTag ?? "")#\(server?.profile.imageCacheScope ?? "")") {
-            let key = "\(item.id)#\(item.logoImageTag ?? "")#\(server?.profile.imageCacheScope ?? "")"
-            guard item.logoImageTag != nil else {
+        .task(id: Self.loadKey(itemID: item.id, target: target)) {
+            let key = Self.loadKey(itemID: item.id, target: target)
+            guard let url = effectiveURL else {
                 logoImage = nil
                 loadFailed = false
                 loadedKey = key
@@ -271,22 +307,14 @@ struct ItemTitleLogoView: View {
             if loadedKey == key, logoImage != nil {
                 return
             }
-            let maxPixel = Int(max(maxWidth, maxHeight) * 2)
-            let target = item.imageTarget(server, kind: .logo, width: maxPixel)
-            guard let url = target.url else {
-                logoImage = nil
-                loadFailed = true
-                loadedKey = key
-                return
-            }
-            if let cached = ImagePipeline.shared.memoryCachedImage(url: url, authHeader: target.authHeader, cacheScope: server?.profile.imageCacheScope, maxPixelSize: maxPixel) {
+            if let cached = ImagePipeline.shared.memoryCachedImage(url: url, authHeader: target.authHeader, cacheScope: target.cacheScope, maxPixelSize: maxPixel) {
                 logoImage = cached
                 loadFailed = false
                 loadedKey = key
                 return
             }
             do {
-                if let loaded = try await ImagePipeline.shared.load(url, authHeader: target.authHeader, cacheScope: server?.profile.imageCacheScope, maxPixelSize: maxPixel) {
+                if let loaded = try await ImagePipeline.shared.load(url, authHeader: target.authHeader, cacheScope: target.cacheScope, maxPixelSize: maxPixel) {
                     guard !Task.isCancelled else { return }
                     logoImage = loaded
                     loadFailed = false

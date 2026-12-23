@@ -414,6 +414,81 @@ final class TMDbClientTests: XCTestCase {
         XCTAssertEqual(entity.backdropPaths?.first, "/still-0.jpg")
     }
 
+    /// ClearLogo：请求语言 → 英文 → 无语言 → 其它语言；同档按均分、票数、宽度、路径排序；
+    /// 跳过 `.svg`（栅格解码器读不了）并去重，最多留 5 条。
+    func testLogoPathsFollowLanguagePriorityAndRankingAndSkipSVG() async throws {
+        let client = makeClient { _ in
+            (200, Data(#"""
+            {
+              "id": 129,
+              "title": "千与千寻",
+              "images": {
+                "logos": [
+                  {"file_path": "/zh-svg.svg", "iso_639_1": "zh", "width": 2000, "vote_average": 9.9, "vote_count": 50},
+                  {"file_path": "/zh-low.png", "iso_639_1": "zh", "width": 800, "vote_average": 5.0, "vote_count": 2},
+                  {"file_path": "/zh-best.png", "iso_639_1": "zh", "width": 1400, "vote_average": 6.5, "vote_count": 5},
+                  {"file_path": "/en-top.png", "iso_639_1": "en", "width": 1600, "vote_average": 9.0, "vote_count": 30},
+                  {"file_path": "/neutral.png", "iso_639_1": null, "width": 1200, "vote_average": 8.0, "vote_count": 10},
+                  {"file_path": "/ja.png", "iso_639_1": "ja", "width": 3000, "vote_average": 9.5, "vote_count": 99},
+                  {"file_path": "/tie-b.png", "iso_639_1": "en", "width": 1000, "vote_average": 4.0, "vote_count": 1},
+                  {"file_path": "/tie-a.png", "iso_639_1": "en", "width": 1000, "vote_average": 4.0, "vote_count": 1},
+                  {"file_path": "/zh-best.png", "iso_639_1": "zh", "width": 1400, "vote_average": 6.5, "vote_count": 5}
+                ]
+              }
+            }
+            """#.utf8))
+        }
+
+        let entity = try await client.movie(id: 129, language: "zh-CN")
+
+        XCTAssertEqual(entity.logoPaths, ["/zh-best.png", "/zh-low.png", "/en-top.png", "/tie-a.png",
+                                          "/tie-b.png"],
+                       "中文 → 英文 → 其余按评分排序；同分同票同宽按路径升序；svg 与重复项被剔除；最多 5 条")
+        XCTAssertEqual(entity.logoPath, "/zh-best.png")
+    }
+
+    func testEntityWithoutLogosDecodesEmptyLogoPaths() async throws {
+        let client = makeClient { _ in
+            (200, Data(#"{"id": 1, "title": "没有 Logo", "images": {}}"#.utf8))
+        }
+
+        let entity = try await client.movie(id: 1, language: "zh-CN")
+
+        XCTAssertEqual(entity.logoPaths, [], "拉过但没有 Logo 是空数组（不是 nil，避免反复回源）")
+        XCTAssertNil(entity.logoPath)
+    }
+
+    /// 请求语言没有 logo 时，回退语言（en-US）拿到的 logo 也要补上。
+    func testMissingTranslationFallbackMergesEnglishLogos() async throws {
+        var calls = 0
+        let client = makeClient { request in
+            calls += 1
+            let lang = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "language" }?.value
+            if lang == "zh-CN" {
+                return (200, Data(#"""
+                {"id": 603, "title": "", "overview": "", "images": {"logos": []}}
+                """#.utf8))
+            }
+            return (200, Data(#"""
+            {"id": 603, "title": "The Matrix", "overview": "Neo", "images": {"logos": [
+              {"file_path": "/en-logo.png", "iso_639_1": "en", "width": 1600, "vote_average": 9.0, "vote_count": 30}
+            ]}}
+            """#.utf8))
+        }
+
+        let entity = try await client.movie(id: 603, language: "zh-CN")
+
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(entity.logoPaths, ["/en-logo.png"], "回退语言拿到的 ClearLogo 应补进实体")
+    }
+
+    func testLogoImageSizeMapping() {
+        XCTAssertEqual(TMDbImageSize.nearestLogo(to: 80), .w92)
+        XCTAssertEqual(TMDbImageSize.nearestLogo(to: 200), .w500)
+        XCTAssertEqual(TMDbImageSize.nearestLogo(to: 600), .original)
+    }
+
     func testImageURLUsesPlaceholderFreeCDN() {
         // 显式传官方端点：默认重载会读**设置**（镜像源），断言不该依赖开发机偏好。
         let url = TMDbImageSize.url(path: "/abc.jpg", size: .w500, endpoints: .official)

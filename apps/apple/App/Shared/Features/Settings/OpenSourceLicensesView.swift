@@ -396,6 +396,11 @@ struct OpenSourceLicensesView: View {
     @State private var showComponent = false
 
     var body: some View {
+        // 同 MoviePilotHomeView：`.appNavigationDestination(isPresented:)` 只传 Binding，
+        // body 不读它的值就不会因 `showComponent` 变化而重算，`destination` 闭包会
+        // 一直是旧快照（`selectedComponent == nil`）而呈现空视图。这里显式读一下登记依赖。
+        let _ = selectedComponent
+        let _ = showComponent
         List {
             Section {
                 Text("OcPlayer 依赖与使用以下开源项目与社区服务。代码依赖随发布包附带许可证文本与 liberika 原生依赖通知；社区服务条目附项目主页与数据来源说明。")

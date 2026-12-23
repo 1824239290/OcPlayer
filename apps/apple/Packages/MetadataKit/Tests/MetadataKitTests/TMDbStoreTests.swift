@@ -58,6 +58,7 @@ final class TMDbStoreTests: XCTestCase {
         """#.utf8)
         let old = try JSONDecoder().decode(TMDbEntity.self, from: legacy)
         XCTAssertNil(old.backdropPaths, "旧缓存缺字段应是 nil（触发补拉）")
+        XCTAssertNil(old.logoPaths, "旧缓存缺 logoPaths 也应是 nil（触发补拉）")
 
         let fresh = Data(#"""
         {"id":603,"mediaType":"movie","title":"黑客帝国","genres":[],"cast":[],"seasons":[],
@@ -65,6 +66,21 @@ final class TMDbStoreTests: XCTestCase {
         """#.utf8)
         let current = try JSONDecoder().decode(TMDbEntity.self, from: fresh)
         XCTAssertEqual(current.backdropPaths, ["/a.jpg", "/b.jpg"])
+
+        let withLogo = Data(#"""
+        {"id":603,"mediaType":"movie","title":"黑客帝国","genres":[],"cast":[],"seasons":[],
+         "backdropPaths":[],"logoPaths":["/logo.png"]}
+        """#.utf8)
+        let logo = try JSONDecoder().decode(TMDbEntity.self, from: withLogo)
+        XCTAssertEqual(logo.logoPaths, ["/logo.png"])
+        XCTAssertEqual(logo.logoPath, "/logo.png")
+
+        let emptyLogo = Data(#"""
+        {"id":603,"mediaType":"movie","title":"黑客帝国","genres":[],"cast":[],"seasons":[],
+         "backdropPaths":[],"logoPaths":[]}
+        """#.utf8)
+        let none = try JSONDecoder().decode(TMDbEntity.self, from: emptyLogo)
+        XCTAssertEqual(none.logoPaths, [], "拉过但没有 logo 是 []，与 nil 区分")
     }
 
     func testSeasonRoundTrips() async throws {

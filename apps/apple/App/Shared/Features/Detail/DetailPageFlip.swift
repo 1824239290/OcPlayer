@@ -698,18 +698,18 @@ struct DetailPageArtScreen: View {
     let leadingInset: CGFloat
     var compact = false
 
-    let playLabel: String
-    let playProgress: Double?
+    let primaryAction: DetailPrimaryAction
     let played: Bool
-    let canPlay: Bool
     let canTogglePlayed: Bool
     let isUpdatingPlayed: Bool
 
-    let onPlay: () -> Void
+    let onPrimaryAction: () -> Void
     let onTogglePlayed: () -> Void
     let onSelectEpisode: (MediaItem) -> Void
+    let onSelectPlaceholderEpisode: (EpisodePlaceholder) -> Void
     let onPlayEpisode: (MediaItem) -> Void
     let onSelectMovie: (MediaItem) -> Void
+    let onSelectUncollectedMovie: (TMDbCollectionPart) -> Void
     let onPlayMovie: (MediaItem) -> Void
 
     /// 本页选集带的分区浏览态（只影响这条带渲染哪一段）。
@@ -833,27 +833,38 @@ struct DetailPageArtScreen: View {
                 }
                 movieCollectionThumbRail
             } else {
+                let singlePlayable: Bool = {
+                    if case .play = primaryAction { return true }
+                    return false
+                }()
+                let singleProgress: Double? = {
+                    if case .play(_, let progress, _) = primaryAction { return progress }
+                    return nil
+                }()
                 HStack(spacing: 12) {
                     Text("选集")
                         .font(.system(size: 15, weight: .semibold))
-                    squareLabel(1, isSelected: true, enabled: canPlay, isPlayed: played)
-                        .accessibilityLabel("正片，已选中")
-                        .accessibilityValue(played ? "已看完" : "未看完")
+                    squareLabel(1, isSelected: true, enabled: singlePlayable, isPlayed: played)
+                        .accessibilityLabel(singlePlayable ? "正片，已选中" : "未入库，已选中")
+                        .accessibilityValue(singlePlayable ? (played ? "已看完" : "未看完") : "未入库")
                 }
                 DetailHeroEpisodeThumb(
                     number: nil,
-                    title: "正片 · \(model.displayName)",
-                    overview: model.shown.overview,
+                    title: singlePlayable ? "正片 · \(model.displayName)" : model.displayName,
+                    overview: model.displayOverview,
                     thumbTarget: model.hasBackdrop
                         ? model.backdropTarget(width: 400)
                         : model.shown.homeStillImageTarget(server, width: 400),
                     isSelected: true,
                     isPlayed: played,
-                    progress: playProgress,
-                    isPlayable: canPlay,
-                    // 正片始终选中；双击与剧集卡片一样开播。
+                    progress: singleProgress,
+                    isPlayable: singlePlayable,
+                    isSelectable: singlePlayable,
+                    // 正片始终选中；双击与剧集卡片一样开播（未入库条目不可播）。
                     onSelect: {},
-                    onPlay: onPlay
+                    onPlay: {
+                        if singlePlayable { onPrimaryAction() }
+                    }
                 )
                 .padding(.vertical, 4)
                 .padding(.horizontal, 2)
@@ -878,7 +889,7 @@ struct DetailPageArtScreen: View {
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .modifier(EpisodeRailEdgeFade(width: thumbRailFadeWidth))
             .padding(.horizontal, -thumbRailFadeWidth)
-            .followsEpisodeSelection(proxy: proxy, selectedID: model.shown.id,
+            .followsEpisodeSelection(proxy: proxy, selectedID: model.selectedMovieCollectionEntryID,
                                      slotIDs: model.movieCollectionEntries.map(\.id),
                                      activeIndex: 0)
         }
@@ -887,7 +898,7 @@ struct DetailPageArtScreen: View {
     @ViewBuilder
     private func movieCollectionCard(_ entry: MovieCollectionEntry) -> some View {
         if let item = model.movieCollectionItem(for: entry) {
-            let isSelected = item.id == model.shown.id
+            let isSelected = !model.isUncollectedItem && item.id == model.shown.id
             DetailHeroEpisodeThumb(
                 number: nil,
                 title: model.movieCollectionDisplayTitle(for: entry),
@@ -897,6 +908,7 @@ struct DetailPageArtScreen: View {
                 isPlayed: item.playState?.played == true,
                 progress: progress(of: item),
                 isPlayable: true,
+                isSelectable: true,
                 onSelect: {
                     guard !isSelected else { return }
                     onSelectMovie(item)
@@ -904,18 +916,22 @@ struct DetailPageArtScreen: View {
                 onPlay: { onPlayMovie(item) }
             )
         } else {
-            // 片库没有这部电影：展示 TMDB 的片名 / 简介 / 横图，但不做成可点卡
-            // （与剧集「未入库」占位同一条底线）。
+            let isSelected = entry.id == model.selectedMovieCollectionEntryID
+            let canSelect = model.canInspectUncollectedItems
             DetailHeroEpisodeThumb(
                 number: nil,
                 title: model.movieCollectionDisplayTitle(for: entry),
                 overview: model.movieCollectionOverview(for: entry),
                 thumbTarget: model.movieCollectionThumbTarget(for: entry, width: 400),
-                isSelected: false,
+                isSelected: isSelected,
                 isPlayed: false,
                 progress: nil,
                 isPlayable: false,
-                onSelect: {},
+                isSelectable: canSelect,
+                onSelect: {
+                    guard canSelect, !isSelected else { return }
+                    onSelectUncollectedMovie(entry.part)
+                },
                 onPlay: {}
             )
         }
@@ -929,7 +945,11 @@ struct DetailPageArtScreen: View {
                 maxHeight: compact ? 76 : 108,
                 maxWidth: compact ? viewport.width - leadingInset * 2 : 620,
                 fontSize: compact ? 28 : 42,
-                adaptiveText: true
+                adaptiveText: true,
+                resolvedTarget: model.logoTarget(
+                    maxWidth: Int(max(compact ? viewport.width - leadingInset * 2 : 620,
+                                      compact ? 76 : 108) * 2)),
+                displayTitle: model.displayName
             )
             if let original = originalTitle {
                 Text(original)
@@ -952,8 +972,7 @@ struct DetailPageArtScreen: View {
     }
 
     private var selectedSeason: MediaItem? {
-        guard let id = model.selectedSeasonID else { return nil }
-        return model.seasons.first { $0.id == id }
+        model.selectedSeason
     }
 
     /// 原文标题：与条目名不同才显示（番剧库多为日文原名）。
@@ -1064,21 +1083,70 @@ struct DetailPageArtScreen: View {
     }
 
     private var playButton: some View {
-        Button(action: onPlay) {
+        let isInteractive: Bool
+        let progress: Double?
+        let labelText: String
+        let iconName: String?
+        let helpText: String
+        let a11yLabel: String
+        let a11yValue: String
+
+        switch primaryAction {
+        case .play(let label, let resumeProgress, let isResume):
+            isInteractive = true
+            progress = resumeProgress
+            labelText = label
+            iconName = nil
+            helpText = ""
+            a11yLabel = isResume ? "继续播放" : label
+            a11yValue = resumeProgress.map { String(format: "已看 %d%%", Int(($0 * 100).rounded())) } ?? ""
+        case .searchMoviePilot:
+            isInteractive = true
+            progress = nil
+            labelText = "MoviePilot 搜索下载"
+            iconName = "arrow.down.circle"
+            helpText = "前往 MoviePilot 搜索本片资源下载"
+            a11yLabel = "通过 MoviePilot 搜索资源下载"
+            a11yValue = ""
+        case .notInLibrary:
+            isInteractive = false
+            progress = nil
+            labelText = "未入库"
+            iconName = nil
+            helpText = "尚未入库，开启 MoviePilot 后可搜索资源下载"
+            a11yLabel = "未入库"
+            a11yValue = ""
+        case .unavailable(let label):
+            isInteractive = false
+            progress = nil
+            labelText = label
+            iconName = nil
+            helpText = ""
+            a11yLabel = label
+            a11yValue = ""
+        }
+
+        return Button(action: onPrimaryAction) {
             ZStack(alignment: .leading) {
                 // 进度块画在玻璃之上，玻璃只负责底色与折射。用 primary 的一档淡底
                 // 而不是实心白：太实会把液态玻璃整段盖成一块死色，前后两截材质对不上。
-                if let playProgress {
+                if let progress {
                     Rectangle()
                         .fill(Color.primary.opacity(0.16))
-                        .frame(width: playWidth * min(max(playProgress, 0), 1))
+                        .frame(width: playWidth * min(max(progress, 0), 1))
                 }
-                Text(playLabel)
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity)
+                HStack(spacing: 6) {
+                    if let iconName {
+                        Image(systemName: iconName)
+                            .font(.callout.weight(.semibold))
+                    }
+                    Text(labelText)
+                        .font(.callout.weight(.medium))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity)
             }
             .frame(width: playWidth, height: actionHeight)
             // 只有外层是胶囊圆角；进度矩形保持一条到底的竖直硬边
@@ -1087,10 +1155,11 @@ struct DetailPageArtScreen: View {
             .contentShape(Capsule())
         }
         .modifier(DetailPlayButtonStyle())
-        .disabled(!canPlay)
-        .opacity(canPlay ? 1 : 0.55)
-        .accessibilityLabel(playProgress == nil ? playLabel : "继续播放")
-        .accessibilityValue(playProgress.map { String(format: "已看 %d%%", Int(($0 * 100).rounded())) } ?? "")
+        .disabled(!isInteractive)
+        .opacity(isInteractive ? 1 : 0.55)
+        .help(helpText)
+        .accessibilityLabel(a11yLabel)
+        .accessibilityValue(a11yValue)
     }
 
     private var markPlayedButton: some View {
@@ -1157,18 +1226,21 @@ struct DetailPageArtScreen: View {
     /// 季选择：点击弹出列表，点选切换。
     @ViewBuilder
     private var seasonPicker: some View {
-        if model.seasons.count > 1 {
+        if model.displaySeasons.count > 1 {
             Menu {
-                ForEach(model.seasons) { season in
+                ForEach(model.displaySeasons) { season in
                     Button {
                         model.selectSeason(season.id)
                         // 换季把分区浏览态清回「跟随选中集」：旧段号对新季没有意义
                         chunkNav.followSelection()
                     } label: {
+                        let label = season.uncollectedTMDBSeasonNumber != nil
+                            ? "\(season.name)（未入库）"
+                            : season.name
                         if season.id == model.selectedSeasonID {
-                            Label(season.name, systemImage: "checkmark")
+                            Label(label, systemImage: "checkmark")
                         } else {
-                            Text(season.name)
+                            Text(label)
                         }
                     }
                 }
@@ -1266,15 +1338,29 @@ struct DetailPageArtScreen: View {
                 .accessibilityLabel("第 \(number) 集")
                 .accessibilityValue(isPlayed ? "已看完" : "未看完")
                 .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-            } else {
-                // 占位格不可选（不是一个能播的条目）：淡一档、不带按钮 trait
-                squareLabel(number, isSelected: false, enabled: false)
-                    .help("未入库")
+            } else if let placeholder = slot.placeholder {
+                if model.canInspectUncollectedItems {
+                    Button {
+                        onSelectPlaceholderEpisode(placeholder)
+                    } label: {
+                        squareLabel(number, isSelected: isSelected, enabled: true, isUncollected: true)
+                    }
+                    .buttonStyle(.plain)
+                    .help("\(placeholder.displayTitle)（未入库）")
+                    .accessibilityLabel("第 \(number) 集，未入库")
+                    .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                } else {
+                    // 未配置 TMDB API Key 时占位格保持不可选
+                    squareLabel(number, isSelected: false, enabled: false)
+                        .help("未入库")
+                }
             }
         }
     }
 
-    private func squareLabel(_ number: Int, isSelected: Bool, enabled: Bool, isPlayed: Bool = false) -> some View {
+    private func squareLabel(
+        _ number: Int, isSelected: Bool, enabled: Bool, isPlayed: Bool = false, isUncollected: Bool = false
+    ) -> some View {
         Text(String(number))
             .font(.system(size: 12, weight: .semibold, design: .rounded))
             .monospacedDigit()
@@ -1282,11 +1368,17 @@ struct DetailPageArtScreen: View {
             .foregroundStyle(
                 isSelected
                     ? AnyShapeStyle(AppAccent.onSolid)
-                    : (enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
+                    : (enabled
+                        ? (isUncollected ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                        : AnyShapeStyle(.tertiary))
             )
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isSelected ? AppAccent.solid : Color.primary.opacity(isPlayed ? 0.22 : (enabled ? 0.10 : 0.04)))
+                    .fill(
+                        isSelected
+                            ? AppAccent.solid
+                            : Color.primary.opacity(isPlayed ? 0.22 : (enabled ? (isUncollected ? 0.06 : 0.10) : 0.04))
+                    )
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -1346,20 +1438,26 @@ struct DetailPageArtScreen: View {
                 isPlayed: episode.playState?.played == true,
                 progress: progress(of: episode),
                 isPlayable: true,
+                isSelectable: true,
                 onSelect: { onSelectEpisode(episode) },
                 onPlay: { onPlayEpisode(episode) }
             )
         } else if let placeholder = slot.placeholder {
+            let canSelect = model.canInspectUncollectedItems
             DetailHeroEpisodeThumb(
                 number: placeholder.number,
                 title: placeholder.displayTitle,
                 overview: placeholder.overview,
                 thumbTarget: model.placeholderThumbTarget(for: placeholder, width: 400),
-                isSelected: false,
+                isSelected: slot.id == model.selectedEpisodeID,
                 isPlayed: false,
                 progress: nil,
                 isPlayable: false,
-                onSelect: {},
+                isSelectable: canSelect,
+                onSelect: {
+                    guard canSelect else { return }
+                    onSelectPlaceholderEpisode(placeholder)
+                },
                 onPlay: {}
             )
         }
@@ -1525,8 +1623,10 @@ private struct DetailHeroEpisodeThumb: View {
     let isPlayed: Bool
     /// 已看比例（nil = 没有续播进度）
     let progress: Double?
-    /// 占位（库里没有这一集）时整卡不可点，也不带按钮 trait
+    /// 已入库可播条目显示播放角标并支持双击播放；未入库条目显示「未入库」角标
     let isPlayable: Bool
+    /// 是否允许点击选中（已入库条目恒为 true；未入库条目在配置 TMDB API Key 后为 true）
+    let isSelectable: Bool
     let onSelect: () -> Void
     let onPlay: () -> Void
 
@@ -1545,6 +1645,13 @@ private struct DetailHeroEpisodeThumb: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(accessibilityText)
                     .accessibilityHint("轻点以选中，双击直接播放")
+                    .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            } else if isSelectable {
+                Button(action: onSelect) { card }
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(uncollectedAccessibilityText)
+                    .accessibilityHint("轻点以查看 TMDB 补全信息")
                     .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
             } else {
                 card
@@ -1616,14 +1723,14 @@ private struct DetailHeroEpisodeThumb: View {
         .overlay {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(
-                    isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.primary.opacity(hovering && isPlayable ? 0.22 : 0.08)),
+                    isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.primary.opacity(hovering && isSelectable ? 0.22 : 0.08)),
                     lineWidth: isSelected ? 2 : 1
                 )
         }
-        .shadow(color: .black.opacity(hovering ? 0.28 : 0.14), radius: hovering ? 12 : 6, y: hovering ? 5 : 2)
-        .scaleEffect(hovering && isPlayable ? 1.03 : 1)
+        .shadow(color: .black.opacity(hovering && isSelectable ? 0.28 : 0.14), radius: hovering && isSelectable ? 12 : 6, y: hovering && isSelectable ? 5 : 2)
+        .scaleEffect(hovering && isSelectable ? 1.03 : 1)
         .motion(Motion.fast, value: hovering)
-        .opacity(isPlayable ? 1 : 0.72)
+        .opacity(isPlayable || isSelected ? 1 : (isSelectable ? 0.85 : 0.72))
     }
 
     private var playBadge: some View {
@@ -1681,6 +1788,12 @@ private struct DetailHeroEpisodeThumb: View {
         var parts = [labelText]
         if isPlayed { parts.append("已看完") }
         else if let progress { parts.append("已播放 \(Int((progress * 100).rounded()))%") }
+        if isSelected { parts.append("已选中") }
+        return parts.joined(separator: "，")
+    }
+
+    private var uncollectedAccessibilityText: String {
+        var parts = [labelText, "未入库"]
         if isSelected { parts.append("已选中") }
         return parts.joined(separator: "，")
     }

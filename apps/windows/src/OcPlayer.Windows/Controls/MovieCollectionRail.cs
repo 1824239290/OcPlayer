@@ -16,7 +16,8 @@ namespace OcPlayer.Windows.Controls;
 /// </summary>
 internal sealed class MovieCollectionRail : StackPanel
 {
-    public MovieCollectionRail(DemoMedia media, bool expanded, Action<DemoMedia> open, Action<DemoMedia> play)
+    public MovieCollectionRail(DemoMedia media, bool expanded, Action<DemoMedia> open, Action<DemoMedia> play,
+        bool allowUncollectedSelection = false)
     {
         Spacing = expanded ? 12 : 8;
         var entries = media.MovieCollection ?? [];
@@ -35,18 +36,21 @@ internal sealed class MovieCollectionRail : StackPanel
         FrameworkElement? current = null;
         foreach (var entry in entries)
         {
-            var local = entry.Item is { } item && item.Id == media.Id ? media : entry.Item;
-            var card = BuildCard(entry, local, media.Id, expanded, open, play);
+            var local = entry.Item is { } item && !media.IsUncollected && item.Id == media.Id ? media : entry.Item;
+            var isSelected = local is not null
+                ? !media.IsUncollected && local.Id == media.Id
+                : media.Id == DemoMedia.UncollectedTmdbMoviePrefix + entry.TmdbId;
+            var card = BuildCard(entry, local, isSelected, expanded, allowUncollectedSelection, open, play);
             cards.Children.Add(card);
-            if (local?.Id == media.Id) current = card;
+            if (isSelected) current = card;
         }
         var rail = new HorizontalMediaRail(cards, "同系列电影");
         Children.Add(rail);
         if (current is not null) Loaded += (_, _) => rail.Reveal(current);
     }
 
-    private static FrameworkElement BuildCard(DemoMovieCollectionEntry entry, DemoMedia? local, string currentId,
-        bool expanded, Action<DemoMedia> open, Action<DemoMedia> play)
+    private static FrameworkElement BuildCard(DemoMovieCollectionEntry entry, DemoMedia? local, bool selected,
+        bool expanded, bool allowUncollectedSelection, Action<DemoMedia> open, Action<DemoMedia> play)
     {
         var width = expanded ? 210d : 160d;
         var stack = Stack(6);
@@ -92,7 +96,7 @@ internal sealed class MovieCollectionRail : StackPanel
             });
         }
 
-        var selected = local?.Id == currentId;
+        var canOpenUncollected = local is null && allowUncollectedSelection;
         var frame = new Border
         {
             Width = width, Height = width * 9 / 16, CornerRadius = new CornerRadius(8),
@@ -106,16 +110,22 @@ internal sealed class MovieCollectionRail : StackPanel
             Content = frame, Padding = new Thickness(0), BorderThickness = new Thickness(0),
             Background = new SolidColorBrush(Colors.Transparent),
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            IsEnabled = local is not null
+            IsEnabled = local is not null || canOpenUncollected
         };
         KeepCardBackgroundTransparent(button);
         AutomationProperties.SetName(button, local is null
-            ? $"{entry.Title}，未入库" : $"{entry.Title}，{local.Year}，{(local.IsPlayed ? "已观看" : "查看详情")}");
+            ? (canOpenUncollected ? $"{entry.Title}，未入库，查看 TMDB 详情" : $"{entry.Title}，未入库")
+            : $"{entry.Title}，{local.Year}，{(local.IsPlayed ? "已观看" : "查看详情")}");
         if (!string.IsNullOrWhiteSpace(entry.Overview)) ToolTipService.SetToolTip(button, entry.Overview);
         if (local is not null)
         {
-            button.Click += (_, _) => { if (local.Id != currentId) open(local); };
+            button.Click += (_, _) => { if (!selected) open(local); };
             button.DoubleTapped += (_, args) => { play(local); args.Handled = true; };
+            HoverScaleEffect.Attach(button);
+        }
+        else if (canOpenUncollected)
+        {
+            button.Click += (_, _) => { if (!selected) open(DemoMedia.UncollectedMovie(entry)); };
             HoverScaleEffect.Attach(button);
         }
         stack.Children.Add(button);

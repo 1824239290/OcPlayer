@@ -26,11 +26,15 @@ public struct TMDbOverlay: Sendable, Equatable {
 
     /// 展示文本。nil = TMDB 没这条数据（不是「空字符串」——那样会顶掉服务端的值）。
     public var title: String?
+    public var originalTitle: String?
+    public var releaseDate: String?
     public var overview: String?
     public var genres: [String]
     public var communityRating: Double?
     public var contentRating: String?
     public var cast: [CastMember]
+    /// 剧集的季列表（只有剧集级 overlay 有；电影/季/合集为空）。
+    public var seasons: [SeasonSummary]
     public var imdbID: String?
 
     /// 图片**路径**（TMDB 的 `/xxx.jpg`）。取 URL 时按目标宽度映射档位。
@@ -40,6 +44,8 @@ public struct TMDbOverlay: Sendable, Equatable {
     public var backdropPath: String?
     /// 剧照列表（TMDB `images.backdrops` 的 file_path，已排序）。空 = 没有剧照。
     public var backdropPaths: [String]
+    /// 标题 ClearLogo 路径（TMDB `images.logos` 里选出的最佳栅格 logo）。
+    public var logoPath: String?
 
     /// 该季的各集（**只有季叠加层才有**；电影/剧为空）。
     ///
@@ -66,16 +72,20 @@ public struct TMDbOverlay: Sendable, Equatable {
         confidence: Double,
         entityKey: TMDbEntityKey,
         title: String? = nil,
+        originalTitle: String? = nil,
+        releaseDate: String? = nil,
         overview: String? = nil,
         genres: [String] = [],
         communityRating: Double? = nil,
         contentRating: String? = nil,
         cast: [CastMember] = [],
+        seasons: [SeasonSummary] = [],
         imdbID: String? = nil,
         posterPath: String? = nil,
         textlessPosterPath: String? = nil,
         backdropPath: String? = nil,
         backdropPaths: [String] = [],
+        logoPath: String? = nil,
         episodes: [EpisodeEntry] = [],
         fetchedAt: Date = Date(),
         isExpired: Bool = false,
@@ -86,21 +96,31 @@ public struct TMDbOverlay: Sendable, Equatable {
         self.confidence = confidence
         self.entityKey = entityKey
         self.title = title
+        self.originalTitle = originalTitle
+        self.releaseDate = releaseDate
         self.overview = overview
         self.genres = genres
         self.communityRating = communityRating
         self.contentRating = contentRating
         self.cast = cast
+        self.seasons = seasons
         self.imdbID = imdbID
         self.posterPath = posterPath
         self.textlessPosterPath = textlessPosterPath
         self.backdropPath = backdropPath
         self.backdropPaths = backdropPaths
+        self.logoPath = logoPath
         self.episodes = episodes
         self.fetchedAt = fetchedAt
         self.isExpired = isExpired
         self.collectionID = collectionID
         self.collectionParts = collectionParts
+    }
+
+    /// 上映 / 首播年份（`releaseDate` 前四位）。
+    public var year: Int? {
+        guard let releaseDate, releaseDate.count >= 4 else { return nil }
+        return Int(releaseDate.prefix(4))
     }
 
     /// 从一份实体数据构造。
@@ -112,16 +132,20 @@ public struct TMDbOverlay: Sendable, Equatable {
         self.confidence = link.confidence
         self.entityKey = link.entityKey
         self.title = entity.title
+        self.originalTitle = entity.originalTitle
+        self.releaseDate = entity.releaseDate
         self.overview = entity.overview
         self.genres = entity.genres
         self.communityRating = entity.voteAverage
         self.contentRating = entity.contentRating
         self.cast = entity.cast
+        self.seasons = entity.seasons
         self.imdbID = entity.imdbID
         self.posterPath = entity.posterPath
         self.textlessPosterPath = entity.textlessPosterPath
         self.backdropPath = entity.backdropPath
         self.backdropPaths = entity.backdropPaths ?? []
+        self.logoPath = entity.logoPath
         self.episodes = []
         self.fetchedAt = fetchedAt
         self.isExpired = isExpired
@@ -135,16 +159,20 @@ public struct TMDbOverlay: Sendable, Equatable {
         self.confidence = link.confidence
         self.entityKey = link.entityKey
         self.title = season.name
+        self.originalTitle = nil
+        self.releaseDate = nil
         self.overview = season.overview
         self.genres = []
         self.communityRating = nil
         self.contentRating = nil
         self.cast = []
+        self.seasons = []
         self.imdbID = nil
         self.posterPath = season.posterPath
         self.textlessPosterPath = nil
         self.backdropPath = nil
         self.backdropPaths = []
+        self.logoPath = nil
         self.episodes = season.episodes
         self.fetchedAt = fetchedAt
         self.isExpired = isExpired
@@ -375,6 +403,25 @@ public enum DisplayMetadata {
         return TMDbImageSize.url(
             path: overlay.backdropPath,
             size: TMDbImageSize.nearest(to: requestedWidth),
+            endpoints: endpoints) ?? serverURL
+    }
+
+    /// 标题 ClearLogo URL：未入库条目（`serverURL == nil`）也能走 TMDB CDN。
+    ///
+    /// 与其它图片同一策略：服务端已有 logo 且 `replacesExisting == false` 时保留服务端；
+    /// 否则优先 TMDB 的 ClearLogo，TMDB 没有时回落服务端。
+    public static func logoURL(
+        serverURL: URL?,
+        overlay: TMDbOverlay?,
+        requestedWidth: Int,
+        policy: TMDbImagePolicy,
+        endpoints: TMDbEndpoints = TMDbEndpointSettings().endpoints
+    ) -> URL? {
+        if serverURL != nil, !policy.replacesExisting { return serverURL }
+        guard let overlay else { return serverURL }
+        return TMDbImageSize.url(
+            path: overlay.logoPath,
+            size: TMDbImageSize.nearestLogo(to: requestedWidth),
             endpoints: endpoints) ?? serverURL
     }
 

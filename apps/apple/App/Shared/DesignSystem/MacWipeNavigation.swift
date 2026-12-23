@@ -672,13 +672,22 @@ struct MacWipeNavigationStack<Route: Equatable, Section: Equatable, Root: View, 
             withAnimation(Motion.wipe, completionCriteria: .logicallyComplete) {
                 wipeProgress = 1
             } completion: {
-                guard activeWipe?.token == token else { return }
-                activeWipe = nil
-                exitingRoot = nil
-                exitingFrame = nil
-                wipeProgress = 1
+                finishWipe(token: token)
             }
+            // 看门狗兜底：若目标页在首帧挂载期间发生重排/切分支导致 SwiftUI 丢弃 completion 回调，
+            // 在动画窗口结束后强制收尾，防止目标页停留在蒙版或不可交互状态。
+            try? await Task.sleep(for: .seconds(Motion.wipeSeconds + 0.16))
+            guard !Task.isCancelled else { return }
+            finishWipe(token: token)
         }
+    }
+
+    private func finishWipe(token: UUID) {
+        guard activeWipe?.token == token else { return }
+        activeWipe = nil
+        exitingRoot = nil
+        exitingFrame = nil
+        wipeProgress = 1
     }
 }
 
@@ -819,13 +828,20 @@ private struct MacWipeDestinationModifier<Destination: View>: ViewModifier {
             withAnimation(Motion.wipe, completionCriteria: .logicallyComplete) {
                 wipeProgress = 1
             } completion: {
-                guard wipeToken == token else { return }
-                activeTransition = nil
-                wipeProgress = 1
-                if !isPresented {
-                    isMounted = false
-                }
+                finishPresentationWipe(token: token)
             }
+            try? await Task.sleep(for: .seconds(Motion.wipeSeconds + 0.16))
+            guard !Task.isCancelled else { return }
+            finishPresentationWipe(token: token)
+        }
+    }
+
+    private func finishPresentationWipe(token: UUID) {
+        guard wipeToken == token, activeTransition != nil else { return }
+        activeTransition = nil
+        wipeProgress = 1
+        if !isPresented {
+            isMounted = false
         }
     }
 }

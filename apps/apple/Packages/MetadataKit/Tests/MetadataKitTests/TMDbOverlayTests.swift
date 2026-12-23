@@ -77,6 +77,19 @@ final class TMDbOverlayTests: XCTestCase {
                        "旧缓存 nil → overlay 空数组，不崩")
     }
 
+    func testEntityLogoPathIsCopiedIntoOverlayButSeasonHasNone() {
+        var e = entity()
+        e.logoPaths = ["/logo.png", "/other.png"]
+        let o = overlay(entity: e)
+        XCTAssertEqual(o.logoPath, "/logo.png", "取排序后的首选 logo")
+
+        let season = TMDbSeason(seasonNumber: 1, name: "第 1 季")
+        let link = TMDbLink(itemID: "series", entityKey: .tv(100),
+                            source: .providerID, confidence: 1, linkedAt: Date())
+        let seasonOverlay = TMDbOverlay(season: season, link: link, fetchedAt: Date(), isExpired: false)
+        XCTAssertNil(seasonOverlay.logoPath, "季叠加层没有实体 logo")
+    }
+
     /// 演员映射必须带 `kind: "Actor"`——UI 只显示 Actor，传别的会让 TMDB 补的
     /// 演员一个都不显示（而且不报错）。
     func testCastMappingCarriesActorKind() {
@@ -315,6 +328,47 @@ final class TMDbOverlayTests: XCTestCase {
         let url = DisplayMetadata.backdropURL(serverURL: nil, overlay: o, requestedWidth: 1600,
                                              policy: TMDbImagePolicy(), endpoints: .official)
         XCTAssertEqual(url?.absoluteString, "https://image.tmdb.org/t/p/original/b.jpg")
+    }
+
+    /// **未入库条目没有服务端 logo，也要能拿到 TMDB ClearLogo**（本次用户反馈的回归）。
+    func testLogoURLUsesTMDbWhenServerHasNoLogo() {
+        var e = entity()
+        e.logoPaths = ["/logo.png"]
+        let o = overlay(entity: e)
+        let url = DisplayMetadata.logoURL(serverURL: nil, overlay: o, requestedWidth: 400,
+                                          policy: TMDbImagePolicy(), endpoints: .official)
+        XCTAssertEqual(url?.absoluteString, "https://image.tmdb.org/t/p/w500/logo.png")
+        XCTAssertTrue(DisplayMetadata.isTMDbImage(url))
+        let wide = DisplayMetadata.logoURL(serverURL: nil, overlay: o, requestedWidth: 800,
+                                           policy: TMDbImagePolicy(), endpoints: .official)
+        XCTAssertEqual(wide?.absoluteString, "https://image.tmdb.org/t/p/original/logo.png",
+                       "超过 w500 的请求用原图（ClearLogo 没有更大的固定档位）")
+    }
+
+    func testLogoURLRespectsReplacePolicyAndFallsBackToServer() {
+        var e = entity()
+        e.logoPaths = ["/logo.png"]
+        let o = overlay(entity: e)
+        let server = URL(string: "http://server/Items/x/Images/Logo?maxWidth=600")!
+
+        let replaced = DisplayMetadata.logoURL(serverURL: server, overlay: o, requestedWidth: 600,
+                                               policy: TMDbImagePolicy(replacesExisting: true),
+                                               endpoints: .official)
+        XCTAssertEqual(replaced?.host, "image.tmdb.org", "允许顶替时用 TMDB ClearLogo")
+
+        let kept = DisplayMetadata.logoURL(serverURL: server, overlay: o, requestedWidth: 600,
+                                           policy: TMDbImagePolicy(replacesExisting: false),
+                                           endpoints: .official)
+        XCTAssertEqual(kept, server, "关闭顶替且服务端有 logo 时保留服务端")
+
+        let noTMDbLogo = overlay(entity: entity())
+        let fallback = DisplayMetadata.logoURL(serverURL: server, overlay: noTMDbLogo,
+                                               requestedWidth: 600,
+                                               policy: TMDbImagePolicy(replacesExisting: true),
+                                               endpoints: .official)
+        XCTAssertEqual(fallback, server, "TMDB 没 logo 时回落服务端")
+        XCTAssertNil(DisplayMetadata.logoURL(serverURL: nil, overlay: nil, requestedWidth: 600,
+                                             policy: TMDbImagePolicy(), endpoints: .official))
     }
 
     /// 竖屏全屏封面：默认（TMDB 优先）首选无字竖图 → 常规 TMDB 海报 → 服务端主海报；

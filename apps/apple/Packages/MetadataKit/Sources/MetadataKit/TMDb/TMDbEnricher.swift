@@ -77,6 +77,49 @@ public actor TMDbEnricher {
         }
     }
 
+    /// 按 `TMDbEntityKey` 直接取实体叠加数据（**不发网络**，不依赖 `tmdb_link`）。
+    ///
+    /// 供未入库条目（如 TMDB 同系列里片库尚未收录的电影）查看完整 TMDB 详情使用：
+    /// 不写入链接表，避免污染「已补全 N 部」与本地反查。
+    public func entityOverlay(key: TMDbEntityKey) async -> TMDbOverlay? {
+        guard await client.isConfigured else { return nil }
+        guard let cached = try? await store.tmdbPayload(key: key, language: preferences.language),
+              case .entity(let entity) = cached.payload
+        else { return nil }
+        let link = TMDbLink(itemID: key.storageKey, entityKey: key, source: .providerID,
+                            confidence: 1, linkedAt: cached.fetchedAt)
+        return TMDbOverlay(entity: entity, link: link,
+                           fetchedAt: cached.fetchedAt, isExpired: cached.isExpired())
+    }
+
+    /// 确保某个 TMDB 实体的数据可用（缺失则拉、过期则刷；不写 `tmdb_link`）。
+    @discardableResult
+    public func refreshEntity(key: TMDbEntityKey) async -> Bool {
+        guard await client.isConfigured else { return false }
+        if let cached = try? await store.tmdbPayload(key: key, language: preferences.language),
+           Self.isFresh(cached) {
+            return false
+        }
+        return await fetchAndStore(key: key)
+    }
+
+    /// 取某一季的叠加数据（**不发网络**，直接按剧集 TMDB id + 季号读取）。
+    public func seasonOverlay(tvID: Int, seasonNumber: Int) async -> TMDbOverlay? {
+        let key = TMDbEntityKey.tv(tvID)
+        let link = TMDbLink(itemID: key.storageKey, entityKey: key, source: .providerID,
+                            confidence: 1, linkedAt: Date())
+        return await seasonOverlay(seriesLink: link, seasonNumber: seasonNumber)
+    }
+
+    /// 确保某一季的数据可用（直接按剧集 TMDB id + 季号刷新）。
+    @discardableResult
+    public func refreshSeason(tvID: Int, seasonNumber: Int) async -> Bool {
+        let key = TMDbEntityKey.tv(tvID)
+        let link = TMDbLink(itemID: key.storageKey, entityKey: key, source: .providerID,
+                            confidence: 1, linkedAt: Date())
+        return await refreshSeason(seriesLink: link, seasonNumber: seasonNumber)
+    }
+
     /// 取某一季的叠加数据（**不发网络**）。nil = 没缓存过 / 语言对不上。
     ///
     /// 与 `overlay(for:tenant:)` 分开是因为季**没有自己的对应关系**（实测季级
@@ -152,9 +195,10 @@ public actor TMDbEnricher {
     }
 
     static func nativeIsFresh(_ cached: CachedTMDbPayload, now: Date = Date()) -> Bool {
-        // 升级前落库的实体没有 `backdropPaths`：时间上还新鲜，但缺剧照数据，
-        // 必须回源补一次。`[]`（拉过但没有剧照）不能算缺失，否则永远回源。
-        if case .entity(let entity) = cached.payload, entity.backdropPaths == nil {
+        // 升级前落库的实体没有 `backdropPaths` 或 `logoPaths`：时间上还新鲜，但缺剧照/Logo 数据，
+        // 必须回源补一次。`[]`（拉过但没有图）不能算缺失，否则永远回源。
+        if case .entity(let entity) = cached.payload,
+           entity.backdropPaths == nil || entity.logoPaths == nil {
             return false
         }
         if case .season(let season) = cached.payload, season.nativeIsAiring(now:now) {

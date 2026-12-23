@@ -72,6 +72,17 @@ extension AppModel {
         return await tmdb.refreshCollection(item: item, members: members, tenant: tenant)
     }
 
+    /// 按 TMDB 实体键直接取缓存（不发网络，不写 `tmdb_link`）：供未入库条目详情使用。
+    func tmdbEntityOverlay(key: TMDbEntityKey) async -> TMDbOverlay? {
+        await tmdb.entityOverlay(key: key)
+    }
+
+    /// 后台补齐某个 TMDB 实体（缺失则拉、过期则刷，不写 `tmdb_link`）。
+    @discardableResult
+    func refreshTMDbEntity(key: TMDbEntityKey) async -> Bool {
+        await tmdb.refreshEntity(key: key)
+    }
+
     /// 取某一季的叠加数据（**不发网络**）。
     ///
     /// - Parameters:
@@ -81,10 +92,21 @@ extension AppModel {
         await tmdb.seasonOverlay(seriesLink: seriesLink, seasonNumber: seasonNumber)
     }
 
+    /// 取某一季的叠加数据（直接按剧集 TMDB id，不发网络）。
+    func tmdbSeasonOverlay(tvID: Int, seasonNumber: Int) async -> TMDbOverlay? {
+        await tmdb.seasonOverlay(tvID: tvID, seasonNumber: seasonNumber)
+    }
+
     /// 确保某一季的数据可用（缺失则拉）。返回是否发起了网络。
     @discardableResult
     func refreshTMDbSeason(seriesLink: TMDbLink, seasonNumber: Int) async -> Bool {
         await tmdb.refreshSeason(seriesLink: seriesLink, seasonNumber: seasonNumber)
+    }
+
+    /// 确保某一季的数据可用（直接按剧集 TMDB id）。
+    @discardableResult
+    func refreshTMDbSeason(tvID: Int, seasonNumber: Int) async -> Bool {
+        await tmdb.refreshSeason(tvID: tvID, seasonNumber: seasonNumber)
     }
 
     /// 取一个 TMDB 合集的缓存（不发网络）。
