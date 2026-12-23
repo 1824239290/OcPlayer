@@ -35,7 +35,7 @@ internal sealed partial class IntegrationPages
             collectionActions.Children.Add(BgmRatingMenu(page, id, collection.HasValue ? Math.Clamp((int)Json.Number(collection.Value, "rate"), 0, 10) : 0, () => collection = Service.Snapshot("collection:" + id))); actions.Children.Add(collectionActions);
             if (Service.MoviePilot is { Enabled: true, AccessToken.Length: > 0 })
             {
-                var download = DashboardAction("↓  MoviePilot 下载", () => navigate("viewing:resources:" + Uri.EscapeDataString(Json.Title(subject)))); download.FontSize = 12;
+                var download = DashboardAction("↓  MoviePilot 下载", () => navigate("viewing:moviepilot:" + Uri.EscapeDataString(Json.Title(subject)))); download.FontSize = 12;
                 BgmName(download, "MoviePilot 下载 Bangumi 条目 " + id); Grid.SetColumn(download, 1); actions.Children.Add(download);
             }
             bool? actionsNarrow = null;

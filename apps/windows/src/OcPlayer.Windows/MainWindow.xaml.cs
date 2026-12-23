@@ -241,7 +241,7 @@ public sealed partial class MainWindow : Window
         if (changedDetail || route is not ("detail" or "detail-info") || previous == route && (route is "detail" or "detail-info")) ClearDetailPages();
         _detailPageMediaId = _model.SelectedMedia.Id;
         _navigating = true;
-        if (previous != route && (route.StartsWith("viewing:resources") || route == "viewing:downloads") && _moviePilotOrigins.GetValueOrDefault(previous) != route) _moviePilotOrigins[route] = previous;
+        if (previous != route && IsMoviePilotContextRoute(route) && _moviePilotOrigins.GetValueOrDefault(previous) != route) _moviePilotOrigins[route] = previous;
         _model.Route = route;
         var section = route.StartsWith("settings") ? "settings" : route.StartsWith("viewing") ? "viewing" : route is "library" or "detail" or "detail-info" ? "home" : route;
         MainNavigation.SelectedItem = section switch
@@ -1070,7 +1070,21 @@ public sealed partial class MainWindow : Window
             InputNonClientPointerSource.GetForWindowId(AppWindow.Id).SetRegionRects(NonClientRegionKind.Passthrough, regions);
         }
     }
-    private void Back_Click(object sender, RoutedEventArgs e) => Navigate(_model.Route == "detail-info" ? "detail" : _model.Route == "detail" ? _detailOrigin : _model.Route.StartsWith("settings:") ? "settings" : _model.Route.StartsWith("viewing:resources") || _model.Route == "viewing:downloads" ? _moviePilotOrigins.GetValueOrDefault(_model.Route, "viewing:moviepilot") : _model.Route.StartsWith("viewing:") ? "viewing" : "home");
+    private static bool IsMoviePilotContextRoute(string route) =>
+        route.StartsWith("viewing:resources", StringComparison.Ordinal)
+        || route == "viewing:downloads"
+        || route.StartsWith("viewing:moviepilot:", StringComparison.Ordinal);
+    private string BackRoute()
+    {
+        var route = _model.Route;
+        if (route == "detail-info") return "detail";
+        if (route == "detail") return _detailOrigin;
+        if (route.StartsWith("settings:", StringComparison.Ordinal)) return "settings";
+        if (IsMoviePilotContextRoute(route)) return _moviePilotOrigins.GetValueOrDefault(route, "viewing:moviepilot");
+        if (route.StartsWith("viewing:", StringComparison.Ordinal)) return "viewing";
+        return "home";
+    }
+    private void Back_Click(object sender, RoutedEventArgs e) => Navigate(BackRoute());
     private void GlobalSearch_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs e)
     {
         if (_navigating || _model.Route is not ("library" or "home") || _searchSource != "library" || e.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;

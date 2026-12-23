@@ -40,7 +40,7 @@ internal sealed class MovieCollectionRail : StackPanel
             var isSelected = local is not null
                 ? !media.IsUncollected && local.Id == media.Id
                 : media.Id == DemoMedia.UncollectedTmdbMoviePrefix + entry.TmdbId;
-            var card = BuildCard(entry, local, isSelected, expanded, allowUncollectedSelection, open, play);
+            var card = BuildCard(entry, local, isSelected, expanded, allowUncollectedSelection, open, play, media);
             cards.Children.Add(card);
             if (isSelected) current = card;
         }
@@ -50,7 +50,7 @@ internal sealed class MovieCollectionRail : StackPanel
     }
 
     private static FrameworkElement BuildCard(DemoMovieCollectionEntry entry, DemoMedia? local, bool selected,
-        bool expanded, bool allowUncollectedSelection, Action<DemoMedia> open, Action<DemoMedia> play)
+        bool expanded, bool allowUncollectedSelection, Action<DemoMedia> open, Action<DemoMedia> play, DemoMedia owner)
     {
         var width = expanded ? 210d : 160d;
         var stack = Stack(6);
@@ -125,7 +125,7 @@ internal sealed class MovieCollectionRail : StackPanel
         }
         else if (canOpenUncollected)
         {
-            button.Click += (_, _) => { if (!selected) open(DemoMedia.UncollectedMovie(entry)); };
+            button.Click += (_, _) => { if (!selected) open(DemoMedia.UncollectedMovie(entry, owner)); };
             HoverScaleEffect.Attach(button);
         }
         stack.Children.Add(button);

@@ -121,7 +121,7 @@ internal static class MovieCollectionService
         var artwork = local is null ? tmdbStill
             : preferences.ReplaceImages || localStill.Length == 0 ? tmdbStill : localStill;
         if (artwork.Length == 0) artwork = localStill;
-        return new(part.Id, title, overview, year, artwork, local);
+        return new(part.Id, title, overview, year, artwork, local, part.VoteAverage);
     }
 
     private static string FirstNonEmpty(params string[] values) =>

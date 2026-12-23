@@ -190,7 +190,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
             if (media.IsSelectedUncollected(model.SelectedEpisode))
             {
                 if (CanSearchMoviePilot() && !string.IsNullOrWhiteSpace(media.Title))
-                    navigate(model.DemoMode ? "settings:MoviePilot" : "viewing:resources:" + Uri.EscapeDataString(media.Title));
+                    navigate(model.DemoMode ? "settings:MoviePilot" : "viewing:moviepilot:" + Uri.EscapeDataString(media.Title));
                 return;
             }
             play(media);
@@ -365,7 +365,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
             for(var i=1;i<=12;i++){var n=i;var text=Stack(2);text.Children.Add(Text(n.ToString("00"),12,true));text.Children.Add(Muted(n<=6?"看过":"未看",10));var button=Button("",()=>{model.SelectedEpisode=n;navigate("detail-info");});button.Content=text;button.Padding=new Thickness(12,6,12,6);button.IsEnabled=n<8;chapters.Children.Add(button);}page.Children.Add(new HorizontalMediaRail(chapters, "Bangumi 章节", 0));
             page.Children.Add(Muted("其他",12));var extras=Row(6);foreach(var label in new[]{"OP 01","ED 01","ED 02"})extras.Children.Add(Button(label+"\n未看",()=>{}));page.Children.Add(extras);
         }
-        if(model.MoviePilotEnabled){page.Children.Add(Text("MoviePilot",16,true));var stack=Stack(5);stack.Children.Add(Text("搜索站点资源并下载",13,true));stack.Children.Add(Muted("按标题搜、可选站点；下载完成后 MoviePilot 自动整理入库，稍后出现在媒体库",11));var action=Button("",()=>navigate(model.DemoMode ? "settings:MoviePilot" : "viewing:resources:" + Uri.EscapeDataString(media.Title)));action.Content=stack;action.HorizontalAlignment=HorizontalAlignment.Stretch;action.HorizontalContentAlignment=HorizontalAlignment.Stretch;page.Children.Add(action);}
+        if(model.MoviePilotEnabled){page.Children.Add(Text("MoviePilot",16,true));var stack=Stack(5);stack.Children.Add(Text("搜索站点资源并下载",13,true));stack.Children.Add(Muted("按标题搜、可选站点；下载完成后 MoviePilot 自动整理入库，稍后出现在媒体库",11));var action=Button("",()=>navigate(model.DemoMode ? "settings:MoviePilot" : "viewing:moviepilot:" + Uri.EscapeDataString(media.Title)));action.Content=stack;action.HorizontalAlignment=HorizontalAlignment.Stretch;action.HorizontalContentAlignment=HorizontalAlignment.Stretch;page.Children.Add(action);}
         var castRegion = new DetailRegion(); page.Children.Add(castRegion);
         UIElement Cast()
         {
@@ -438,7 +438,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
 
     private static string MovieCollectionKey(DemoMedia media) => media.MovieCollection is not { Length: > 0 } entries ? ""
         : string.Join("\u001e", entries.Select(entry =>
-            $"{entry.TmdbId}|{entry.Title}|{entry.Overview}|{entry.Year}|{entry.Artwork}|{entry.Item?.Id}|{entry.Item?.Progress}|{entry.Item?.Played}"));
+            $"{entry.TmdbId}|{entry.Title}|{entry.Overview}|{entry.Year}|{entry.Artwork}|{entry.Rating}|{entry.Item?.Id}|{entry.Item?.Progress}|{entry.Item?.Played}"));
 
     private static DetailSequence<(string, string, string, string)> CardKeys(IEnumerable<DemoMedia> items) =>
         new(items.Select(x => (x.Id, x.Title, x.Subtitle, x.PosterPath)));

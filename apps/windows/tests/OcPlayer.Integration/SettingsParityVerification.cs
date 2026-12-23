@@ -101,6 +101,19 @@ internal static partial class Program
                 && withCollection.MovieCollection[1] is { TmdbId: 702, Item.Id: "part-two", Title: "Part Two" }
                 && withCollection.MovieCollection[1].Artwork.EndsWith("/t/p/w780/part-two-backdrop.jpg", StringComparison.Ordinal),
                 "the Windows movie collection rail sorts parts by release date, keeps an unowned placeholder and maps the current movie");
+            var uncollectedEntry = new DemoMovieCollectionEntry(702, "Part Two", "Second part", 2021, "", null, 8.1);
+            var uncollectedFromRail = DemoMedia.UncollectedMovie(uncollectedEntry, withCollection);
+            Assert(uncollectedFromRail.IsUncollected && uncollectedFromRail.TmdbId == 702
+                && uncollectedFromRail.CollectionId == 70 && uncollectedFromRail.CollectionTitle == "Series name"
+                && uncollectedFromRail.MovieCollection is { Length: 2 }
+                && uncollectedFromRail.MovieCollection[0].Item is null && uncollectedFromRail.MovieCollection[1].Item?.Id == "part-two"
+                && uncollectedFromRail.CommunityRating == 8.1,
+                "opening an unowned rail member keeps the collection snapshot, its in-library members and the TMDB score");
+            var enrichedUncollected = await runtime.Tmdb.EnrichUncollectedMovie(uncollectedFromRail, default);
+            Assert(enrichedUncollected.Title == "Part Two" && enrichedUncollected.Category.Contains("动画", StringComparison.Ordinal)
+                && enrichedUncollected.CollectionId == 70 && enrichedUncollected.LogoArtwork == fixture.Url + "t/p/w500/part-two-logo-zh.png"
+                && enrichedUncollected.MovieCollection is { Length: 2 } && enrichedUncollected.CollectionTitle == "Series name",
+                "unowned movie enrichment fills the preferred raster ClearLogo and preserves the collection snapshot");
             var legacyKey = "zh-CN:movie/9";
             var legacyPath = Path.Combine(data, "Tmdb",
                 Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(legacyKey))) + ".json");
@@ -339,6 +352,14 @@ internal static partial class Program
                         images = new { backdrops = new[] {
                             new { file_path = "/fresh-still-a.jpg", aspect_ratio = 1.78, width = 1920, height = 1080, vote_average = 8.0, vote_count = 5 },
                             new { file_path = "/fresh-still-b.jpg", aspect_ratio = 1.78, width = 1280, height = 720, vote_average = 5.0, vote_count = 2 } } } },
+                    "/3/movie/702" => new { id = 702, title = "Part Two", original_title = "Original Two", overview = "Second part enriched",
+                        poster_path = "/part-two-poster.jpg", backdrop_path = "/part-two-backdrop.jpg",
+                        release_date = "2021-03-08", vote_average = 8.1,
+                        belongs_to_collection = new { id = 70, name = "Series name" },
+                        genres = new[] { new { id = 1, name = "动画" }, new { id = 2, name = "奇幻" } },
+                        images = new { logos = new[] {
+                            new { file_path = "/part-two-logo-en.png", iso_639_1 = "en", width = 800, vote_average = 5.0, vote_count = 2 },
+                            new { file_path = "/part-two-logo-zh.png", iso_639_1 = "zh", width = 700, vote_average = 6.0, vote_count = 3 } } } },
                     "/3/tv/8" => new { id = 8, name = "Series", overview = "Series overview", seasons = new[] { new { season_number = 1, name = "Season 1" }, new { season_number = 2, name = "Season 2" } } },
                     "/3/tv/8/season/2" => new { season_number = 2, name = "Season 2", overview = "Season overview", episodes = new[] { new { id = 81, episode_number = 1, name = "First", overview = "Episode overview", air_date = "2024-01-01" }, new { id = 82, episode_number = 2, name = "Future", overview = "Future overview", air_date = "2099-01-01" } } },
                     "/3/tv/8/season/1" => new { season_number = 1, name = "Season 1", overview = "First season", episodes = Array.Empty<object>() },
