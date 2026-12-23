@@ -8,12 +8,86 @@ import SwiftUI
 /// 详情页「同系列」轨道的一项：TMDB 合集里的 part 与它在本地片库里的条目。
 ///
 /// `part` 始终来自 TMDB；`item` 是该片在当前片库里的可播放条目。片库没入库的
-/// 电影 `item == nil`，仍由 TMDB 的标题 / 简介 / 海报显示为「未入库」占位卡。
-/// 是否可播由 `item != nil` 决定，不能把占位卡当成可点的本地条目。
+/// 电影 `item == nil`，配置 TMDB API Key 后可点入查看 TMDB 补全详情，
+/// 播放按钮则按 MoviePilot 配置切换为「搜索下载」或不可交互的「未入库」。
 struct MovieCollectionEntry: Identifiable, Equatable, Sendable {
     var part: TMDbCollectionPart
     var item: MediaItem?
     var id: String { item?.id ?? "tmdb:\(part.id)" }
+}
+
+/// 详情页主行动按钮（播放位）的解析状态。
+enum DetailPrimaryAction: Equatable, Sendable {
+    /// 本地可播条目（电影或已入库分集）。
+    case play(label: String, progress: Double?, isResume: Bool)
+    /// 未入库选项 + 用户已启用并登录 MoviePilot → 跳转 MoviePilot 搜索资源下载。
+    case searchMoviePilot(query: String)
+    /// 未入库选项 + 未启用或未登录 MoviePilot → 不可交互的「未入库」按钮。
+    case notInLibrary
+    /// 其它不可播放态（如合集容器或剧集尚无可选集）。
+    case unavailable(label: String)
+}
+
+extension MediaItem {
+    /// 未入库 TMDB 电影的合成条目前缀（非服务端 GUID，不与媒体库条目 id 相撞）。
+    static let tmdbUncollectedMovieIDPrefix = "tmdb:movie:"
+    /// 未入库 TMDB 季的合成条目前缀。
+    static let tmdbUncollectedSeasonIDPrefix = "tmdb:season:"
+
+    /// 若本条目是通过 TMDB 补全查看的未入库电影，返回其 TMDB movie id。
+    var uncollectedTMDBMovieID: Int? {
+        guard id.hasPrefix(Self.tmdbUncollectedMovieIDPrefix) else { return nil }
+        let raw = id.dropFirst(Self.tmdbUncollectedMovieIDPrefix.count)
+        guard let value = Int(raw), value > 0 else { return nil }
+        return value
+    }
+
+    /// 若本条目是通过 TMDB 补全展示的未入库季，返回其季号。
+    var uncollectedTMDBSeasonNumber: Int? {
+        guard id.hasPrefix(Self.tmdbUncollectedSeasonIDPrefix) else { return nil }
+        let raw = id.dropFirst(Self.tmdbUncollectedSeasonIDPrefix.count)
+        guard let value = Int(raw), value > 0 else { return nil }
+        return value
+    }
+
+    /// 是否为未入库的 TMDB 补全条目（不可直接播放，不请求服务端详情/媒体信息/已看标记）。
+    var isUncollectedTMDBItem: Bool {
+        uncollectedTMDBMovieID != nil || uncollectedTMDBSeasonNumber != nil
+    }
+
+    /// 从 TMDB 合集成员构造「未入库电影」初始条目，进入详情页后再由 `/movie/{id}` 补全完整信息。
+    static func tmdbUncollectedMovie(from part: TMDbCollectionPart) -> MediaItem {
+        let title = part.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let original = part.originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayTitle = (title?.isEmpty == false ? title : original) ?? "未命名影片"
+        let overview = part.overview?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return MediaItem(
+            id: "\(tmdbUncollectedMovieIDPrefix)\(part.id)",
+            name: displayTitle,
+            originalTitle: original?.isEmpty == false ? original : nil,
+            kind: .movie,
+            overview: overview?.isEmpty == false ? overview : nil,
+            year: part.year,
+            communityRating: part.voteAverage.flatMap { $0 > 0 ? $0 : nil },
+            tmdbID: String(part.id)
+        )
+    }
+
+    /// 从 TMDB 剧集季摘要构造「未入库季」条目，供已配置 TMDB API Key 的用户切换查看。
+    static func tmdbUncollectedSeason(from summary: SeasonSummary, seriesID: String) -> MediaItem {
+        let trimmed = summary.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = trimmed.isEmpty ? "第 \(summary.seasonNumber) 季" : trimmed
+        let overview = summary.overview?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return MediaItem(
+            id: "\(tmdbUncollectedSeasonIDPrefix)\(summary.seasonNumber)",
+            name: name,
+            kind: .season,
+            overview: overview?.isEmpty == false ? overview : nil,
+            seriesID: seriesID,
+            seasonNumber: summary.seasonNumber,
+            childCount: summary.episodeCount
+        )
+    }
 }
 
 /// 电影详情页「章节」轨道的一项。`id` 就是章节在服务端列表里的下标，
@@ -71,7 +145,11 @@ final class DetailViewModel {
             lockBackdropTargetsIfNeeded()
         }
     }
-    var seasons: [MediaItem] = []
+    var seasons: [MediaItem] = [] {
+        didSet { rebuildDisplaySeasons() }
+    }
+    /// 供季选择器展示的季列表：本地季 + TMDB 补全的未入库季（仅配置了 TMDB API Key 且开启占位时追加）。
+    private(set) var displaySeasons: [MediaItem] = []
     /// 库内分集（服务端事实）。**占位永远不进这个数组**——它会流进播放、已看标记、
     /// 连播与详情快照，混进假条目就等于每一处都要再加一道「这是不是真的」判断。
     var episodes: [MediaItem] = [] {
@@ -166,9 +244,109 @@ final class DetailViewModel {
 
     var shown: MediaItem { detail ?? item }
 
-    /// 当前选中的季。视图与 TMDB 取数都用它（原先只在视图里算，两处需要同一份判断）。
+    /// 本页展示的是否是未入库的 TMDB 补全条目（例如从同系列电影点进来的未入库电影）。
+    var isUncollectedItem: Bool { item.uncollectedTMDBMovieID != nil }
+
+    /// 用户是否配置了 TMDB API Key，允许点击查看未入库选项（剧集分集、未入库季、同系列未入库电影）。
+    var canInspectUncollectedItems: Bool { app?.tmdb.isConfigured == true }
+
+    /// 当前选中的季。视图与 TMDB 取数都用它（包含 TMDB 补全的未入库季）。
     var selectedSeason: MediaItem? {
-        seasons.first { $0.id == selectedSeasonID }
+        displaySeasons.first { $0.id == selectedSeasonID }
+            ?? seasons.first { $0.id == selectedSeasonID }
+    }
+
+    /// 当前选中的本地分集（选中未入库占位集时为 nil）。
+    var selectedEpisode: MediaItem? {
+        guard let selectedEpisodeID else { return nil }
+        return episodes.first { $0.id == selectedEpisodeID }
+    }
+
+    /// 当前选中的未入库分集占位（选中本地分集或未选中时为 nil）。
+    var selectedEpisodePlaceholder: EpisodePlaceholder? {
+        guard let selectedEpisodeID else { return nil }
+        return episodeSlots.first(where: { $0.id == selectedEpisodeID })?.placeholder
+    }
+
+    /// 当前可播放的本地条目：电影为自身（未入库电影为 nil），剧集为当前选中的本地分集。
+    var playableItem: MediaItem? {
+        guard !isUncollectedItem else { return nil }
+        switch shown.kind {
+        case .series:
+            return selectedEpisode
+        case .boxSet:
+            return nil
+        default:
+            return shown
+        }
+    }
+
+    /// 当前所看 / 所选的是否属于未入库选项（未入库电影、未入库分集或未入库季）。
+    var isViewingUncollectedContent: Bool {
+        if isUncollectedItem { return true }
+        if shown.kind == .series {
+            if selectedEpisodePlaceholder != nil { return true }
+            if selectedSeason?.uncollectedTMDBSeasonNumber != nil { return true }
+        }
+        return false
+    }
+
+    /// 供 MoviePilot 搜索使用的关键词：优先展示名，缺省回落原名。
+    var moviePilotSearchQuery: String {
+        let preferred = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !preferred.isEmpty { return preferred }
+        return shown.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 同系列电影轨道的选中项 id（本地电影用条目 id，未入库电影用 `tmdb:<id>`）。
+    var selectedMovieCollectionEntryID: String {
+        if let tmdbID = item.uncollectedTMDBMovieID {
+            return "tmdb:\(tmdbID)"
+        }
+        return shown.id
+    }
+
+    /// 解析详情页主按钮（原播放按钮）的状态与文案。
+    func primaryAction(
+        moviePilotEnabled: Bool,
+        moviePilotAuthenticated: Bool
+    ) -> DetailPrimaryAction {
+        if isViewingUncollectedContent {
+            let query = moviePilotSearchQuery
+            if moviePilotEnabled, moviePilotAuthenticated, !query.isEmpty {
+                return .searchMoviePilot(query: query)
+            }
+            return .notInLibrary
+        }
+        guard let playable = playableItem else {
+            return .unavailable(label: "播放")
+        }
+        if let state = playable.playState, !state.played, state.positionSeconds >= 30 {
+            let progress: Double?
+            if state.percentage > 0 {
+                progress = min(max(state.percentage, 0), 1)
+            } else if let runtime = playable.runtimeSeconds, runtime > 0 {
+                progress = min(max(state.positionSeconds / runtime, 0), 1)
+            } else {
+                progress = nil
+            }
+            return .play(
+                label: "继续 \(Self.resumeClock(state.positionSeconds))",
+                progress: progress,
+                isResume: true
+            )
+        }
+        return .play(label: "播放", progress: nil, isResume: false)
+    }
+
+    static func resumeClock(_ seconds: Double) -> String {
+        let elapsed = max(Int(seconds), 0)
+        return String(
+            format: "%02d:%02d:%02d",
+            elapsed / 3_600,
+            (elapsed % 3_600) / 60,
+            elapsed % 60
+        )
     }
 
     // MARK: - TMDB 补全
@@ -183,6 +361,7 @@ final class DetailViewModel {
             // 后台补齐到 TMDB 图时的「迟到补锁」时点：解析那一刻本机没有 TMDB 缓存
             // 的话，这是唯一还能拿到最终那张的机会。同样是首次非空即锁、之后不改口。
             lockBackdropTargetsIfNeeded()
+            rebuildDisplaySeasons()
         }
     }
 
@@ -450,12 +629,37 @@ final class DetailViewModel {
            let url = TMDbImageSize.url(path: path, requestedWidth: width) {
             return (url, nil)
         }
+        // TMDB 补全的演员 id 在服务端不存在（实测 `/Items/tmdb-xxxx/Images/Primary` → 400）。
+        // 没有头像路径时直接放弃，绝不能回落到媒体服务器。
+        guard !person.id.hasPrefix(TMDbOverlay.tmdbPersonPrefix) else { return (nil, nil) }
         // 回落：服务端的演员图（服务端确实有这个演员 id 时才有效）。
         guard let server = app?.server,
               let url = try? server.imageURL(itemID: person.id, type: .primary,
                                              maxWidth: width, tag: nil)
         else { return (nil, nil) }
         return (url, server.authorizationHeader)
+    }
+
+    /// 标题 ClearLogo 取图目标：未入库条目（没有服务端 logo）也能拿到 TMDB 的 ClearLogo。
+    ///
+    /// 服务端已有的 logo 按同一套 `TMDbImagePolicy` 决定是否被 TMDB 顶替；TMDB 没有 logo 时
+    /// 回落服务端。TMDB 图**免鉴权**：`authHeader` / `cacheScope` 必须为 nil，绝不能把媒体
+    /// 服务器的凭证或缓存作用域带给 CDN。
+    func logoTarget(maxWidth: Int) -> (url: URL?, authHeader: String?, cacheScope: String?) {
+        let policy = app?.tmdbImagePolicy ?? TMDbImagePolicy()
+        let serverTarget: (url: URL?, authHeader: String?) = shown.logoImageTag != nil
+            ? shown.imageTarget(app?.server, kind: .logo, width: maxWidth)
+            : (nil, nil)
+        let url = DisplayMetadata.logoURL(
+            serverURL: serverTarget.url,
+            overlay: tmdbOverlay,
+            requestedWidth: maxWidth,
+            policy: policy
+        )
+        if DisplayMetadata.isTMDbImage(url) {
+            return (url, nil, nil)
+        }
+        return (url, serverTarget.authHeader, app?.server?.profile.imageCacheScope)
     }
 
     /// 分集剧照取图目标：**能用 TMDB 的 `still_path` 就用**。
@@ -631,6 +835,7 @@ final class DetailViewModel {
         isPageActive = true
         self.app = app
         attachedSessionGeneration = app.sessionGeneration
+        rebuildDisplaySeasons()
         let target = app.currentAmbienceTarget
         backdropArtwork.captureEntry(target: .init(url: target.url, authHeader: target.authHeader, cacheScope: app.activeImageCacheScope))
     }
@@ -668,14 +873,59 @@ final class DetailViewModel {
         }
     }
 
+    /// 选中未入库分集占位：仅在配置了 TMDB API Key 时允许点击查看。
+    func selectPlaceholder(_ placeholder: EpisodePlaceholder) {
+        guard canInspectUncollectedItems else { return }
+        let slotID = EpisodeSlot.placeholder(placeholder).id
+        selectedEpisodeID = slotID
+        episodeScrollFocusID = slotID
+        if let seasonID = selectedSeasonID {
+            selectedEpisodeBySeason[seasonID] = slotID
+        }
+    }
+
     var selectedSeasonName: String {
-        seasons.first(where: { $0.id == selectedSeasonID })?.name ?? "选择季"
+        selectedSeason?.name ?? "选择季"
+    }
+
+    /// 合并本地季与 TMDB 补全的未入库季。`seasons` 保持服务端事实，视图层统一消费 `displaySeasons`。
+    private func rebuildDisplaySeasons() {
+        var merged = seasons
+        if shown.kind == .series,
+           canInspectUncollectedItems,
+           app?.tmdb.showPlaceholders ?? true,
+           let overlay = tmdbOverlay,
+           !overlay.seasons.isEmpty {
+            let localNumbers = Set(seasons.compactMap(\.seasonNumber))
+            var added = Set<Int>()
+            for summary in overlay.seasons
+            where summary.seasonNumber > 0
+                && !localNumbers.contains(summary.seasonNumber)
+                && (summary.episodeCount ?? 1) > 0
+                && added.insert(summary.seasonNumber).inserted {
+                merged.append(.tmdbUncollectedSeason(from: summary, seriesID: shown.id))
+            }
+            if !added.isEmpty {
+                merged.sort { lhs, rhs in
+                    let ln = lhs.seasonNumber ?? Int.max
+                    let rn = rhs.seasonNumber ?? Int.max
+                    if ln != rn { return ln < rn }
+                    return lhs.id < rhs.id
+                }
+            }
+        }
+        displaySeasons = merged
     }
 
     // MARK: - 加载
 
     func load() async {
-        guard let app, app.hasActiveMediaSource else { return }
+        guard let app else { return }
+        if let tmdbID = item.uncollectedTMDBMovieID {
+            await loadUncollectedTMDBMovie(app: app, tmdbID: tmdbID)
+            return
+        }
+        guard app.hasActiveMediaSource else { return }
         if let sourceID = app.activeFileSourceID {
             movieChaptersTask?.cancel()
             movieChaptersTask = nil
@@ -806,6 +1056,80 @@ final class DetailViewModel {
         await loadSeasonOverlay()
         await loadCollectionOverlay()
         await awaitMovieChaptersLoad()
+    }
+
+    /// 未入库 TMDB 电影详情加载：直接由 TMDB 实体补全元数据、剧照、演员与同系列电影，
+    /// 不向媒体服务器或文件库发起详情 / 章节 / 媒体信息请求。
+    private func loadUncollectedTMDBMovie(app: AppModel, tmdbID: Int) async {
+        movieChaptersTask?.cancel()
+        movieChaptersTask = nil
+        chapters = []
+        seasons = []
+        episodes = []
+        episodesBySeason = [:]
+        selectedEpisodeBySeason = [:]
+        selectedSeasonID = nil
+        selectedEpisodeID = nil
+        episodeScrollFocusID = nil
+        episodeLoadError = nil
+        collectionMembers = []
+        collectionMembersTotalCount = nil
+        similar = []
+        bangumiCandidates = []
+        staleNotice = nil
+        loadError = nil
+
+        let key = TMDbEntityKey.movie(tmdbID)
+        let cached = await app.tmdbEntityOverlay(key: key)
+        guard !Task.isCancelled else {
+            isLoading = false
+            return
+        }
+        applyUncollectedMovieOverlay(cached, tmdbID: tmdbID)
+        backdropLatch.markResolved()
+        lockBackdropTargetsIfNeeded()
+        prepareBackdrop()
+
+        if cached == nil {
+            isLoading = true
+        }
+        let didFetch = await app.refreshTMDbEntity(key: key)
+        guard !Task.isCancelled else {
+            isLoading = false
+            return
+        }
+        if didFetch || cached == nil {
+            let refreshed = await app.tmdbEntityOverlay(key: key)
+            guard !Task.isCancelled else {
+                isLoading = false
+                return
+            }
+            applyUncollectedMovieOverlay(refreshed, tmdbID: tmdbID)
+            lockBackdropTargetsIfNeeded()
+            prepareBackdrop()
+        }
+        isLoading = false
+        await loadMovieCollectionIfNeeded()
+    }
+
+    private func applyUncollectedMovieOverlay(_ overlay: TMDbOverlay?, tmdbID: Int) {
+        tmdbOverlay = overlay
+        let title = overlay?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let original = overlay?.originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let overview = overlay?.overview?.trimmingCharacters(in: .whitespacesAndNewlines)
+        detail = MediaItem(
+            id: item.id,
+            name: (title?.isEmpty == false ? title : nil) ?? item.name,
+            originalTitle: (original?.isEmpty == false ? original : nil) ?? item.originalTitle,
+            kind: .movie,
+            overview: (overview?.isEmpty == false ? overview : nil) ?? item.overview,
+            year: overlay?.year ?? item.year,
+            genres: overlay?.genres.isEmpty == false ? (overlay?.genres ?? []) : item.genres,
+            communityRating: overlay?.communityRating ?? item.communityRating,
+            officialRating: overlay?.contentRating ?? item.officialRating,
+            cast: overlay?.displayCast(serverValue: [], preferTMDb: true) ?? item.cast,
+            tmdbID: String(tmdbID)
+        )
     }
 
     /// 仓储详情 → 各展示状态。内存与磁盘两条来源合流后的唯一落点。
@@ -1023,9 +1347,9 @@ final class DetailViewModel {
         return entries
     }
 
-    /// 一个 TMDB 合集 part 在本地片库中的电影。当前条目直接返回 `shown`。
+    /// 一个 TMDB 合集 part 在本地片库中的电影。当前条目（仅限已入库条目）直接返回 `shown`。
     private func localMovie(for part: TMDbCollectionPart, app: AppModel) async -> MediaItem? {
-        if tmdbOverlay?.entityKey == .movie(part.id) { return shown }
+        if !isUncollectedItem, tmdbOverlay?.entityKey == .movie(part.id) { return shown }
         if app.activeFileSourceID != nil {
             return await localFileLibraryMovie(for: part, app: app)
         }
@@ -1088,7 +1412,7 @@ final class DetailViewModel {
     private func localFileLibraryMovie(
         for part: TMDbCollectionPart, app: AppModel
     ) async -> MediaItem? {
-        guard let sourceID = app.activeFileSourceID, fileLibraryItem != nil else { return nil }
+        guard let sourceID = app.activeFileSourceID else { return nil }
         let target = String(part.id)
         var terms: [String] = []
         for candidate in [part.title, part.originalTitle] {
@@ -1271,28 +1595,49 @@ final class DetailViewModel {
             return
         }
         if app.activeFileSourceID != nil {
-            guard let seasonID = selectedSeasonID,
-                  let rawSeason = fileLibrarySeasonItems[seasonID] else {
+            if let seasonID = selectedSeasonID,
+               let rawSeason = fileLibrarySeasonItems[seasonID] {
+                tmdbSeasonOverlay = FileLibraryProjection.tmdbOverlay(
+                    for: rawSeason,
+                    seriesTMDbID: shown.tmdbID.flatMap(Int.init)
+                )
+                return
+            }
+            guard let number = selectedSeason?.seasonNumber,
+                  let tvID = shown.tmdbID.flatMap(Int.init),
+                  app.tmdb.isConfigured
+            else {
                 tmdbSeasonOverlay = nil
                 return
             }
-            tmdbSeasonOverlay = FileLibraryProjection.tmdbOverlay(
-                for: rawSeason,
-                seriesTMDbID: shown.tmdbID.flatMap(Int.init)
+            await refreshOverlayThenReload(
+                read: { await app.tmdbSeasonOverlay(tvID: tvID, seasonNumber: number) },
+                refresh: { await app.refreshTMDbSeason(tvID: tvID, seasonNumber: number) },
+                apply: { self.tmdbSeasonOverlay = $0 }
             )
             return
         }
-        guard let number = selectedSeason?.seasonNumber,
-              let seriesLink = await app.tmdbSeriesLink(for: shown)
-        else {
+        guard let number = selectedSeason?.seasonNumber else {
             tmdbSeasonOverlay = nil
             return
         }
-        await refreshOverlayThenReload(
-            read: { await app.tmdbSeasonOverlay(seriesLink: seriesLink, seasonNumber: number) },
-            refresh: { await app.refreshTMDbSeason(seriesLink: seriesLink, seasonNumber: number) },
-            apply: { self.tmdbSeasonOverlay = $0 }
-        )
+        if let seriesLink = await app.tmdbSeriesLink(for: shown) {
+            await refreshOverlayThenReload(
+                read: { await app.tmdbSeasonOverlay(seriesLink: seriesLink, seasonNumber: number) },
+                refresh: { await app.refreshTMDbSeason(seriesLink: seriesLink, seasonNumber: number) },
+                apply: { self.tmdbSeasonOverlay = $0 }
+            )
+            return
+        }
+        if case .tv(let tvID)? = tmdbOverlay?.entityKey, app.tmdb.isConfigured {
+            await refreshOverlayThenReload(
+                read: { await app.tmdbSeasonOverlay(tvID: tvID, seasonNumber: number) },
+                refresh: { await app.refreshTMDbSeason(tvID: tvID, seasonNumber: number) },
+                apply: { self.tmdbSeasonOverlay = $0 }
+            )
+            return
+        }
+        tmdbSeasonOverlay = nil
     }
 
     func loadEpisodes() async {
@@ -1302,6 +1647,16 @@ final class DetailViewModel {
             episodeScrollFocusID = nil
             isLoadingEpisodes = false
             episodeLoadError = nil
+            return
+        }
+        // 未入库季来自 TMDB 补全：不请求媒体服务器，由 `loadSeasonOverlay()` 填充占位分集。
+        if selectedSeason?.uncollectedTMDBSeasonNumber != nil {
+            episodes = []
+            selectedEpisodeID = selectedEpisodeBySeason[seasonID]
+            episodeScrollFocusID = selectedEpisodeID
+            isLoadingEpisodes = false
+            episodeLoadError = nil
+            episodeReloadAttemptCount = 0
             return
         }
         // 这一季已经拉过：同步换上，不清空、不转圈、不发请求。
@@ -1471,11 +1826,25 @@ final class DetailViewModel {
         }
         episodeSlots = slots
         episodeChunks = EpisodeChunker.chunk(slots)
+        // 未入库季没有本地分集：TMDB 季数据到达后自动选中首个占位分集，方便直接查看简介与操作。
+        if selectedSeason?.uncollectedTMDBSeasonNumber != nil,
+           canInspectUncollectedItems,
+           !slots.isEmpty {
+            let currentValid = selectedEpisodeID.map { id in slots.contains { $0.id == id } } ?? false
+            if !currentValid {
+                let remembered = selectedSeasonID
+                    .flatMap { selectedEpisodeBySeason[$0] }
+                    .flatMap { id in slots.contains { $0.id == id } ? id : nil }
+                let target = remembered ?? slots.first?.id
+                selectedEpisodeID = target
+                episodeScrollFocusID = target
+            }
+        }
     }
 
     /// 文件媒体库手动匹配 / 解除匹配或刮削完成后的刷新：允许新背景图生效。
     func reloadForMetadataChange() async {
-        guard let app, app.activeFileSourceID != nil else { return }
+        guard let app, app.activeFileSourceID != nil, !isUncollectedItem else { return }
         lockedBackdropTargets = [:]
         lockedPortraitHeroTargets = [:]
         episodesBySeason = [:]
@@ -1484,7 +1853,7 @@ final class DetailViewModel {
 
     /// 播放退出/结束回传落库后静默刷新详情与选集（不重置骨架屏、不打断页面浏览）。
     func reloadAfterPlayback() async {
-        guard let app else { return }
+        guard let app, !isUncollectedItem else { return }
         if let sourceID = app.activeFileSourceID {
             let generation = app.sessionGeneration
             if let fetched = try? await app.fileLibrary.detail(sourceID: sourceID, itemID: item.id) {

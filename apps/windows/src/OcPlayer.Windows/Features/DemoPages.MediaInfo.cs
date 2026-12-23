@@ -77,7 +77,7 @@ internal sealed partial class DemoPages
         var itemId = media.Kind == "series"
             ? media.Episodes?.FirstOrDefault(x => x.Number == model.SelectedEpisode)?.MediaId
             : media.Id;
-        if (itemId is null || media.SourceUri is not null || media.Kind == "boxSet")
+        if (media.IsUncollected || itemId is null || media.SourceUri is not null || media.Kind == "boxSet")
             return new StackPanel { Visibility = Visibility.Collapsed };
 
         if (media.FileSourceId is { } sourceId)

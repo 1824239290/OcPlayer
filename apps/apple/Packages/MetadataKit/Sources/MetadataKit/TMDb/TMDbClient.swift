@@ -183,7 +183,8 @@ public struct TMDbClient: Sendable {
         ]
         var primary = try TMDbDecoding.entity(
             try await get(path: path, language: language, extraQuery: queryItems),
-            mediaType: mediaType)
+            mediaType: mediaType,
+            language: language)
 
         // 关键字段缺翻译（TMDB 返回空串）时，用回退语言补一次。
         // 只在**真的缺**时才多打一个请求——绝大多数中文条目不需要。
@@ -194,13 +195,17 @@ public struct TMDbClient: Sendable {
                    URLQueryItem(name: "append_to_response", value: Self.appendToResponse),
                    URLQueryItem(name: "include_image_language", value: TMDbLanguage.imageLanguageFilter(for: fallback)),
                ]) {
-                let other = try? TMDbDecoding.entity(secondary, mediaType: mediaType)
+                let other = try? TMDbDecoding.entity(secondary, mediaType: mediaType, language: fallback)
                 // 逐字段回退：主语言非空即用主语言（**不能整包替换**——
                 // 否则中文标题会被英文顶掉）。
                 primary.title = TMDbLanguage.pick(primary.title, other?.title)
                 primary.overview = TMDbLanguage.pick(primary.overview, other?.overview)
                 primary.posterPath = primary.posterPath ?? other?.posterPath
                 primary.textlessPosterPath = primary.textlessPosterPath ?? other?.textlessPosterPath
+                if primary.logoPaths?.isEmpty != false,
+                   let fallbackLogos = other?.logoPaths, !fallbackLogos.isEmpty {
+                    primary.logoPaths = fallbackLogos
+                }
                 primary.backdropPath = primary.backdropPath ?? other?.backdropPath
                 if primary.backdropPaths?.isEmpty != false,
                    let fallbackPaths = other?.backdropPaths, !fallbackPaths.isEmpty {
@@ -306,7 +311,11 @@ enum TMDbLanguage {
 /// TMDB 响应 → 模型。宽容解码（字段增删不该让整条补全失败）。
 enum TMDbDecoding {
 
-    static func entity(_ data: Data, mediaType: TMDbMediaType) throws -> TMDbEntity {
+    static func entity(
+        _ data: Data,
+        mediaType: TMDbMediaType,
+        language: String = "zh-CN"
+    ) throws -> TMDbEntity {
         let raw = try decode(JSONObject.self, from: data)
         guard let id = raw.int("id") else {
             throw TMDbError.decoding("响应缺 id")
@@ -316,9 +325,11 @@ enum TMDbDecoding {
             mediaType: mediaType,
             title: mediaType == .movie ? raw.string("title") : raw.string("name"),
             originalTitle: mediaType == .movie ? raw.string("original_title") : raw.string("original_name"),
+            releaseDate: mediaType == .movie ? raw.string("release_date") : raw.string("first_air_date"),
             overview: raw.string("overview"),
             posterPath: raw.string("poster_path"),
             textlessPosterPath: textlessPosterPath(from: raw),
+            logoPaths: logoPaths(from: raw, preferredLanguage: language),
             backdropPath: raw.string("backdrop_path"),
             backdropPaths: backdropPaths(from: raw),
             voteAverage: raw.double("vote_average"),
@@ -479,6 +490,63 @@ enum TMDbDecoding {
             return lhs.path < rhs.path
         }
         return candidates.prefix(24).map(\.path)
+    }
+
+    /// 从 `images.logos` 里挑出可用的栅格 ClearLogo（过滤 `.svg`）并按语言优先与评分排序。
+    ///
+    /// 规则与 Rust Core (`ocp-tmdb::select_logo`) 逐项对齐：
+    /// 请求主语言（如 `zh`）→ 英文（`en`）→ 无语言标识（`null`）→ 其它语言；
+    /// 同档内按均分、票数、宽度降序，最后按路径升序稳定排序。
+    static func logoPaths(from raw: JSONObject, preferredLanguage: String) -> [String] {
+        guard let entries = raw["images"]?.array("logos") else { return [] }
+        let primaryLang = preferredLanguage
+            .split(whereSeparator: { $0 == "-" || $0 == "_" })
+            .first
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
+        struct Candidate {
+            let tier: Int
+            let voteAverage: Double
+            let voteCount: Int
+            let width: Int
+            let path: String
+        }
+        var seen = Set<String>()
+        var candidates: [Candidate] = []
+        for entry in entries {
+            guard let path = entry.string("file_path"), path.hasPrefix("/"),
+                  !path.lowercased().hasSuffix(".svg"),
+                  seen.insert(path).inserted
+            else { continue }
+            let rawLang = entry.string("iso_639_1")?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let lang = (rawLang?.isEmpty == false) ? rawLang : nil
+            let tier: Int
+            if let lang, !primaryLang.isEmpty, lang == primaryLang {
+                tier = 3
+            } else if lang == "en" {
+                tier = 2
+            } else if lang == nil {
+                tier = 1
+            } else {
+                tier = 0
+            }
+            candidates.append(Candidate(
+                tier: tier,
+                voteAverage: entry.double("vote_average") ?? 0,
+                voteCount: entry.int("vote_count") ?? 0,
+                width: entry.int("width") ?? 0,
+                path: path
+            ))
+        }
+        candidates.sort { lhs, rhs in
+            if lhs.tier != rhs.tier { return lhs.tier > rhs.tier }
+            if lhs.voteAverage != rhs.voteAverage { return lhs.voteAverage > rhs.voteAverage }
+            if lhs.voteCount != rhs.voteCount { return lhs.voteCount > rhs.voteCount }
+            if lhs.width != rhs.width { return lhs.width > rhs.width }
+            return lhs.path < rhs.path
+        }
+        return candidates.prefix(5).map(\.path)
     }
 
     private static func cast(from raw: JSONObject) -> [CastMember] {

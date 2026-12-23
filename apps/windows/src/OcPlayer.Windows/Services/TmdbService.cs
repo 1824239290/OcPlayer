@@ -87,7 +87,7 @@ internal sealed class TmdbService
     // Bump when the cached entity shape starts carrying fields that old entries
     // cannot have (collection parts, stills). An old entry is re-fetched once
     // instead of being treated as complete just because its TTL has not expired.
-    private const int CacheFormatVersion = 1;
+    private const int CacheFormatVersion = 2;
     private sealed record Cached(string Key, DateTimeOffset FetchedAt, JsonElement Data, int Version = 0);
     private readonly OcpCoreClient _core;
     private readonly string _directory;
@@ -411,6 +411,55 @@ internal sealed class TmdbService
         var match = Json.Get(rank, "match");
         return Json.Get(match, "shouldApplyAutomatically").ValueKind == JsonValueKind.True ? Json.Text(match, "entityKey") : null;
     }
+    /// <summary>按 TMDB 电影 ID 补全未入库电影的完整详情（不写入本地片库 links 映射）。</summary>
+    public async Task<DemoMedia> EnrichUncollectedMovie(DemoMedia media, CancellationToken token)
+    {
+        if (!Settings.Current.Configured || media.UncollectedTmdbMovieId is not long tmdbId) return media;
+        var entity = await Entity("movie/" + tmdbId, token).ConfigureAwait(false);
+        var title = Json.First(entity, "title", "name");
+        var originalTitle = Json.First(entity, "original_title", "original_name");
+        var overview = Json.Text(entity, "overview");
+        var releaseDate = Json.Text(entity, "release_date");
+        var year = releaseDate.Length >= 4 && int.TryParse(releaseDate[..4], out var parsedYear)
+            ? parsedYear.ToString() : media.Year;
+        var genres = Json.Get(entity, "genres");
+        var category = genres.ValueKind == JsonValueKind.Array
+            ? string.Join(" / ", genres.EnumerateArray().Select(x => x.GetString()).Where(x => !string.IsNullOrWhiteSpace(x)))
+            : media.Category;
+        var cast = Json.Get(entity, "cast");
+        var collectionId = (long)Json.Number(entity, "collection_id");
+        if (collectionId <= 0)
+        {
+            var belongs = Json.Get(entity, "belongs_to_collection");
+            if (belongs.ValueKind == JsonValueKind.Object) collectionId = (long)Json.Number(belongs, "id");
+        }
+        var poster = Image(Json.Text(entity, "poster_path"));
+        var backdrop = Image(Json.Text(entity, "backdrop_path"), "original");
+        var logo = Image(Json.Text(entity, "logo_path"), "w500");
+        var rating = Json.Number(entity, "vote_average");
+        var contentRating = Json.Text(entity, "content_rating");
+        return media with
+        {
+            TmdbId = tmdbId,
+            Title = title.Length > 0 ? title : media.Title,
+            OriginalTitle = originalTitle.Length > 0 ? originalTitle : media.OriginalTitle,
+            Year = year,
+            Description = overview.Length > 0 ? overview : media.Description,
+            Category = category.Length > 0 ? category : media.Category,
+            Artwork = poster.Length > 0 ? poster : media.Artwork,
+            LogoArtwork = logo.Length > 0 ? logo : media.LogoArtwork,
+            BackdropArtwork = backdrop.Length > 0 ? backdrop : media.BackdropArtwork,
+            DetailArtwork = backdrop.Length > 0 ? backdrop : media.DetailArtwork,
+            CommunityRating = rating > 0 ? rating : media.CommunityRating,
+            OfficialRating = contentRating.Length > 0 ? contentRating : media.OfficialRating,
+            Cast = cast.ValueKind == JsonValueKind.Array
+                ? cast.EnumerateArray().Select(x => new DemoPerson(Json.Text(x, "name"), Json.Text(x, "character"), Image(Json.Text(x, "profile_path"), "w185"))).ToArray()
+                : media.Cast,
+            Stills = StillUrls(entity, Image),
+            CollectionId = collectionId > 0 ? collectionId : media.CollectionId
+        };
+    }
+
     public async Task<DemoMedia> Enrich(DemoMedia media, string tenantId, CancellationToken token)
     {
         if (!Settings.Current.Configured || media.Kind is not ("movie" or "series" or "boxSet")) return media;
@@ -485,7 +534,7 @@ internal sealed class TmdbService
         return media with { TmdbId = (long)Json.Number(entity, "id"), Title = Text(media.Title, Json.First(entity, "title", "name")),
             OriginalTitle = Text(media.OriginalTitle, Json.First(entity, "original_title", "original_name")), Description = Text(media.Description, Json.Text(entity, "overview")),
             Category = Text(media.Category, genres.ValueKind == JsonValueKind.Array ? string.Join(" / ", genres.EnumerateArray().Select(x => x.GetString())) : ""),
-            Artwork = Art(media.Artwork, Json.Text(entity, "poster_path")), BackdropArtwork = Art(media.BackdropArtwork, Json.Text(entity, "backdrop_path"), "original"),
+            Artwork = Art(media.Artwork, Json.Text(entity, "poster_path")), LogoArtwork = Art(media.LogoArtwork, Json.Text(entity, "logo_path"), "w500"), BackdropArtwork = Art(media.BackdropArtwork, Json.Text(entity, "backdrop_path"), "original"),
             DetailArtwork = Art(media.DetailArtwork, Json.Text(entity, "backdrop_path"), "original"),
             CommunityRating = media.CommunityRating ?? (Json.Number(entity, "vote_average") > 0 ? Json.Number(entity, "vote_average") : null),
             Cast = media.Cast is { Length: > 0 } ? media.Cast : cast.ValueKind == JsonValueKind.Array ? cast.EnumerateArray().Select(x => new DemoPerson(Json.Text(x, "name"), Json.Text(x, "character"), Image(Json.Text(x, "profile_path"), "w185"))).ToArray() : null,

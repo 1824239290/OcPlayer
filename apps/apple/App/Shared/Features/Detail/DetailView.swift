@@ -24,11 +24,15 @@ extension Color {
 /// （点选中，顶部主按钮开播）。
 struct DetailView: View {
     @Environment(AppModel.self) private var app
+    @Environment(MoviePilotCoordinator.self) private var moviepilot
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.contentLeading) private var contentLeading
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+
+    /// 集成开关（设置页「启用 MoviePilot」，默认开）：决定未入库主按钮显示「MoviePilot 搜索下载」还是不可交互的「未入库」。
+    @AppStorage(SettingsKeys.moviepilotEnabled) private var moviepilotEnabled = true
 
     /// 列表页带来的初版数据（立即可渲染），网络刷新后覆盖。
     let item: MediaItem
@@ -210,15 +214,14 @@ struct DetailView: View {
             server: app.server,
             leadingInset: detailHorizontalInset,
             compact: isPhoneDevice,
-            playLabel: playButtonLabel,
-            playProgress: resumeProgress,
+            primaryAction: primaryAction,
             played: isPlayableMarkedPlayed,
-            canPlay: canPlayCurrent,
             canTogglePlayed: canTogglePlayed,
             isUpdatingPlayed: isUpdatingPlayed,
-            onPlay: playCurrent,
+            onPrimaryAction: performPrimaryAction,
             onTogglePlayed: { Task { await togglePlayed() } },
             onSelectEpisode: { model.selectEpisode($0) },
+            onSelectPlaceholderEpisode: { model.selectPlaceholder($0) },
             onPlayEpisode: { episode in
                 model.selectEpisode(episode)
                 app.play(episode, resumeSeconds: episode.playState?.positionSeconds)
@@ -226,6 +229,11 @@ struct DetailView: View {
             onSelectMovie: { item in
                 guard item.id != model.shown.id else { return }
                 _ = app.replaceDetail(with: item)
+            },
+            onSelectUncollectedMovie: { part in
+                let target = MediaItem.tmdbUncollectedMovie(from: part)
+                guard target.id != model.shown.id else { return }
+                _ = app.replaceDetail(with: target)
             },
             onPlayMovie: { item in
                 if item.id != model.shown.id {
@@ -377,7 +385,7 @@ struct DetailView: View {
             // 而合集是「多部电影的容器」，两者根本不是一回事。实测合集页上它匹配到
             // 的是同名**剧集**（EVA 合集 → 新世纪福音战士 TV 的 01…26 集），
             // 26 个「未看」格子里没有一个能点进合集里的那两部电影——纯粹是噪声。
-            if model.shown.kind != .boxSet {
+            if model.shown.kind != .boxSet, !model.isUncollectedItem {
                 BangumiChapterSection(
                     item: model.shown,
                     selectedSeason: selectedSeason,
@@ -554,13 +562,41 @@ struct DetailView: View {
     }
 
     private var compactPlayButton: some View {
-        Button(action: playCurrent) {
+        let isInteractive: Bool
+        let iconName: String?
+        let titleText: String
+        let progress: Double?
+
+        switch primaryAction {
+        case .play(_, let resume, _):
+            isInteractive = true
+            iconName = "play.fill"
+            titleText = compactPlayButtonTitle
+            progress = resume
+        case .searchMoviePilot:
+            isInteractive = true
+            iconName = "arrow.down.circle"
+            titleText = "MoviePilot 搜索下载"
+            progress = nil
+        case .notInLibrary:
+            isInteractive = false
+            iconName = nil
+            titleText = "未入库"
+            progress = nil
+        case .unavailable:
+            isInteractive = false
+            iconName = "play.fill"
+            titleText = compactPlayButtonTitle
+            progress = nil
+        }
+
+        return Button(action: performPrimaryAction) {
             ZStack(alignment: .leading) {
                 // 主播放按钮使用中性实底与反色文字，保持深浅色可读。
                 Capsule()
                     .fill(AppAccent.solid)
 
-                if let progress = resumeProgress {
+                if let progress {
                     // 半透明反色带标记已播比例，两种外观都可辨。
                     Rectangle()
                         .fill(AppAccent.onSolid.opacity(0.25))
@@ -568,9 +604,11 @@ struct DetailView: View {
                 }
 
                 HStack(spacing: 8) {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 15, weight: .bold))
-                    Text(compactPlayButtonTitle)
+                    if let iconName {
+                        Image(systemName: iconName)
+                            .font(.system(size: 15, weight: .bold))
+                    }
+                    Text(titleText)
                         .font(.body.weight(.semibold))
                         .monospacedDigit()
                         .lineLimit(1)
@@ -583,9 +621,9 @@ struct DetailView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .disabled(!canPlayCurrent)
-        .opacity(canPlayCurrent ? 1 : 0.55)
-        .accessibilityLabel(compactPlayButtonTitle)
+        .disabled(!isInteractive)
+        .opacity(isInteractive ? 1 : 0.55)
+        .accessibilityLabel(titleText)
         .accessibilityValue(resumePlayState.map { "已播放 \(resumeClock($0.positionSeconds))" } ?? "")
     }
 
@@ -652,7 +690,9 @@ struct DetailView: View {
 
     private var compactBannerTitle: some View {
         // 紧凑宽度：艺术字 Logo 或居中文本标题
-        ItemTitleLogoView(item: model.shown, server: app.server, maxHeight: 84, maxWidth: 340, fontSize: 26, centered: true, adaptiveText: true)
+        ItemTitleLogoView(item: model.shown, server: app.server, maxHeight: 84, maxWidth: 340, fontSize: 26, centered: true, adaptiveText: true,
+                          resolvedTarget: model.logoTarget(maxWidth: 680),
+                          displayTitle: model.displayName)
             .frame(maxWidth: .infinity, alignment: .center)
     }
     // MARK: - iOS 宽窗口头部 / 播放钮 / 元数据行
@@ -698,7 +738,9 @@ struct DetailView: View {
     }
 
     private var bannerTitle: some View {
-        ItemTitleLogoView(item: model.shown, server: app.server, maxHeight: 80, maxWidth: 420, fontSize: 28, adaptiveText: true)
+        ItemTitleLogoView(item: model.shown, server: app.server, maxHeight: 80, maxWidth: 420, fontSize: 28, adaptiveText: true,
+                          resolvedTarget: model.logoTarget(maxWidth: 840),
+                          displayTitle: model.displayName)
     }
 
     /// 元数据行：颜色跟随外观——横幅底部渐变与氛围布局都按模式垫
@@ -798,36 +840,70 @@ struct DetailView: View {
     }
 
     private var playButton: some View {
-        Button(action: playCurrent) {
+        let isInteractive: Bool
+        let progress: Double?
+        let labelText: String
+        let iconName: String?
+
+        switch primaryAction {
+        case .play(let label, let resume, _):
+            isInteractive = true
+            progress = resume
+            labelText = label
+            iconName = nil
+        case .searchMoviePilot:
+            isInteractive = true
+            progress = nil
+            labelText = "MoviePilot 搜索下载"
+            iconName = "arrow.down.circle"
+        case .notInLibrary:
+            isInteractive = false
+            progress = nil
+            labelText = "未入库"
+            iconName = nil
+        case .unavailable(let label):
+            isInteractive = false
+            progress = nil
+            labelText = label
+            iconName = nil
+        }
+
+        return Button(action: performPrimaryAction) {
             ZStack(alignment: .leading) {
                 Rectangle()
-                    .fill(.white.opacity(resumeProgress == nil ? 0.78 : 0.34))
-                    if let progress = resumeProgress {
+                    .fill(.white.opacity(progress == nil ? 0.78 : 0.34))
+                if let progress {
                     // 宽度是定死的 `playButtonWidth`，直接乘比例就行，不用 GeometryReader——
                     // 它测出来的就是我们已经知道的那个常量，而 `resumeProgress` 一变
                     // （选中集切换、标记已看）就要多跑一轮布局，横幅上尤其不划算。
-                        Rectangle()
-                            .fill(.white.opacity(0.82))
-                            .frame(width: playButtonWidth * progress)
-                    }
+                    Rectangle()
+                        .fill(.white.opacity(0.82))
+                        .frame(width: playButtonWidth * progress)
+                }
 
-                    Text(playButtonLabel)
+                HStack(spacing: 6) {
+                    if let iconName {
+                        Image(systemName: iconName)
+                            .font(.callout.weight(.semibold))
+                    }
+                    Text(labelText)
                         .font(.callout.weight(.medium))
-                        .foregroundStyle(.black.opacity(0.8))
                         .monospacedDigit()
                         .lineLimit(1)
-                        .frame(maxWidth: .infinity)
                 }
-                .frame(width: playButtonWidth, height: Metrics.bannerActionHeight)
+                .foregroundStyle(.black.opacity(0.8))
+                .frame(maxWidth: .infinity)
+            }
+            .frame(width: playButtonWidth, height: Metrics.bannerActionHeight)
             // Only the outer capsule is rounded. The progress rectangle keeps
             // a full-height vertical boundary like the native resume control.
             .clipShape(Capsule())
             .contentShape(Capsule())
         }
         .modifier(DetailPlayButtonStyle())
-        .disabled(!canPlayCurrent)
-        .opacity(canPlayCurrent ? 1 : 0.55)
-        .accessibilityLabel(resumePlayState == nil ? playButtonLabel : "继续播放")
+        .disabled(!isInteractive)
+        .opacity(isInteractive ? 1 : 0.55)
+        .accessibilityLabel(resumePlayState == nil ? labelText : "继续播放")
         .accessibilityValue(resumePlayState.map { "本集已播放 \(resumeClock($0.positionSeconds))" } ?? "")
     }
 
@@ -868,36 +944,24 @@ struct DetailView: View {
     }
 #endif
 
-    private var playButtonLabel: String {
-        if let playState = resumePlayState {
-            return "继续 \(resumeClock(playState.positionSeconds))"
-        }
-        return "播放"
-    }
-
-    private func resumeClock(_ seconds: Double) -> String {
-        let elapsed = max(Int(seconds), 0)
-        return String(
-            format: "%02d:%02d:%02d",
-            elapsed / 3_600,
-            (elapsed % 3_600) / 60,
-            elapsed % 60
+    private var primaryAction: DetailPrimaryAction {
+        model.primaryAction(
+            moviePilotEnabled: moviepilotEnabled,
+            moviePilotAuthenticated: moviepilot.isAuthenticated
         )
     }
 
-    /// 电影直接播自身；剧集只播当前横向选集中的选中集。
+    private func resumeClock(_ seconds: Double) -> String {
+        DetailViewModel.resumeClock(seconds)
+    }
+
+    /// 电影直接播自身；剧集只播当前横向选集中的选中集（未入库条目 / 占位集恒为 nil）。
     private var playableItem: MediaItem? {
-        switch model.shown.kind {
-        case .series:
-            return selectedEpisode
-        default:
-            return model.shown
-        }
+        model.playableItem
     }
 
     private var selectedEpisode: MediaItem? {
-        guard let selectedID = model.selectedEpisodeID else { return nil }
-        return model.episodes.first { $0.id == selectedID }
+        model.selectedEpisode
     }
 
     private var resumePlayState: MediaItem.PlayState? {
@@ -943,10 +1007,17 @@ struct DetailView: View {
     /// 再读一遍整部剧的总简介没有信息量。该集没有简介（或只有空白）时回退到剧集
     /// 自己的简介，一行都不空着。电影等其他类型直接用条目简介。
     private var bodyOverview: String? {
-        if model.shown.kind == .series, let episode = selectedEpisode,
-           let text = model.displayEpisodeOverview(episode)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !text.isEmpty {
-            return text
+        if model.shown.kind == .series {
+            if let episode = selectedEpisode,
+               let text = model.displayEpisodeOverview(episode)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !text.isEmpty {
+                return text
+            }
+            if let placeholder = model.selectedEpisodePlaceholder,
+               let text = placeholder.overview?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !text.isEmpty {
+                return text
+            }
         }
         guard let text = model.displayOverview?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty
@@ -996,10 +1067,21 @@ struct DetailView: View {
                     edgeReserve: 28,
                     verticalPadding: 10,
                     arrowYOffset: -18,
-                    scrollToID: model.shown.id
+                    scrollToID: model.selectedMovieCollectionEntryID
                 ) { entry in
                     movieCollectionCard(entry)
                 }
+            } else if model.isUncollectedItem {
+                MovieCollectionPlaceholderCard(
+                    title: model.displayName,
+                    year: model.shown.year,
+                    overview: model.displayOverview,
+                    thumbTarget: model.hasBackdrop
+                        ? model.backdropTarget(width: 400)
+                        : model.posterTarget(width: 400),
+                    isSelected: true
+                )
+                .padding(.horizontal, detailHorizontalInset)
             } else {
                 EpisodeSelectCard(
                     episode: model.shown,
@@ -1027,30 +1109,37 @@ struct DetailView: View {
     @ViewBuilder
     private func movieCollectionCard(_ entry: MovieCollectionEntry) -> some View {
         if let item = model.movieCollectionItem(for: entry) {
+            let isSelected = !model.isUncollectedItem && item.id == model.shown.id
             EpisodeSelectCard(
                 episode: item,
                 server: app.server,
                 displayTitle: model.movieCollectionDisplayTitle(for: entry),
                 displayOverview: model.movieCollectionOverview(for: entry),
                 thumbTarget: model.movieCollectionThumbTarget(for: entry, width: 400),
-                isSelected: item.id == model.shown.id,
+                isSelected: isSelected,
                 onSelect: {
-                    guard item.id != model.shown.id else { return }
+                    guard !isSelected else { return }
                     _ = app.replaceDetail(with: item)
                 },
                 onPlay: {
-                    if item.id != model.shown.id {
+                    if !isSelected {
                         _ = app.replaceDetail(with: item)
                     }
                     app.play(item, resumeSeconds: item.playState?.positionSeconds)
                 }
             )
         } else {
+            let isSelected = entry.id == model.selectedMovieCollectionEntryID
             MovieCollectionPlaceholderCard(
                 title: model.movieCollectionDisplayTitle(for: entry),
                 year: entry.part.year,
                 overview: model.movieCollectionOverview(for: entry),
-                thumbTarget: model.movieCollectionThumbTarget(for: entry, width: 400)
+                thumbTarget: model.movieCollectionThumbTarget(for: entry, width: 400),
+                isSelected: isSelected,
+                onSelect: model.canInspectUncollectedItems ? {
+                    guard !isSelected else { return }
+                    _ = app.replaceDetail(with: .tmdbUncollectedMovie(from: entry.part))
+                } : nil
             )
         }
     }
@@ -1164,16 +1253,19 @@ struct DetailView: View {
     /// （不给只有一个选项的下拉），季数据未到时用「选集」兜底。
     @ViewBuilder
     private var seasonSelector: some View {
-        if model.seasons.count > 1 {
+        if model.displaySeasons.count > 1 {
             Menu {
-                ForEach(model.seasons) { season in
+                ForEach(model.displaySeasons) { season in
                     Button {
                         model.selectSeason(season.id)
                     } label: {
+                        let label = season.uncollectedTMDBSeasonNumber != nil
+                            ? "\(season.name)（未入库）"
+                            : season.name
                         if season.id == model.selectedSeasonID {
-                            Label(season.name, systemImage: "checkmark")
+                            Label(label, systemImage: "checkmark")
                         } else {
-                            Text(season.name)
+                            Text(label)
                         }
                     }
                 }
@@ -1192,7 +1284,7 @@ struct DetailView: View {
             .help("切换季")
             .accessibilityLabel("切换季，当前 \(model.selectedSeasonName)")
         } else {
-            Text(model.seasons.isEmpty ? "选集" : model.selectedSeasonName)
+            Text(model.displaySeasons.isEmpty ? "选集" : model.selectedSeasonName)
                 .font(.title3.weight(.bold))
         }
     }
@@ -1328,7 +1420,11 @@ struct DetailView: View {
                 EpisodePlaceholderCard(
                     placeholder: placeholder,
                     // TMDB 剧照优先，没有时用剧集自己的横版图（同首页「继续观看」那条链）。
-                    thumbTarget: model.placeholderThumbTarget(for: placeholder, width: 400)
+                    thumbTarget: model.placeholderThumbTarget(for: placeholder, width: 400),
+                    isSelected: slot.id == model.selectedEpisodeID,
+                    onSelect: model.canInspectUncollectedItems
+                        ? { model.selectPlaceholder(placeholder) }
+                        : nil
                 )
             }
         }
@@ -1480,6 +1576,18 @@ struct DetailView: View {
     }
 
     // MARK: - 动作
+
+    /// 主按钮派发：已入库条目直接开播；未入库条目且已开启 MoviePilot 则前往搜索下载。
+    private func performPrimaryAction() {
+        switch primaryAction {
+        case .play:
+            playCurrent()
+        case .searchMoviePilot(let query):
+            _ = app.openMoviePilotSearch(query)
+        case .notInLibrary, .unavailable:
+            break
+        }
+    }
 
     /// 电影直接播；剧集只播横向选集中的当前选中集。
     private func playCurrent() {

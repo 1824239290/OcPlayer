@@ -46,12 +46,13 @@ internal static class MovieCollectionService
     private static async Task<DemoMedia?> ResolveMemberAsync(TmdbCollectionPart part, DemoMedia current,
         TmdbService tmdb, MediaServer? server, FileLibraryService? files, CancellationToken token)
     {
-        if (current.TmdbId == part.Id) return current;
+        if (!current.IsUncollected && current.TmdbId == part.Id) return current;
         var terms = new[] { part.Title, part.OriginalTitle }
             .Where(title => !string.IsNullOrWhiteSpace(title))
             .Select(title => title.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (current.FileSourceId is { Length: > 0 } sourceId)
+        var activeFileSourceId = current.FileSourceId ?? (current.IsUncollected ? files?.ActiveId : null);
+        if (activeFileSourceId is { Length: > 0 } sourceId)
         {
             if (files is null) return null;
             foreach (var term in terms)

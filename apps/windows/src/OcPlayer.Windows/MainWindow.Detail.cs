@@ -18,6 +18,7 @@ public sealed partial class MainWindow
     private async void OpenDetail(DemoMedia media)
     {
         if (_model.Route is not ("detail" or "detail-info")) _detailOrigin = _model.Route;
+        if (!App.DemoMode && media.IsUncollected) { await OpenUncollectedTmdbMovie(media); return; }
         if (!App.DemoMode && media.FileSourceId is not null) { await OpenFileDetail(media); return; }
         if (!App.DemoMode && media.SourceUri is null && App.Core?.Server is { } server)
         {
@@ -210,6 +211,34 @@ public sealed partial class MainWindow
         });
         await Task.WhenAll(recommendations, enrichment);
         trace.Stage("background-finished");
+    }
+
+    private async Task OpenUncollectedTmdbMovie(DemoMedia media)
+    {
+        ShowInitialDetail(media);
+        if (App.Core is not { } core || !core.Tmdb.Settings.Current.Configured) return;
+        var (token, generation) = BeginLoad();
+        bool Current() => !token.IsCancellationRequested && !_closing && _player is null && generation == _loadGeneration
+            && _model.Route is "detail" or "detail-info" && _model.SelectedMedia.Id == media.Id;
+        try
+        {
+            var enriched = await core.Tmdb.EnrichUncollectedMovie(media, token);
+            if (!Current()) return;
+            UpdateDetail(enriched);
+            if (enriched.CollectionId is not null)
+            {
+                using var collectionBudget = CancellationTokenSource.CreateLinkedTokenSource(token);
+                collectionBudget.CancelAfter(TimeSpan.FromSeconds(6));
+                var withCollection = await AttachMovieCollection(enriched, core.Server, collectionBudget.Token);
+                if (Current() && withCollection.MovieCollection is not null)
+                    UpdateDetail(withCollection);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (Current()) AppDiagnostics.Write("debug", "未入库电影 TMDB 补全失败：" + ex.Message);
+        }
     }
 
     private Task<DemoMedia> AttachMovieCollection(DemoMedia media, MediaServer? server, CancellationToken token)

@@ -131,6 +131,26 @@ internal sealed class PlaybackProgressButton : Button
         if (IsLoaded) UpdateBackgrounds();
     }
 
+    public void SetUncollectedMode(bool canSearchMoviePilot)
+    {
+        _progress = 0;
+        if (canSearchMoviePilot)
+        {
+            Content = "MoviePilot 搜索下载";
+            IsEnabled = true;
+            AutomationProperties.SetName(this, "通过 MoviePilot 搜索资源下载");
+            AutomationProperties.SetHelpText(this, "前往 MoviePilot 搜索本片资源下载");
+        }
+        else
+        {
+            Content = "未入库";
+            IsEnabled = false;
+            AutomationProperties.SetName(this, "未入库");
+            AutomationProperties.SetHelpText(this, "尚未入库，开启 MoviePilot 后可搜索资源下载");
+        }
+        if (IsLoaded) UpdateBackgrounds();
+    }
+
     private static Palette ResolvePalette(ElementTheme theme)
     {
         _ = UiSettings;

@@ -314,7 +314,7 @@ impl<T: ocp_http::HttpTransport> TmdbClient<T> {
             ("include_image_language", image_language_filter(language)),
         ];
         let raw: serde_json::Value = self.get(&path, language, &query).await?;
-        let mut primary = decode_entity(&raw, media_type)?;
+        let mut primary = decode_entity(&raw, media_type, language)?;
         if strict && primary.id != id {
             return Err(TmdbError::Response(
                 "entity response identity mismatch".into(),
@@ -339,7 +339,7 @@ impl<T: ocp_http::HttpTransport> TmdbClient<T> {
                 .get::<serde_json::Value>(&path, "en-US", &fallback_query)
                 .await
             {
-                if let Ok(other) = decode_entity(&raw, media_type) {
+                if let Ok(other) = decode_entity(&raw, media_type, "en-US") {
                     if strict && other.id != id {
                         return Ok(primary);
                     }
@@ -349,6 +349,7 @@ impl<T: ocp_http::HttpTransport> TmdbClient<T> {
                     primary.poster_path = primary.poster_path.or(other.poster_path);
                     primary.textless_poster_path =
                         primary.textless_poster_path.or(other.textless_poster_path);
+                    primary.logo_path = primary.logo_path.or(other.logo_path);
                     primary.backdrop_path = primary.backdrop_path.or(other.backdrop_path);
                     if primary.backdrops.is_empty() && !other.backdrops.is_empty() {
                         primary.backdrops = other.backdrops;
@@ -602,7 +603,72 @@ fn select_backdrops(raw: &Object) -> Vec<String> {
         .collect()
 }
 
-fn decode_entity(raw: &serde_json::Value, media_type: MediaType) -> Result<TmdbEntity, TmdbError> {
+/// Picks the highest-ranked raster ClearLogo from TMDB's appended `images.logos`
+/// list. Skips `.svg` files because raster image decoders (CGImageSource / WinUI)
+/// expect PNG/JPG/WebP. Language preference order: requested primary language ->
+/// English -> language-neutral (`null`) -> any other language; ties break by
+/// vote average, vote count, pixel width, then path.
+fn select_logo(raw: &Object, preferred_language: &str) -> Option<String> {
+    let entries = raw
+        .get("images")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|images| images.get("logos"))
+        .and_then(serde_json::Value::as_array)?;
+    let primary_lang = preferred_language
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let mut seen = std::collections::HashSet::new();
+    let mut candidates: Vec<(u8, f64, i64, i64, String)> = Vec::new();
+    for entry in entries {
+        let Some(entry) = entry.as_object() else {
+            continue;
+        };
+        let Some(path) = text(entry, "file_path").filter(|p| p.starts_with('/')) else {
+            continue;
+        };
+        if path.to_ascii_lowercase().ends_with(".svg") {
+            continue;
+        }
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let lang = entry
+            .get("iso_639_1")
+            .and_then(serde_json::Value::as_str)
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty());
+        let tier: u8 = match lang.as_deref() {
+            Some(code) if !primary_lang.is_empty() && code == primary_lang => 3,
+            Some("en") => 2,
+            None => 1,
+            Some(_) => 0,
+        };
+        candidates.push((
+            tier,
+            number(entry, "vote_average").unwrap_or(0.0),
+            integer(entry, "vote_count").unwrap_or(0),
+            integer(entry, "width").unwrap_or(0),
+            path,
+        ));
+    }
+    candidates.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.total_cmp(&a.1))
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| b.3.cmp(&a.3))
+            .then_with(|| a.4.cmp(&b.4))
+    });
+    candidates.into_iter().next().map(|(_, _, _, _, path)| path)
+}
+
+fn decode_entity(
+    raw: &serde_json::Value,
+    media_type: MediaType,
+    preferred_language: &str,
+) -> Result<TmdbEntity, TmdbError> {
     let raw = object(raw)?;
     let content_rating = raw
         .get("content_ratings")
@@ -636,6 +702,7 @@ fn decode_entity(raw: &serde_json::Value, media_type: MediaType) -> Result<TmdbE
         overview: text(raw, "overview"),
         poster_path: text(raw, "poster_path"),
         textless_poster_path: select_textless_poster(raw),
+        logo_path: select_logo(raw, preferred_language),
         backdrop_path: text(raw, "backdrop_path"),
         backdrops: select_backdrops(raw),
         genres: entries(raw, "genres")
@@ -712,6 +779,8 @@ pub struct TmdbEntity {
     pub poster_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub textless_poster_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo_path: Option<String>,
     pub backdrop_path: Option<String>,
     /// Still paths from `images.backdrops`, pre-ranked. Omitted when empty so
     /// existing wire payloads without stills stay byte-identical.
@@ -939,6 +1008,7 @@ mod tests {
             overview: None,
             poster_path: None,
             textless_poster_path: None,
+            logo_path: None,
             backdrop_path: None,
             backdrops: vec![],
             genres: vec![],
@@ -999,7 +1069,7 @@ mod tests {
                 {"id": 283566, "title": "Part Two", "release_date": "2021-03-08"}
             ]
         });
-        let entity = decode_entity(&raw, MediaType::Collection).unwrap();
+        let entity = decode_entity(&raw, MediaType::Collection, "zh-CN").unwrap();
         assert_eq!(entity.parts.len(), 2);
         assert_eq!(entity.parts[0].id, 75629);
         assert_eq!(entity.parts[0].title.as_deref(), Some("Part One"));
@@ -1009,6 +1079,7 @@ mod tests {
         let movie = decode_entity(
             &serde_json::json!({"id": 1, "title": "Movie"}),
             MediaType::Movie,
+            "zh-CN",
         )
         .unwrap();
         assert!(movie.parts.is_empty());
@@ -1029,10 +1100,40 @@ mod tests {
                 ]
             }
         });
-        let decoded = decode_entity(&raw, MediaType::Movie).unwrap();
+        let decoded = decode_entity(&raw, MediaType::Movie, "zh-CN").unwrap();
         assert_eq!(
             decoded.textless_poster_path.as_deref(),
             Some("/clean-best.jpg")
+        );
+    }
+    #[test]
+    fn selects_best_raster_logo_preferring_requested_language() {
+        let raw = serde_json::json!({
+            "id": 129,
+            "title": "千与千寻",
+            "images": {
+                "logos": [
+                    {"file_path": "/zh-svg.svg", "iso_639_1": "zh", "width": 2000, "vote_average": 9.9, "vote_count": 50},
+                    {"file_path": "/en-top.png", "iso_639_1": "en", "width": 1600, "vote_average": 9.0, "vote_count": 30},
+                    {"file_path": "/neutral.png", "iso_639_1": null, "width": 1200, "vote_average": 8.0, "vote_count": 10},
+                    {"file_path": "/zh-low.png", "iso_639_1": "zh", "width": 800, "vote_average": 5.0, "vote_count": 2},
+                    {"file_path": "/zh-best.png", "iso_639_1": "zh", "width": 1400, "vote_average": 6.5, "vote_count": 5}
+                ]
+            }
+        });
+        assert_eq!(
+            decode_entity(&raw, MediaType::Movie, "zh-CN")
+                .unwrap()
+                .logo_path
+                .as_deref(),
+            Some("/zh-best.png")
+        );
+        assert_eq!(
+            decode_entity(&raw, MediaType::Movie, "ja-JP")
+                .unwrap()
+                .logo_path
+                .as_deref(),
+            Some("/en-top.png")
         );
     }
     #[test]
@@ -1051,7 +1152,7 @@ mod tests {
                 ]
             }
         });
-        let decoded = decode_entity(&raw, MediaType::Movie).unwrap();
+        let decoded = decode_entity(&raw, MediaType::Movie, "zh-CN").unwrap();
         assert_eq!(
             decoded.backdrops,
             vec![
@@ -1065,6 +1166,7 @@ mod tests {
         let none = decode_entity(
             &serde_json::json!({"id": 1, "title": "Movie", "images": {}}),
             MediaType::Movie,
+            "zh-CN",
         )
         .unwrap();
         assert!(none.backdrops.is_empty());

@@ -148,7 +148,9 @@ struct DetailExternalLinksView: View {
     }
 
     /// 手动匹配入口：已配置 key 且该条目**有 movie/tv 端点**（季/集靠父剧推导）。
+    /// 未入库的 TMDB 补全条目本身已指向确切 TMDB 实体，不显示手动匹配入口。
     private var showsMatchButton: Bool {
+        guard !item.isUncollectedTMDBItem else { return false }
         guard item.kind == .movie || item.kind == .series else { return false }
         if app.isFileLibraryActive {
             return app.tmdb.isConfigured && app.fileLibrary.capabilities?.tmdbScraping == true
@@ -281,7 +283,7 @@ struct DetailExternalLinksView: View {
     /// 与 Bangumi 那边不同，这里**不受 Bangumi 开关影响**：TMDB 图标与手动匹配入口
     /// 是独立功能，停用 Bangumi 不该把它们一起藏掉。
     private func resolveTMDbLink() async {
-        guard app.tmdb.isReady, !app.isFileLibraryActive else {
+        guard !item.isUncollectedTMDBItem, app.tmdb.isReady, !app.isFileLibraryActive else {
             tmdbLink = nil
             return
         }

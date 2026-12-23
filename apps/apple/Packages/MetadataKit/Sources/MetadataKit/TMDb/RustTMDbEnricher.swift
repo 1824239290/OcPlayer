@@ -42,7 +42,7 @@ struct RustTMDbEnricher: Sendable {
           airDates = season.episodes.map { TMDbAirDate.parse($0.airDate)?.timeIntervalSince1970 }
         }
         if case .entity(let entity) = cached.payload {
-          stillsSettled = entity.backdropPaths != nil
+          stillsSettled = entity.backdropPaths != nil && entity.logoPaths != nil
         }
       }
       if let season {

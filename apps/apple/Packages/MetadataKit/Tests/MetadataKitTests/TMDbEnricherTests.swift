@@ -120,6 +120,36 @@ final class TMDbEnricherTests: XCTestCase {
         XCTAssertEqual(calls, 1)
     }
 
+    /// 升级前的 TMDB 实体缓存缺 `logoPaths`：即使时间上新鲜也要补拉一次；
+    /// 补拉后 TMDB 没有 logo（`[]`）或已有 logo，都不该再反复回源。
+    func testLegacyEntityWithoutLogoPathsRefetchesOnce() async throws {
+        var calls = 0
+        let enricher = makeEnricher { path in
+            calls += 1
+            if path.hasSuffix("/movie/603") { return (200, Self.movieJSON) }
+            return (404, Data())
+        }
+        let movie = makeItem(id: "m1", kind: .movie, tmdbID: "603")
+        try await store.saveTMDbLink(itemID: movie.id, entityKey: .movie(603),
+                                     source: .providerID, confidence: 1, tenant: tenant)
+        // 有 backdropPaths 但没有 logoPaths：只有缺 logo 这一项触发刷新。
+        // 注意 `TMDbEntity.init` 的 `logoPaths` 默认是 `[]`（新拉取但没有 logo），
+        // 「旧缓存缺字段」必须显式置 nil 才等价于老 JSON 解码结果。
+        var legacy = TMDbEntity(id: 603, mediaType: .movie, title: "旧缓存", backdropPaths: [])
+        legacy.logoPaths = nil
+        try await store.saveTMDbPayload(
+            .entity(legacy),
+            key: .movie(603), language: "zh-CN", lifetime: 3600)
+
+        let didFetch = await enricher.refresh(item: movie, tenant: tenant)
+
+        XCTAssertTrue(didFetch, "旧缓存缺 logoPaths，应回源补一次")
+        XCTAssertEqual(calls, 1)
+        let again = await enricher.refresh(item: movie, tenant: tenant)
+        XCTAssertFalse(again, "补拉过（哪怕没有 logo）不该反复回源")
+        XCTAssertEqual(calls, 1)
+    }
+
     /// 数据过期后应回源。
     func testOverlayRefreshesExpiredData() async throws {
         var calls = 0

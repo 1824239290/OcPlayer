@@ -13,6 +13,27 @@ public sealed record DemoMedia(string Id, string Title, string OriginalTitle, st
     string[]? Stills = null, long? CollectionId = null, string? CollectionTitle = null,
     DemoMovieCollectionEntry[]? MovieCollection = null)
 {
+    public const string UncollectedTmdbMoviePrefix = "tmdb:movie:";
+
+    public bool IsUncollected => Id.StartsWith(UncollectedTmdbMoviePrefix, StringComparison.Ordinal);
+
+    public long? UncollectedTmdbMovieId => IsUncollected
+        && long.TryParse(Id[UncollectedTmdbMoviePrefix.Length..], out var parsed) && parsed > 0 ? parsed : null;
+
+    public static DemoMedia UncollectedMovie(DemoMovieCollectionEntry entry) => new(
+        UncollectedTmdbMoviePrefix + entry.TmdbId,
+        entry.Title, "", entry.Year?.ToString() ?? "", "", entry.Artwork, entry.Overview,
+        Kind: "movie", BackdropArtwork: entry.Artwork, DetailArtwork: entry.Artwork,
+        DurationSeconds: 0, TmdbId: entry.TmdbId);
+
+    public DemoEpisode? SelectedEpisodeItem(int selectedNumber) =>
+        Kind == "series" ? Episodes?.FirstOrDefault(x => x.Number == selectedNumber) : null;
+
+    public bool IsSelectedUncollected(int selectedNumber) => IsUncollected
+        || (Kind == "series" && (SelectedEpisodeItem(selectedNumber) is { Available: false }
+            || (SelectedSeasonId?.StartsWith("tmdb:", StringComparison.Ordinal) == true
+                && Episodes?.Any(x => x.Available) != true)));
+
     public bool IsPlayed => Played ?? Progress >= 100;
 
     public bool SelectedIsPlayed(int selectedNumber) => Kind == "series"
@@ -51,7 +72,8 @@ public sealed record DemoMedia(string Id, string Title, string OriginalTitle, st
             if (number is null && EpisodeLabel is { } label && label.LastIndexOf('E') is var separator && separator >= 0
                 && int.TryParse(label[(separator + 1)..], out var parsed)) number = parsed;
             return Episodes?.FirstOrDefault(x => x.Available && x.Number == number)?.Number
-                ?? Episodes?.FirstOrDefault(x => x.Available)?.Number ?? 1;
+                ?? Episodes?.FirstOrDefault(x => x.Available)?.Number
+                ?? Episodes?.FirstOrDefault()?.Number ?? 1;
         }
     }
     public static string AssetPath(string value) => value.Length == 0 || Uri.IsWellFormedUriString(value, UriKind.Absolute) || Path.IsPathRooted(value)

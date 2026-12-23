@@ -380,6 +380,7 @@ public sealed partial class MainWindow : Window
 
     private async void Play(DemoMedia media)
     {
+        if (media.IsSelectedUncollected(_model.SelectedEpisode)) return;
         if (!App.DemoMode && App.Core is null) { Notify(App.CoreError ?? "播放核心不可用。"); return; }
         var episodeNumber = _model.SelectedEpisode;
         if (!App.DemoMode && media.FileSourceId is not null) { await PrepareFilePlayback(media, episodeNumber); return; }

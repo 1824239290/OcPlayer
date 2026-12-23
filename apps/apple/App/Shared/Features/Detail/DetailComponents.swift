@@ -19,12 +19,14 @@ struct DetailPlayButtonStyle: ViewModifier {
 }
 
 private struct DetailPlayChromeButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .brightness(configuration.isPressed ? -0.06 : 0)
-            .opacity(configuration.isPressed ? 0.92 : 1)
+            .brightness(isEnabled && configuration.isPressed ? -0.06 : 0)
+            .opacity(isEnabled && configuration.isPressed ? 0.92 : 1)
             #if os(macOS)
-            .modifier(PointingHandCursor())
+            .modifier(PointingHandCursor(enabled: isEnabled))
             #endif
     }
 }
@@ -38,18 +40,22 @@ private struct DetailPlayChromeButtonStyle: ButtonStyle {
 /// 直到别处的 push/pop 偶然把栈撞回来。所以 `onDisappear` 也要兜一次，
 /// 并用 `pushed` 标志保证只 pop 自己压进去的那一层。
 private struct PointingHandCursor: ViewModifier {
+    var enabled: Bool = true
     @State private var pushed = false
 
     func body(content: Content) -> some View {
         content
             .onHover { hovering in
-                if hovering {
+                if hovering, enabled {
                     guard !pushed else { return }
                     pushed = true
                     NSCursor.pointingHand.push()
                 } else {
                     pop()
                 }
+            }
+            .onChange(of: enabled) { _, newValue in
+                if !newValue { pop() }
             }
             .onDisappear(perform: pop)
     }
@@ -207,24 +213,49 @@ struct EpisodeSelectCard: View {
 
 /// 选集轨道里的占位卡：库里还没有这一集，但来源（TMDB 季数据 / Bangumi 章节）说它有。
 ///
-/// **刻意不是 Button**：占位没有可播的条目，做成按钮就会出现「点了没反应」或者更糟的
-/// 「点了进播放器然后失败」。所以它只是一个带 `.help` 的静态卡片，无障碍上也不带
-/// `.isButton` trait——VoiceOver 不该给用户一个按不动的「按钮」。
+/// 配置了 TMDB API Key 时传入 `onSelect`，允许点击选中查看 TMDB 补全信息并通过主按钮
+/// 跳转 MoviePilot 搜索下载；未配置时 `onSelect == nil`，保持不可点击的静态占位卡。
 ///
-/// 与 `EpisodeSelectCard` **同宽同高同结构**（图 + 集标 + 两行标题），这不是审美要求而是
-/// 布局要求：横向 ScrollView 里 `LazyHStack` 的高度按已实现的子视图算，两种卡高度不一时，
-/// 矮的那张会定下整条轨道的高度、高出的部分被直接裁掉（实测：日期行被裁成半行）。
-/// 所以日期**画在图里**（左下角），文字块与本地卡严格同构。
+/// 与 `EpisodeSelectCard` **同宽同高同结构**（图 + 集标 + 两行标题），横向 `LazyHStack`
+/// 中两种卡高度严格对齐，日期画在图左下角。
 struct EpisodePlaceholderCard: View {
     let placeholder: EpisodePlaceholder
     /// 已解析好的剧照取图目标：TMDB 的 `still_path` 优先，没有时是**剧集自己的横版图**
     /// （与首页「继续观看」同一条取图链，由 `DetailViewModel.placeholderThumbTarget` 决定）。
     let thumbTarget: (url: URL?, authHeader: String?)
+    var isSelected: Bool = false
+    var onSelect: (() -> Void)? = nil
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
 
     private var cardWidth: CGFloat { Metrics.episodeCardWidth }
     private var thumbHeight: CGFloat { Metrics.episodeThumbHeight }
 
     var body: some View {
+        Group {
+            if let onSelect {
+                Button(action: onSelect) {
+                    cardContent
+                        .hoverLift(active: isSelected || hovering, reduceMotion: reduceMotion)
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering = $0 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(accessibilityLabelText)
+                .accessibilityHint("轻点以查看该集信息")
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            } else {
+                cardContent
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(accessibilityLabelText)
+            }
+        }
+        // 与本地分集卡一致：简介做悬停提示（占位没有简介时说明为什么点不动）。
+        .help(helpText)
+    }
+
+    private var cardContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .topLeading) {
                 RemoteImage(url: thumbTarget.url, authHeader: thumbTarget.authHeader, maxPixelSize: 400)
@@ -259,14 +290,23 @@ struct EpisodePlaceholderCard: View {
             }
             .frame(width: cardWidth, height: thumbHeight)
             .clipShape(.rect(cornerRadius: Metrics.episodeCardRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: Metrics.episodeCardRadius)
+                    .strokeBorder(
+                        isSelected
+                            ? AnyShapeStyle(.tint)
+                            : AnyShapeStyle(Color.primary.opacity(onSelect != nil && hovering ? 0.22 : 0)),
+                        lineWidth: isSelected ? 2.5 : 1
+                    )
+            }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(placeholder.episodeLabel)
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 Text(placeholder.displayTitle)
-                    .font(.footnote)
+                    .font(.footnote.weight(isSelected ? .semibold : .regular))
                     .foregroundStyle(.primary)
                     // 与本地卡同一句：标题恒占两行，两种卡的高度因此严格相等。
                     .lineLimit(2, reservesSpace: true)
@@ -275,10 +315,6 @@ struct EpisodePlaceholderCard: View {
             }
         }
         .frame(width: cardWidth, alignment: .topLeading)
-        // 与本地分集卡一致：简介做悬停提示（占位没有简介时说明为什么点不动）。
-        .help(helpText)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabelText)
     }
 
     private var reasonText: String {
@@ -312,6 +348,7 @@ struct EpisodePlaceholderCard: View {
     private var accessibilityLabelText: String {
         var parts = [placeholder.episodeLabel, placeholder.displayTitle, reasonText]
         if let schedule = scheduleText { parts.append(schedule) }
+        if isSelected { parts.append("已选中") }
         return parts.joined(separator: "，")
     }
 }
@@ -320,20 +357,46 @@ struct EpisodePlaceholderCard: View {
 
 /// 电影详情页「同系列」轨道里的未入库卡：TMDB 合集有这部电影，但当前片库没有。
 ///
-/// 与 `EpisodePlaceholderCard` 同一条底线：**不是 Button**，不响应点击、不带
-/// `.isButton` trait——没有可播条目时不能让用户点进一个播不了的结果。
-/// 标题 / 简介 / 横图都来自 TMDB，用户仍能看见完整系列而不是被静默裁掉。
+/// 配置了 TMDB API Key 时传入 `onSelect`，允许点击查看该片的 TMDB 补全详情；
+/// 未配置时 `onSelect == nil`，保持静态占位卡。
 /// 与 `EpisodeSelectCard` 同宽同高同文字块高度（不显示额外的行，年份压在图上）。
 struct MovieCollectionPlaceholderCard: View {
     let title: String
     let year: Int?
     let overview: String?
     let thumbTarget: (url: URL?, authHeader: String?)
+    var isSelected: Bool = false
+    var onSelect: (() -> Void)? = nil
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
 
     private var cardWidth: CGFloat { Metrics.episodeCardWidth }
     private var thumbHeight: CGFloat { Metrics.episodeThumbHeight }
 
     var body: some View {
+        Group {
+            if let onSelect {
+                Button(action: onSelect) {
+                    cardContent
+                        .hoverLift(active: isSelected || hovering, reduceMotion: reduceMotion)
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering = $0 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(accessibilityLabelText)
+                .accessibilityHint("轻点以查看 TMDB 详情")
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            } else {
+                cardContent
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(accessibilityLabelText)
+            }
+        }
+        .help(helpText)
+    }
+
+    private var cardContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .topLeading) {
                 RemoteImage(url: thumbTarget.url, authHeader: thumbTarget.authHeader, maxPixelSize: 400)
@@ -367,28 +430,36 @@ struct MovieCollectionPlaceholderCard: View {
             }
             .frame(width: cardWidth, height: thumbHeight)
             .clipShape(.rect(cornerRadius: Metrics.episodeCardRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: Metrics.episodeCardRadius)
+                    .strokeBorder(
+                        isSelected
+                            ? AnyShapeStyle(.tint)
+                            : AnyShapeStyle(Color.primary.opacity(onSelect != nil && hovering ? 0.22 : 0)),
+                        lineWidth: isSelected ? 2.5 : 1
+                    )
+            }
 
             Text(title)
-                .font(.footnote)
+                .font(.footnote.weight(isSelected ? .semibold : .regular))
                 .foregroundStyle(.primary)
                 .lineLimit(2, reservesSpace: true)
                 .frame(width: cardWidth, alignment: .leading)
                 .multilineTextAlignment(.leading)
         }
         .frame(width: cardWidth, alignment: .topLeading)
-        .help(helpText)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabelText)
     }
 
     private var helpText: String {
         let text = overview?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return text.isEmpty ? "片库未收录，暂时无法播放" : text
+        if !text.isEmpty { return text }
+        return onSelect == nil ? "片库未收录，暂时无法播放" : "片库未收录，轻点查看 TMDB 详情"
     }
 
     private var accessibilityLabelText: String {
         var parts = [title, "未入库"]
         if let year { parts.append(String(year)) }
+        if isSelected { parts.append("已选中") }
         return parts.joined(separator: "，")
     }
 }

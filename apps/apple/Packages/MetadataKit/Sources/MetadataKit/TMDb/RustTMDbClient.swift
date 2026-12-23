@@ -31,8 +31,11 @@ struct RustTMDbClient: Sendable {
         return TMDbEntity(id: raw.id, mediaType: type,
                           title: type == .movie ? raw.title : raw.name,
                           originalTitle: type == .movie ? raw.original_title : raw.original_name,
+                          releaseDate: type == .movie ? raw.release_date : raw.first_air_date,
                           overview: raw.overview, posterPath: raw.poster_path,
-                          textlessPosterPath: raw.textless_poster_path, backdropPath: raw.backdrop_path,
+                          textlessPosterPath: raw.textless_poster_path,
+                          logoPaths: raw.logo_path.map { [$0] } ?? [],
+                          backdropPath: raw.backdrop_path,
                           backdropPaths: raw.backdrops ?? [],
                           voteAverage: raw.vote_average, genres: raw.genres,
                           cast: raw.cast.map { CastMember(id: $0.id, name: $0.name, character: $0.character, profilePath: $0.profile_path) },
@@ -77,7 +80,7 @@ struct RustTMDbClient: Sendable {
     }
     private struct Entity: Decodable {
         let id: Int
-        let title, original_title, name, original_name, overview, poster_path, textless_poster_path, backdrop_path, original_language, imdb_id, content_rating: String?
+        let title, original_title, name, original_name, release_date, first_air_date, overview, poster_path, textless_poster_path, logo_path, backdrop_path, original_language, imdb_id, content_rating: String?
         let backdrops: [String]?
         let vote_average: Double?
         let collection_id: Int?

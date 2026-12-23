@@ -1,4 +1,5 @@
 import AppDesignKit
+import DiagnosticsKit
 import MoviePilotKit
 import SwiftUI
 
@@ -81,6 +82,15 @@ struct MoviePilotHomeView: View {
     }
 
     var body: some View {
+        // ⚠️ 这两个 `let _` 是**必需的 SwiftUI 依赖登记**，别删：
+        // `appNavigationDestination(isPresented:)` 只把 `$showResource` 这个 Binding
+        // 传进去，body 本身从不读取它的值——`showResource` 变化时 SwiftUI 只会重算
+        // `MacWipeDestinationModifier` 的 body（它读了 Binding），**不会重算本页 body**，
+        // 于是它手里那份 `destination` 闭包一直是旧快照（`resourceMedia == nil`），
+        // `if let resourceMedia` 落到 nil → 呈现一个空视图：点「查资源」后整页空白。
+        // 在 body 里读一下这两个 @State，把依赖登记上，body 随之重算、闭包拿到新值。
+        let _ = resourceMedia
+        let _ = showResource
         Group {
             #if OCPLAYER_SELFTEST
             // 自检通道（Debug-only）：结果卡验收台**必须绕过登录门控**——它的存在意义
@@ -804,9 +814,19 @@ struct MoviePilotHomeView: View {
     private func consumePendingQuery(_ pending: String?) {
         guard let pending else { return }
         app.pendingMoviePilotQuery = nil
-        guard !pending.isEmpty else { return }
-        keyword = pending
-        submittedKeyword = pending
+        let trimmed = pending.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        // 从详情页带词进入时直接切入搜索态，避免与外层蒙版擦除叠放第二层 slide 过渡。
+        var noAnim = Transaction(animation: nil)
+        noAnim.disablesAnimations = true
+        withTransaction(noAnim) {
+            keyword = trimmed
+            submittedKeyword = trimmed
+        }
+        AppDiagnostics.logDebug("MoviePilot 消费待搜关键词", fields: [
+            "queryLength": DiagnosticValue(trimmed.count),
+            "isSearchingMode": DiagnosticValue(isSearchingMode),
+        ])
         search()
     }
 
@@ -837,9 +857,16 @@ struct MoviePilotHomeView: View {
                 // 决定（Douban 条目可能排第一）。这里只调整**展示顺序**，不替用户
                 // 做选择——每张卡仍是服务端返回的完整对象（见 `MoviePilotMediaRanking`）。
                 results = MoviePilotMediaRanking.sortedForDisplay(found)
+                AppDiagnostics.logDebug("MoviePilot 媒体搜索完成", fields: [
+                    "count": DiagnosticValue(results.count),
+                    "isSearchingMode": DiagnosticValue(isSearchingMode),
+                ])
             } catch {
                 guard !Task.isCancelled, generation == searchGeneration else { return }
                 searchError = (error as? MoviePilotError) ?? .generic("\(error)")
+                AppDiagnostics.logWarning("MoviePilot 媒体搜索失败", fields: [
+                    "error": DiagnosticValue(searchError?.userMessage ?? "\(error)"),
+                ])
             }
             if generation == searchGeneration {
                 isSearching = false

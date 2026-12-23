@@ -160,7 +160,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
             var tags = Row(6);
             foreach (var genre in media.Category.Split(" / ", StringSplitOptions.RemoveEmptyEntries))
             {
-                if (media.FileSourceId is not null) { tags.Children.Add(Muted(genre, 12)); continue; }
+                if (media.FileSourceId is not null || media.IsUncollected) { tags.Children.Add(Muted(genre, 12)); continue; }
                 var tag = new Button { Content = genre, Padding = new Thickness(10, 3, 10, 3), FontSize = 12 };
                 tag.Click += (_, _) => navigate("genre:" + genre);
                 tags.Children.Add(tag);
@@ -172,10 +172,31 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         var synopsis = new DetailRegion(); content.Children.Add(synopsis);
         var warning = new DetailRegion(); content.Children.Add(warning);
         var actions = Row(10);
-        var playButton = new PlaybackProgressButton(() => play(media));
-        playButton.SetProgress(media, model.SelectedEpisode, model.DemoMode);
+        bool CanSearchMoviePilot() => model.DemoMode
+            ? model.MoviePilotEnabled
+            : App.Core?.Integrations.MoviePilot is { Enabled: true, AccessToken.Length: > 0 };
+        void UpdatePlayButton(PlaybackProgressButton button, DemoMedia current)
+        {
+            if (current.IsSelectedUncollected(model.SelectedEpisode))
+            {
+                button.SetUncollectedMode(CanSearchMoviePilot() && !string.IsNullOrWhiteSpace(current.Title));
+                return;
+            }
+            button.SetProgress(current, model.SelectedEpisode, model.DemoMode);
+            button.IsEnabled = current.Kind != "boxSet" && (current.Kind != "series" || current.Episodes?.Any(x => x.Available) == true);
+        }
+        var playButton = new PlaybackProgressButton(() =>
+        {
+            if (media.IsSelectedUncollected(model.SelectedEpisode))
+            {
+                if (CanSearchMoviePilot() && !string.IsNullOrWhiteSpace(media.Title))
+                    navigate(model.DemoMode ? "settings:MoviePilot" : "viewing:resources:" + Uri.EscapeDataString(media.Title));
+                return;
+            }
+            play(media);
+        });
+        UpdatePlayButton(playButton, media);
         actions.Children.Add(playButton);
-        playButton.IsEnabled = media.Kind != "boxSet" && (media.Kind != "series" || media.Episodes?.Any(x => x.Available) == true);
         var watched = new ToggleButton { Height = 36 };
         var updatingWatched = false;
         void ToggleMovieWatched(bool isWatched)
@@ -213,6 +234,13 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
 
         void UpdateWatched()
         {
+            if (media.IsUncollected)
+            {
+                watched.Visibility = Visibility.Collapsed;
+                watched.IsEnabled = false;
+                return;
+            }
+            watched.Visibility = Visibility.Visible;
             var episode = media.Kind == "series" ? media.Episodes?.FirstOrDefault(x => x.Available && x.Number == model.SelectedEpisode) : null;
             var isPlayed = media.SelectedIsPlayed(model.SelectedEpisode);
             watched.IsChecked = isPlayed;
@@ -237,7 +265,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
                 return CreateEpisodePicker(media, false, () =>
                 {
                     lower.UpdateKey(PickerKey(media));
-                    playButton.SetProgress(media, model.SelectedEpisode, model.DemoMode);
+                    UpdatePlayButton(playButton, media);
                     UpdateWatched();
                 });
             }
@@ -269,8 +297,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
             });
             lower.Set(PickerKey(media, featureFilm: media.Kind != "series"), Picker);
             updatingWatched = false;
-            playButton.SetProgress(media, model.SelectedEpisode, model.DemoMode);
-            playButton.IsEnabled = media.Kind != "boxSet" && (media.Kind != "series" || media.Episodes?.Any(x => x.Available) == true);
+            UpdatePlayButton(playButton, media);
             UpdateWatched();
         }, media);
         return layout;
@@ -303,7 +330,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
             chapterLoad?.Cancel(); chapterLoad?.Dispose(); chapterLoad = null;
             chapterOwner = current.Id;
             chapterRegion.Visibility = Visibility.Collapsed;
-            if (App.DemoMode || current.Kind != "movie" || current.SourceUri is not null
+            if (App.DemoMode || current.IsUncollected || current.Kind != "movie" || current.SourceUri is not null
                 || current.FileSourceId is not null || App.Core?.Server is not { } server) return;
             var request = new CancellationTokenSource();
             chapterLoad = request;
@@ -451,10 +478,13 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
     public UIElement Settings()=>new DemoSettings(model,pageLayout,navigate,themeChanged).Hub();
     public UIElement SettingsSubpage(string name)=>new DemoSettings(model,pageLayout,navigate,themeChanged).Subpage(name);
 
+    private bool CanInspectUncollected() =>
+        !model.DemoMode && App.Core?.Tmdb.Settings.Current.Configured == true;
+
     private UIElement CreateMoviePicker(DemoMedia media, Action<bool> toggleWatched, bool expanded = false)
     {
         if (media.MovieCollection is { Length: > 1 })
-            return new MovieCollectionRail(media, expanded, open, play);
+            return new MovieCollectionRail(media, expanded, open, play, allowUncollectedSelection: CanInspectUncollected());
         var heading = Text("选集", 14, true);
         heading.TextWrapping = TextWrapping.NoWrap;
         heading.VerticalAlignment = VerticalAlignment.Center;
@@ -462,10 +492,11 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         var artwork = media.StillArtwork.Length > 0 ? media.StillPath
             : media.BackdropArtwork.Length > 0 ? media.Backdrop
             : media.StillPath;
-        var feature = new DemoEpisode(1, media.Title, artwork, true, media.Id, 1,
+        var feature = new DemoEpisode(1, media.Title, artwork, !media.IsUncollected, media.IsUncollected ? null : media.Id, 1,
             media.PlaybackProgress(1, model.DemoMode), media.DurationSeconds, media.IsPlayed, media.Description);
-        return new EpisodePicker(heading, [feature], 1, static _ => { }, _ => play(model.SelectedMedia),
-            (_, isWatched) => toggleWatched(isWatched), expanded: expanded, featureFilm: true);
+        return new EpisodePicker(heading, [feature], 1, static _ => { }, _ => { if (!media.IsUncollected) play(model.SelectedMedia); },
+            (_, isWatched) => { if (!media.IsUncollected) toggleWatched(isWatched); }, expanded: expanded, featureFilm: true,
+            allowUnavailableSelection: media.IsUncollected);
     }
 
     private UIElement CreateEpisodePicker(DemoMedia media, bool expanded, Action? changed = null)
@@ -505,16 +536,18 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         var chunkIndex = Math.Max(0, Array.FindIndex(ordered, x => x.Number == model.SelectedEpisode)) / 30;
         void RenderChunk(int index)
         {
+        var allowUnavailable = CanInspectUncollected();
         host.Content = new EpisodePicker(controls, ordered.Skip(index * 30).Take(30).ToArray(), model.SelectedEpisode,
             episode => { model.SelectedEpisode = episode.Number; changed?.Invoke(); },
-            episode => { model.SelectedEpisode = episode.Number; play(model.SelectedMedia); },
+            episode => { if (!episode.Available) return; model.SelectedEpisode = episode.Number; play(model.SelectedMedia); },
             (episode, watched) =>
             {
+                if (!episode.Available) return;
                 if (!model.DemoMode && markEpisodeWatched is not null) { markEpisodeWatched(model.SelectedMedia, episode, watched); return; }
                 model.SelectedMedia = model.SelectedMedia with { Episodes = model.SelectedMedia.Episodes?.Select(x =>
                     x.Number == episode.Number ? x with { Progress = watched ? 100 : 0, Played = watched } : x).ToArray() };
                 navigate(model.Route);
-            }, expanded);
+            }, expanded, allowUnavailableSelection: allowUnavailable);
         }
         if (ordered.Length > 30)
         {

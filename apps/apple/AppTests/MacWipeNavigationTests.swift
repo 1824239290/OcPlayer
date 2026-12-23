@@ -1,4 +1,8 @@
 import AppDesignKit
+import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 @testable import OcPlayer
 import XCTest
 
@@ -132,5 +136,82 @@ final class MacWipeNavigationTests: XCTestCase {
         MacHasPresentedDestinationKey.reduce(value: &reduced) { false }
         XCTAssertTrue(reduced, "多个兄弟/嵌套呈现点合并时，任一展开都必须保持 true")
     }
+
+    @MainActor
+    func testCrossSectionPushRendersIncomingDestinationVisible() async {
+        let state = CrossSectionTestState()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let hosting = NSHostingView(rootView: CrossSectionTestView(state: state))
+        hosting.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        window.contentView = hosting
+        window.orderFront(nil)
+        hosting.layoutSubtreeIfNeeded()
+
+        try? await Task.sleep(for: .milliseconds(100))
+
+        var noAnim = Transaction(animation: nil)
+        noAnim.disablesAnimations = true
+        withTransaction(noAnim) {
+            state.section = .my
+            state.path = []
+            state.path = [.moviepilot]
+        }
+
+        try? await Task.sleep(for: .milliseconds(700))
+        hosting.layoutSubtreeIfNeeded()
+
+        guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
+            XCTFail("Failed to capture bitmap")
+            window.orderOut(nil)
+            window.contentView = nil
+            return
+        }
+        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        let centerColor = rep.colorAt(x: 200, y: 150)?.usingColorSpace(.sRGB)
+        XCTAssertNotNil(centerColor)
+        if let c = centerColor {
+            XCTAssertGreaterThan(c.greenComponent, 0.5, "跨分区跳转后目标页应完全可见，实际颜色为 \(c)")
+            XCTAssertLessThan(c.redComponent, 0.45, "跨分区跳转后不应残留旧详情页，实际颜色为 \(c)")
+            XCTAssertLessThan(c.blueComponent, 0.45, "跨分区跳转后不应露底到新分区根页，实际颜色为 \(c)")
+        }
+        window.orderOut(nil)
+        window.contentView = nil
+    }
     #endif
 }
+
+#if os(macOS)
+private enum CrossSectionTestSection: Equatable { case home, my }
+private enum CrossSectionTestRoute: Equatable { case detail, moviepilot }
+
+@MainActor
+@Observable
+private final class CrossSectionTestState {
+    var section: CrossSectionTestSection = .home
+    var path: [CrossSectionTestRoute] = [.detail]
+}
+
+private struct CrossSectionTestView: View {
+    var state: CrossSectionTestState
+    var body: some View {
+        MacWipeNavigationStack(path: state.path, section: state.section) { section in
+            switch section {
+            case .home: Color.yellow
+            case .my: Color.blue
+            }
+        } destination: { route in
+            switch route {
+            case .detail: Color.red
+            case .moviepilot: Color.green
+            }
+        }
+        .frame(width: 400, height: 300)
+    }
+}
+#endif
