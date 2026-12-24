@@ -20,11 +20,14 @@ public sealed record DemoMedia(string Id, string Title, string OriginalTitle, st
     public long? UncollectedTmdbMovieId => IsUncollected
         && long.TryParse(Id[UncollectedTmdbMoviePrefix.Length..], out var parsed) && parsed > 0 ? parsed : null;
 
-    public static DemoMedia UncollectedMovie(DemoMovieCollectionEntry entry) => new(
+    public static DemoMedia UncollectedMovie(DemoMovieCollectionEntry entry, DemoMedia? collectionContext = null) => new(
         UncollectedTmdbMoviePrefix + entry.TmdbId,
         entry.Title, "", entry.Year?.ToString() ?? "", "", entry.Artwork, entry.Overview,
         Kind: "movie", BackdropArtwork: entry.Artwork, DetailArtwork: entry.Artwork,
-        DurationSeconds: 0, TmdbId: entry.TmdbId);
+        DurationSeconds: 0, CommunityRating: entry.Rating > 0 ? entry.Rating : null, TmdbId: entry.TmdbId,
+        CollectionId: collectionContext?.CollectionId,
+        CollectionTitle: collectionContext?.CollectionTitle,
+        MovieCollection: collectionContext?.MovieCollection);
 
     public DemoEpisode? SelectedEpisodeItem(int selectedNumber) =>
         Kind == "series" ? Episodes?.FirstOrDefault(x => x.Number == selectedNumber) : null;
@@ -91,7 +94,7 @@ public sealed record DemoMedia(string Id, string Title, string OriginalTitle, st
 
 /// <summary>电影详情页「同系列电影」轨道的一项；<see cref="Item"/> 为空表示片库未入库占位。</summary>
 public sealed record DemoMovieCollectionEntry(long TmdbId, string Title, string Overview, int? Year,
-    string Artwork, DemoMedia? Item);
+    string Artwork, DemoMedia? Item, double Rating = 0);
 
 public sealed record TmdbCollectionPart(long Id, string Title, string OriginalTitle, string Overview,
     string PosterPath, string BackdropPath, string ReleaseDate, double VoteAverage)

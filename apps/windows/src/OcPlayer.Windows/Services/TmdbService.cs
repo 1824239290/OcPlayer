@@ -7,8 +7,13 @@ namespace OcPlayer.Windows.Services;
 internal sealed record TmdbPreferences(string ApiKey = "", string Language = "zh-CN", bool PreferText = true,
     bool ReplaceImages = false, bool ShowMissingEpisodes = true, bool UseMirror = false, string ApiMirror = "", string ImageMirror = "")
 {
+    public const string OfficialApiBase = "https://api.tmdb.org/3";
+    public const string LegacyOfficialApiBase = "https://api.themoviedb.org/3";
     public bool Configured => !string.IsNullOrWhiteSpace(ApiKey);
-    public string ApiBase => UseMirror && ApiMirror.Length > 0 ? Normalize(ApiMirror, false) : "https://api.themoviedb.org/3";
+    public bool UsesOfficialApi => !(UseMirror && ApiMirror.Length > 0);
+    // api.themoviedb.org is DNS-poisoned on some networks while the official
+    // api.tmdb.org alias stays reachable. Call() keeps the old host as fallback.
+    public string ApiBase => UsesOfficialApi ? OfficialApiBase : Normalize(ApiMirror, false);
     public string ImageBase => UseMirror && ImageMirror.Length > 0 ? Normalize(ImageMirror, true) : "https://image.tmdb.org/t/p";
     public TmdbPreferences Validated()
     {
@@ -194,6 +199,13 @@ internal sealed class TmdbService
         var node = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(args))!.AsObject();
         node["apiKey"] = p.ApiKey; node["apiBase"] = p.ApiBase; node["language"] = languageOverride ?? (p.Language == "en" ? "en-US" : p.Language);
         var response = await _core.CallJSONAsync(method, node.ToJsonString(), token).ConfigureAwait(false); token.ThrowIfCancellationRequested();
+        if (!response.Ok && p.UsesOfficialApi)
+        {
+            node["apiBase"] = TmdbPreferences.LegacyOfficialApiBase;
+            var fallback = await _core.CallJSONAsync(method, node.ToJsonString(), token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (fallback.Ok) return fallback.Data.Clone();
+        }
         if (!response.Ok) throw new InvalidOperationException($"TMDB 请求失败（{response.Code}），请检查凭据、镜像与网络。");
         return response.Data.Clone();
     }

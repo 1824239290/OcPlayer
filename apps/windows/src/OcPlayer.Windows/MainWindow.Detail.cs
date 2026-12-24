@@ -220,25 +220,61 @@ public sealed partial class MainWindow
         var (token, generation) = BeginLoad();
         bool Current() => !token.IsCancellationRequested && !_closing && _player is null && generation == _loadGeneration
             && _model.Route is "detail" or "detail-info" && _model.SelectedMedia.Id == media.Id;
+
+        // The clicked rail already carries the collection snapshot. Refresh it
+        // immediately instead of waiting for movie/{id}: a slow, blocked or
+        // failed TMDB request must not hide the in-library members (which are
+        // also the way back to the other movies in the series).
+        async Task<bool> PublishCollectionAsync(DemoMedia source)
+        {
+            if (source.CollectionId is null) return false;
+            try
+            {
+                using var collectionBudget = CancellationTokenSource.CreateLinkedTokenSource(token);
+                collectionBudget.CancelAfter(TimeSpan.FromSeconds(8));
+                var withCollection = await AttachMovieCollection(source, core.Server, collectionBudget.Token);
+                if (!Current() || withCollection.MovieCollection is not { Length: > 0 } entries) return false;
+                UpdateDetail(_model.SelectedMedia with
+                {
+                    CollectionId = withCollection.CollectionId ?? _model.SelectedMedia.CollectionId,
+                    CollectionTitle = string.IsNullOrWhiteSpace(withCollection.CollectionTitle)
+                        ? _model.SelectedMedia.CollectionTitle : withCollection.CollectionTitle,
+                    MovieCollection = entries
+                });
+                return true;
+            }
+            catch (OperationCanceledException) { return false; }
+            catch (Exception ex)
+            {
+                if (Current()) AppDiagnostics.Write("debug", "同系列电影加载失败：" + ex.Message);
+                return false;
+            }
+        }
+
+        var collectionTask = PublishCollectionAsync(media);
         try
         {
             var enriched = await core.Tmdb.EnrichUncollectedMovie(media, token);
             if (!Current()) return;
-            UpdateDetail(enriched);
-            if (enriched.CollectionId is not null)
+            var latest = _model.SelectedMedia;
+            // Keep a collection rail that resolved while the movie metadata was
+            // still loading (or came from the clicked rail snapshot).
+            UpdateDetail(enriched with
             {
-                using var collectionBudget = CancellationTokenSource.CreateLinkedTokenSource(token);
-                collectionBudget.CancelAfter(TimeSpan.FromSeconds(6));
-                var withCollection = await AttachMovieCollection(enriched, core.Server, collectionBudget.Token);
-                if (Current() && withCollection.MovieCollection is not null)
-                    UpdateDetail(withCollection);
-            }
+                CollectionId = enriched.CollectionId ?? latest.CollectionId,
+                CollectionTitle = latest.MovieCollection is { Length: > 0 } && !string.IsNullOrWhiteSpace(latest.CollectionTitle)
+                    ? latest.CollectionTitle : enriched.CollectionTitle ?? latest.CollectionTitle,
+                MovieCollection = latest.MovieCollection is { Length: > 0 } ? latest.MovieCollection : enriched.MovieCollection
+            });
+            if (enriched.CollectionId is not null && enriched.CollectionId != media.CollectionId)
+                await PublishCollectionAsync(enriched);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             if (Current()) AppDiagnostics.Write("debug", "未入库电影 TMDB 补全失败：" + ex.Message);
         }
+        await collectionTask;
     }
 
     private Task<DemoMedia> AttachMovieCollection(DemoMedia media, MediaServer? server, CancellationToken token)

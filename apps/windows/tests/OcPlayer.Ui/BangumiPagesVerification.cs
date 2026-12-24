@@ -134,7 +134,7 @@ internal sealed partial class ViewingPageVerification
             Select((MenuFlyout)Menu("Bangumi 收藏状态 1").Flyout, "想看"); await Wait(() => (int)Menu("Bangumi 收藏状态 1").Tag == 1, "Subject collection selection did not persist");
             Invoke(Named("刷新 Bangumi 详情与章节")); await Wait(() => (int)Menu("Bangumi 我的评分 1").Tag == 0 && (int)Menu("Bangumi 收藏状态 1").Tag == 1, "Refresh reset the saved collection or withdrawn score");
             Select((MenuFlyout)Chapter(1, 7).ContextFlyout, "看到此集"); await Wait(() => TryChapter(1, 7) is { } button && AutomationProperties.GetName(button).EndsWith("看过"), "Subject batch chapter action did not refresh");
-            Invoke(Named("MoviePilot 下载 Bangumi 条目 1")); if (!routes.Last().StartsWith("viewing:resources:")) throw new Exception("Subject MoviePilot download route is missing");
+            Invoke(Named("MoviePilot 下载 Bangumi 条目 1")); if (!routes.Last().StartsWith("viewing:moviepilot:")) throw new Exception("Subject MoviePilot download route is missing");
             assertions.Add("Subject reflects fetched collection and score; rating withdrawal, collection changes, refresh, chapter context actions and MoviePilot navigation work");
             await Themes(detail, "bangumi-subject");
             detail.ChangeView(null, detail.ScrollableHeight, null, true); await Task.Delay(120); var offset = detail.VerticalOffset;
