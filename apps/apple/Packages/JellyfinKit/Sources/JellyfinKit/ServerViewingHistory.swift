@@ -81,11 +81,18 @@ public enum ServerViewingHistoryError: LocalizedError {
 /// Actor-owned I/O and atomic publication: a cancelled/partial scan cannot erase the archive.
 public actor ServerViewingHistoryStore {
     public static let shared = ServerViewingHistoryStore()
+    /// 观看记录本地保留上限（180 天，覆盖 15 周热力图与近半年按月统计，避免无限膨胀）。
+    public static let retentionDays = 180
     private let directory: URL
     private var generations: [String: UInt64] = [:]
 
     public init(directory: URL = OcPlayerStorage.directory("ViewingHistory")) {
         self.directory = directory
+    }
+
+    public static func retentionCutoff(now: Date = Date(), calendar: Calendar = .current) -> Date {
+        let today = calendar.startOfDay(for: now)
+        return calendar.date(byAdding: .day, value: -(retentionDays - 1), to: today) ?? today
     }
 
     public func read(sourceID: String, now: Date = Date(), calendar: Calendar = .current) throws -> ServerViewingHistory {
@@ -95,8 +102,13 @@ public actor ServerViewingHistoryStore {
             let start = calendar.date(byAdding: .day, value: -29, to: today) ?? today
             return ServerViewingHistory(sourceID: sourceID, recordedFrom: start)
         }
-        let result = try JSONDecoder().decode(ServerViewingHistory.self, from: Data(contentsOf: url))
+        var result = try JSONDecoder().decode(ServerViewingHistory.self, from: Data(contentsOf: url))
         guard result.version == 1, result.sourceID == sourceID else { throw ServerViewingHistoryError.invalidArchive }
+        let cutoff = Self.retentionCutoff(now: now, calendar: calendar)
+        if result.recordedFrom < cutoff {
+            result.recordedFrom = cutoff
+        }
+        result.records.removeAll { $0.watchedAt < cutoff }
         return result
     }
 
@@ -118,6 +130,10 @@ public actor ServerViewingHistoryStore {
         generations[sourceID, default: 0] &+= 1
         let generation = generations[sourceID]!
         var archive = try read(sourceID: sourceID, now: now, calendar: calendar)
+        let cutoff = Self.retentionCutoff(now: now, calendar: calendar)
+        if archive.recordedFrom < cutoff {
+            archive.recordedFrom = cutoff
+        }
         var records: [String: ServerViewingRecord] = [:]
         var undated = 0
         var start = 0

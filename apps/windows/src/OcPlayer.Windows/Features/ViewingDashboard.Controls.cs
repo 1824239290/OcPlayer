@@ -139,19 +139,41 @@ internal sealed partial class IntegrationPages
     }
     private UIElement DashboardHistoryRow(Page page, ViewingRecord record)
     {
-        var text = Stack(3); text.Children.Add(DashboardLabel(record.Media.SeriesTitle ?? record.Media.Title, 12, true));
+        var text = Stack(3);
+        var titleRow = Row(6);
+        var titleText = DashboardLabel(record.Media.SeriesTitle ?? record.Media.Title, 12, true);
+        if (record.IsDeleted) titleText.Opacity = .6;
+        titleRow.Children.Add(titleText);
+        if (record.IsDeleted)
+        {
+            titleRow.Children.Add(new Border
+            {
+                Background = DashboardNeutral(40),
+                CornerRadius = new CornerRadius(999),
+                Padding = new Thickness(6, 1, 6, 1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = DashboardMuted("已删除", 10)
+            });
+        }
+        text.Children.Add(titleRow);
         if (record.Media.SeriesTitle is { Length: > 0 }) text.Children.Add(DashboardLabel(record.Media.Title + " · " + record.Media.EpisodeLabel, 10));
         text.Children.Add(DashboardMuted(record.WatchedAt.LocalDateTime.ToString("M/d HH:mm"), 10));
         var end = Row(8); end.VerticalAlignment = VerticalAlignment.Center; end.Children.Add(DashboardMuted($"{(record.ActualSeconds.HasValue ? "实播" : "估算")} {record.Seconds / 3600:0.#} 小时", 10));
-        end.Children.Add(new FontIcon { Glyph = "\uE76C", FontSize = 9, Opacity = .4 });
+        if (!record.IsDeleted) end.Children.Add(new FontIcon { Glyph = "\uE76C", FontSize = 9, Opacity = .4 });
         var picture = DashboardArtwork(record.Media.Artwork, 36, 52);
+        if (record.IsDeleted) picture.Opacity = .55;
         picture.Loaded += async (_, _) =>
         {
+            if (record.IsDeleted) return;
             try
             {
                 var artwork = record.Source == "local" ? App.Core?.LocalMedia.FirstOrDefault(x => x.Id == record.Media.Id)?.Artwork ?? "" : record.Media.Artwork;
                 if (record.Media.FileSourceId is not null && App.Core is { } fileCore)
-                    artwork = (await fileCore.FileLibrary.Detail(record.Media, page.Token)).Artwork;
+                {
+                    var detail = await fileCore.FileLibrary.Detail(record.Media, page.Token);
+                    if (!detail.Playable) fileCore.ViewingHistory.MarkDeleted(record.Source, record.Media.Id);
+                    artwork = detail.Artwork;
+                }
                 if (record.Source != "local" && App.Core?.Server is { } server && record.Source == ViewingHistory.Source(server))
                 {
                     var media = record.Media.Kind is "episode" or "season" ? record.Media : server.Project(await server.Request("browse.detail", new { itemId = record.Media.Id }, page.Token));
@@ -163,10 +185,11 @@ internal sealed partial class IntegrationPages
         };
         var button = DashboardRow(DashboardRowContent(picture, text, end), () =>
         {
+            if (record.IsDeleted) return;
             if (record.Source == "local") { if (App.Core?.LocalMedia.FirstOrDefault(x => x.Id == record.Media.Id) is { } local) open(local); }
             else open(record.Media);
-        }, "观看记录：" + (record.Media.SeriesTitle ?? record.Media.Title));
-        button.IsEnabled = record.Source != "local" || App.Core?.LocalMedia.Any(x => x.Id == record.Media.Id) == true; return button;
+        }, "观看记录：" + (record.Media.SeriesTitle ?? record.Media.Title) + (record.IsDeleted ? "（已删除）" : ""));
+        button.IsEnabled = !record.IsDeleted && (record.Source != "local" || App.Core?.LocalMedia.Any(x => x.Id == record.Media.Id) == true); return button;
     }
     private UIElement DashboardSubscription(JsonElement item)
     {

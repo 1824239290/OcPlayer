@@ -9,6 +9,7 @@ struct MyViewingEntry: Equatable, Identifiable {
     var actualSeconds: Double?
     var isCompleted: Bool
     var isLocalFile = false
+    var isDeleted = false
     var estimatedSeconds: Double? {
         guard actualSeconds == nil, let seconds = item.runtimeSeconds, seconds.isFinite, seconds > 0 else { return nil }
         return seconds
@@ -29,6 +30,7 @@ struct MyViewingEntry: Equatable, Identifiable {
         actualSeconds = record.seconds
         isCompleted = completed
         isLocalFile = record.sourceID == AppPlaybackHistoryStore.localSourceID
+        isDeleted = record.isDeleted
     }
 }
 
@@ -133,6 +135,7 @@ struct MyViewingStatistics {
             var entry = MyViewingEntry(latest, completed: completed.contains(key) || isFileCompleted)
             entry.id = "app:\(key.source):\(key.item):\(key.day.timeIntervalSince1970)"
             entry.actualSeconds = totalSeconds
+            entry.isDeleted = sessions.contains(where: \.isDeleted)
             // Server parent enrichment may supply the genre missing from a playback DTO.
             if entry.item.genres.isEmpty,
                let serverRecord = history.records.first(where: { $0.item.id == latest.item.id && latest.sourceID == history.sourceID }) {

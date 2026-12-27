@@ -3,7 +3,7 @@ using OcPlayer.Windows.Preview;
 
 namespace OcPlayer.Windows.Services;
 
-internal sealed record ViewingRecord(string Id, string Source, DemoMedia Media, DateTimeOffset WatchedAt, double? ActualSeconds, bool Completed)
+internal sealed record ViewingRecord(string Id, string Source, DemoMedia Media, DateTimeOffset WatchedAt, double? ActualSeconds, bool Completed, bool IsDeleted = false)
 {
     public double Seconds => ActualSeconds ?? Math.Max(0, Media.DurationSeconds);
 }
@@ -13,6 +13,8 @@ internal sealed record ViewingArchive(string Source, DateTimeOffset RecordedFrom
 /// Playback progress remains owned by Core; these records measure wall time, not position.
 internal sealed class ViewingHistory(string directory)
 {
+    /// 观看记录本地保留上限（180 天，与 Apple 端同口径），避免历史无限膨胀。
+    public const int RetentionDays = 180;
     public event Action? Changed;
     private readonly string _directory = Path.Combine(directory, "ViewingHistory");
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _generations = new();
@@ -22,16 +24,32 @@ internal sealed class ViewingHistory(string directory)
     private readonly Dictionary<(string Source, bool Actual), long> _versions = [];
     private Task _writeQueue = Task.CompletedTask;
     public static string Source(MediaServer? server) => server is null ? "local" : $"{server.Profile.Kind}:{server.Profile.ResolvedServerId ?? server.Profile.Id}:{server.Profile.UserId}";
+    internal static DateTimeOffset RetentionCutoff(DateTimeOffset now) => new(DateTime.SpecifyKind(now.LocalDateTime.Date.AddDays(-(RetentionDays - 1)), DateTimeKind.Local));
+    private static ViewingArchive PruneExpired(ViewingArchive archive, DateTimeOffset now)
+    {
+        var cutoff = RetentionCutoff(now);
+        var recordedFrom = archive.RecordedFrom < cutoff ? cutoff : archive.RecordedFrom;
+        var active = archive.Records.Where(x => x.WatchedAt >= cutoff).ToArray();
+        return active.Length == archive.Records.Length && recordedFrom == archive.RecordedFrom
+            ? archive
+            : archive with { RecordedFrom = recordedFrom, Records = active };
+    }
     private string PathFor(string source, bool actual) => Path.Combine(_directory,
         (actual ? "app-" : "server-") + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(source))) + ".json");
     public ViewingArchive Read(string source, bool actual = false)
     {
         var key = (source, actual);
+        var now = DateTimeOffset.Now;
         lock (_gate)
         {
-            if (_cache.TryGetValue(key, out var cached)) return cached;
+            if (_cache.TryGetValue(key, out var cached))
+            {
+                var pruned = PruneExpired(cached, now);
+                if (!ReferenceEquals(pruned, cached)) _cache[key] = pruned;
+                return pruned;
+            }
             var path = PathFor(source, actual);
-            var archive = ReadFromDisk(path, source);
+            var archive = PruneExpired(ReadFromDisk(path, source), now);
             _cache[key] = archive;
             return archive;
         }
@@ -138,11 +156,14 @@ internal sealed class ViewingHistory(string directory)
                 _cache[key] = archive;
             }
             var sanitizedRecord = record with { Media = Sanitize(record.Media) };
-            var records = archive.Records.ToList();
+            var cutoff = RetentionCutoff(DateTimeOffset.Now);
+            if (sanitizedRecord.WatchedAt < cutoff) return null;
+            var records = archive.Records.Where(x => x.WatchedAt >= cutoff).ToList();
             var index = records.FindIndex(x => x.Id == sanitizedRecord.Id);
             if (index >= 0) { if (records[index].ActualSeconds > sanitizedRecord.ActualSeconds) return null; records[index] = sanitizedRecord; }
             else records.Add(sanitizedRecord);
-            var sanitized = archive with { Records = records.OrderByDescending(x => x.WatchedAt).ToArray() };
+            var recordedFrom = archive.RecordedFrom < cutoff ? cutoff : archive.RecordedFrom;
+            var sanitized = archive with { RecordedFrom = recordedFrom, Records = records.OrderByDescending(x => x.WatchedAt).ToArray() };
             _cache[key] = sanitized;
             var version = _versions.GetValueOrDefault(key) + 1;
             _versions[key] = version;
@@ -167,6 +188,20 @@ internal sealed class ViewingHistory(string directory)
                 catch { /* Periodic persistence is best-effort; final flush writes synchronously. */ }
             }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         }
+    }
+    public bool MarkDeleted(string source, string itemId)
+    {
+        if (string.IsNullOrEmpty(itemId)) return false;
+        var archive = Read(source, true);
+        var changed = false;
+        var updated = archive.Records.Select(x =>
+        {
+            if (x.IsDeleted || (x.Media.Id != itemId && x.Media.SeriesId != itemId)) return x;
+            changed = true;
+            return x with { IsDeleted = true };
+        }).ToArray();
+        if (changed) Write(archive with { Records = updated }, true);
+        return changed;
     }
     public void RemoveFileItems(string source, IReadOnlySet<string>? itemIds = null)
     {
@@ -209,6 +244,7 @@ internal sealed class ViewingHistory(string directory)
             var latest = group.MaxBy(x => x.WatchedAt)!;
             var metadata = metadataByKey.GetValueOrDefault((latest.Source, latest.Media.Id));
             completed[group.Key] = latest with { ActualSeconds = group.Sum(x => x.ActualSeconds), Completed = completed.ContainsKey(group.Key),
+                IsDeleted = group.Any(x => x.IsDeleted),
                 Media = string.IsNullOrWhiteSpace(latest.Media.Category) && metadata is not null ? latest.Media with { Category = metadata.Category } : latest.Media };
         }
         return completed.Values.OrderByDescending(x => x.WatchedAt).ToArray();
