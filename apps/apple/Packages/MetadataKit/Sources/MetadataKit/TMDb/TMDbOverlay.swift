@@ -51,7 +51,20 @@ public struct TMDbOverlay: Sendable, Equatable {
     ///
     /// 一次请求就带回整季（见 `TMDbClient.season`），所以这里是现成的——
     /// 分集卡片能用上每集的**标题**与**简介**，正好补服务端那种「第 9 集」的占位名。
-    public var episodes: [EpisodeEntry]
+    public var episodes: [EpisodeEntry] {
+        didSet {
+            episodesByNumber = Self.indexEpisodes(episodes)
+            cachedEpisodeCandidates = Self.makeEpisodeCandidates(episodes)
+        }
+    }
+
+    /// 集号 → 分集数据的 O(1) 索引（首次出现优先，与原 `episodes.first { ... }` 语义一致）。
+    /// 长番一季 200–1000 集时，选集视图每帧会按集号查标题/简介/剧照；无索引会导致 O(N×M) 扫描。
+    private var episodesByNumber: [Int: EpisodeEntry]
+
+    /// 预构建的占位候选缓存：构造 `TMDbOverlay` 时（通常在 `TMDbEnricher` 后台 actor）一次算完，
+    /// 避免 `@MainActor` 每次 `rebuildEpisodeSlots()` 重扫整季并重复解析 `airDate`。
+    internal var cachedEpisodeCandidates: [EpisodeCandidate]
 
     /// 数据抓取时间（文案「数据更新于 X 前」用）。
     public var fetchedAt: Date
@@ -111,6 +124,8 @@ public struct TMDbOverlay: Sendable, Equatable {
         self.backdropPaths = backdropPaths
         self.logoPath = logoPath
         self.episodes = episodes
+        self.episodesByNumber = Self.indexEpisodes(episodes)
+        self.cachedEpisodeCandidates = Self.makeEpisodeCandidates(episodes)
         self.fetchedAt = fetchedAt
         self.isExpired = isExpired
         self.collectionID = collectionID
@@ -147,6 +162,8 @@ public struct TMDbOverlay: Sendable, Equatable {
         self.backdropPaths = entity.backdropPaths ?? []
         self.logoPath = entity.logoPath
         self.episodes = []
+        self.episodesByNumber = [:]
+        self.cachedEpisodeCandidates = []
         self.fetchedAt = fetchedAt
         self.isExpired = isExpired
         self.collectionID = entity.collectionID
@@ -174,17 +191,71 @@ public struct TMDbOverlay: Sendable, Equatable {
         self.backdropPaths = []
         self.logoPath = nil
         self.episodes = season.episodes
+        self.episodesByNumber = Self.indexEpisodes(season.episodes)
+        self.cachedEpisodeCandidates = Self.makeEpisodeCandidates(season.episodes)
         self.fetchedAt = fetchedAt
         self.isExpired = isExpired
         self.collectionID = nil
         self.collectionParts = []
     }
 
+    // MARK: - Equatable（只比较逻辑事实字段，不重复比派生索引与候选缓存）
+
+    public static func == (lhs: TMDbOverlay, rhs: TMDbOverlay) -> Bool {
+        lhs.source == rhs.source
+            && lhs.confidence == rhs.confidence
+            && lhs.entityKey == rhs.entityKey
+            && lhs.title == rhs.title
+            && lhs.originalTitle == rhs.originalTitle
+            && lhs.releaseDate == rhs.releaseDate
+            && lhs.overview == rhs.overview
+            && lhs.genres == rhs.genres
+            && lhs.communityRating == rhs.communityRating
+            && lhs.contentRating == rhs.contentRating
+            && lhs.cast == rhs.cast
+            && lhs.seasons == rhs.seasons
+            && lhs.imdbID == rhs.imdbID
+            && lhs.posterPath == rhs.posterPath
+            && lhs.textlessPosterPath == rhs.textlessPosterPath
+            && lhs.backdropPath == rhs.backdropPath
+            && lhs.backdropPaths == rhs.backdropPaths
+            && lhs.logoPath == rhs.logoPath
+            && lhs.episodes == rhs.episodes
+            && lhs.fetchedAt == rhs.fetchedAt
+            && lhs.isExpired == rhs.isExpired
+            && lhs.collectionID == rhs.collectionID
+            && lhs.collectionParts == rhs.collectionParts
+    }
+
+    private static func indexEpisodes(_ episodes: [EpisodeEntry]) -> [Int: EpisodeEntry] {
+        guard !episodes.isEmpty else { return [:] }
+        var map: [Int: EpisodeEntry] = [:]
+        map.reserveCapacity(episodes.count)
+        for entry in episodes where map[entry.episodeNumber] == nil {
+            map[entry.episodeNumber] = entry
+        }
+        return map
+    }
+
+    private static func makeEpisodeCandidates(_ episodes: [EpisodeEntry]) -> [EpisodeCandidate] {
+        guard !episodes.isEmpty else { return [] }
+        return episodes.map { entry in
+            EpisodeCandidate(
+                number: entry.episodeNumber,
+                title: entry.name,
+                overview: entry.overview,
+                stillPath: entry.stillPath,
+                airDate: TMDbAirDate.parse(entry.airDate),
+                runtimeSeconds: entry.runtime.map { Double($0) * 60 }
+            )
+        }
+    }
+
     // MARK: - 分集（季叠加层专属）
 
-    /// 按集号取该集的 TMDB 数据。nil = 这一季没这集 / 不是季叠加层。
+    /// 按集号取该集的 TMDB 数据（O(1) 查表）。nil = 这一季没这集 / 不是季叠加层。
     public func episode(number: Int) -> EpisodeEntry? {
-        episodes.first { $0.episodeNumber == number }
+        episodesByNumber[number]
     }
 
     /// 分集标题。

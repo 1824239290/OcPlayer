@@ -243,6 +243,41 @@ final class TMDbOverlayTests: XCTestCase {
         XCTAssertEqual(o.episodes.count, 2)
     }
 
+    /// 集号索引必须保留「首次出现优先」语义，且 `episodes` 改写后索引与候选缓存同步更新。
+    func testEpisodeIndexPreservesFirstMatchAndUpdatesOnMutation() {
+        var o = seasonOverlay(episodes: [
+            EpisodeEntry(episodeNumber: 5, name: "第一条", airDate: "2024-02-29"),
+            EpisodeEntry(episodeNumber: 5, name: "重复条", airDate: "2024-03-01"),
+            EpisodeEntry(episodeNumber: 206, name: "第206集", stillPath: "/206.jpg", airDate: "2026-10-11"),
+        ])
+        XCTAssertEqual(o.episode(number: 5)?.name, "第一条")
+        XCTAssertEqual(o.episode(number: 206)?.stillPath, "/206.jpg")
+        XCTAssertEqual(o.episodeCandidates.map(\.number), [5, 5, 206])
+        XCTAssertNotNil(o.episodeCandidates[0].airDate)
+
+        o.episodes = [
+            EpisodeEntry(episodeNumber: 207, name: "新集", stillPath: "/207.jpg", airDate: "2026-10-18"),
+        ]
+        XCTAssertNil(o.episode(number: 5))
+        XCTAssertEqual(o.episode(number: 207)?.name, "新集")
+        XCTAssertEqual(o.episodeCandidates.map(\.number), [207])
+    }
+
+    /// 快速 `TMDbAirDate.parse` 必须与 `DateFormatter("yyyy-MM-dd")` 逐字一致（含闰年、非法日期与短日期回退）。
+    func testFastAirDateParserMatchesDateFormatter() {
+        let reference = DateFormatter()
+        reference.dateFormat = "yyyy-MM-dd"
+        reference.locale = Locale(identifier: "en_US_POSIX")
+        let samples = [
+            "2024-02-29", "2025-02-29", "2026-01-01", "2026-12-31",
+            "2026-13-01", "2026-00-10", "2026-04-31", "2026-1-5", "", "待定", "2000-02-29", "1900-02-29",
+        ]
+        for raw in samples {
+            let expected = raw.isEmpty ? nil : reference.date(from: raw)
+            XCTAssertEqual(TMDbAirDate.parse(raw), expected, "日期「\(raw)」的解析结果必须与 DateFormatter 一致")
+        }
+    }
+
     /// 电影/剧叠加层不该有分集（`episodes` 为空）——否则会拿别的季的数据当自己的。
     func testEntityOverlayHasNoEpisodes() {
         let o = overlay()

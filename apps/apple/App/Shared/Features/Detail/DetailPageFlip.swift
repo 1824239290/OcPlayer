@@ -874,10 +874,14 @@ struct DetailPageArtScreen: View {
 
     /// 同系列电影缩略图带：沿用剧集选集带的两端渐隐与跟随选中滚动。
     private var movieCollectionThumbRail: some View {
-        ScrollViewReader { proxy in
+        let entries = model.movieCollectionEntries
+        let selectedID = model.selectedMovieCollectionEntryID
+        let digest = Self.identityDigest(entries.map(\.id))
+        let containsSelected = entries.contains { $0.id == selectedID }
+        return ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 14) {
-                    ForEach(model.movieCollectionEntries) { entry in
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(entries) { entry in
                         movieCollectionCard(entry)
                             .id(entry.id)
                     }
@@ -886,20 +890,22 @@ struct DetailPageArtScreen: View {
                 .padding(.horizontal, 2)
                 .padding(.horizontal, thumbRailFadeWidth)
             }
+            // `LazyHStack` 在非滚动 VStack 中会沿交叉轴（纵向）贪婪撑满剩余高度；
+            // 用 vertical fixedSize 提案理想高度，既贴合子卡高度又保持横向惰性加载。
+            .fixedSize(horizontal: false, vertical: true)
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .modifier(EpisodeRailEdgeFade(width: thumbRailFadeWidth))
             .padding(.horizontal, -thumbRailFadeWidth)
-            .followsEpisodeSelection(proxy: proxy, selectedID: model.selectedMovieCollectionEntryID,
-                                     slotIDs: model.movieCollectionEntries.map(\.id),
+            .followsEpisodeSelection(proxy: proxy, selectedID: selectedID,
+                                     slotsIdentity: digest, containsSelected: containsSelected,
                                      activeIndex: 0)
         }
     }
 
-    @ViewBuilder
-    private func movieCollectionCard(_ entry: MovieCollectionEntry) -> some View {
+    private func movieCollectionCard(_ entry: MovieCollectionEntry) -> DetailHeroEpisodeThumb {
         if let item = model.movieCollectionItem(for: entry) {
             let isSelected = !model.isUncollectedItem && item.id == model.shown.id
-            DetailHeroEpisodeThumb(
+            return DetailHeroEpisodeThumb(
                 number: nil,
                 title: model.movieCollectionDisplayTitle(for: entry),
                 overview: model.movieCollectionOverview(for: entry),
@@ -918,7 +924,7 @@ struct DetailPageArtScreen: View {
         } else {
             let isSelected = entry.id == model.selectedMovieCollectionEntryID
             let canSelect = model.canInspectUncollectedItems
-            DetailHeroEpisodeThumb(
+            return DetailHeroEpisodeThumb(
                 number: nil,
                 title: model.movieCollectionDisplayTitle(for: entry),
                 overview: model.movieCollectionOverview(for: entry),
@@ -1273,7 +1279,18 @@ struct DetailPageArtScreen: View {
     /// 集数方格：一段 > 30 集才先出段标签（1-30 / 31-60 …），后面是这一段的集号方格。
     private var episodeRangePicker: some View {
         HStack(spacing: 8) {
-            if model.episodeChunks.count > 1 {
+            if model.episodeChunks.count > 6 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 8) {
+                        ForEach(model.episodeChunks) { chunk in
+                            rangeTab(chunk)
+                        }
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .frame(maxWidth: 420)
+            } else if model.episodeChunks.count > 1 {
                 ForEach(model.episodeChunks) { chunk in
                     rangeTab(chunk)
                 }
@@ -1283,20 +1300,27 @@ struct DetailPageArtScreen: View {
     }
 
     private var episodeSquaresRail: some View {
-        ScrollViewReader { proxy in
+        let activeIndex = activeChunkIndex
+        let slots = chunkNav.railSlots(in: model.episodeChunks, activeIndex: activeIndex, ascending: true)
+        let selectedID = model.selectedEpisodeID
+        let digest = Self.slotsIdentityDigest(slots)
+        let containsSelected = selectedID.map { id in slots.contains { $0.id == id } } ?? false
+        return ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(activeSlots) { slot in
+                LazyHStack(spacing: 6) {
+                    ForEach(slots) { slot in
                         episodeSquare(slot)
                             .id(slot.id)
                     }
                 }
                 .padding(.vertical, 2)
             }
+            .fixedSize(horizontal: false, vertical: true)
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .frame(maxWidth: 760)
-            .followsEpisodeSelection(proxy: proxy, selectedID: model.selectedEpisodeID,
-                                     slotIDs: activeSlotIDs, activeIndex: activeChunkIndex)
+            .followsEpisodeSelection(proxy: proxy, selectedID: selectedID,
+                                     slotsIdentity: digest, containsSelected: containsSelected,
+                                     activeIndex: activeIndex)
         }
     }
 
@@ -1399,22 +1423,29 @@ struct DetailPageArtScreen: View {
     private var thumbRailFadeWidth: CGFloat { min(36, leadingInset) }
 
     private var episodeThumbRail: some View {
-        ScrollViewReader { proxy in
+        let activeIndex = activeChunkIndex
+        let slots = chunkNav.railSlots(in: model.episodeChunks, activeIndex: activeIndex, ascending: true)
+        let selectedID = model.selectedEpisodeID
+        let digest = Self.slotsIdentityDigest(slots)
+        let containsSelected = selectedID.map { id in slots.contains { $0.id == id } } ?? false
+        return ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                thumbRailContent
+                thumbRailContent(slots: slots)
             }
+            .fixedSize(horizontal: false, vertical: true)
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .modifier(EpisodeRailEdgeFade(width: thumbRailFadeWidth))
             // 将渐隐区放进栏外留白，原有内容边界内保持清晰。
             .padding(.horizontal, -thumbRailFadeWidth)
-            .followsEpisodeSelection(proxy: proxy, selectedID: model.selectedEpisodeID,
-                                     slotIDs: activeSlotIDs, activeIndex: activeChunkIndex)
+            .followsEpisodeSelection(proxy: proxy, selectedID: selectedID,
+                                     slotsIdentity: digest, containsSelected: containsSelected,
+                                     activeIndex: activeIndex)
         }
     }
 
-    private var thumbRailContent: some View {
-        HStack(alignment: .top, spacing: 14) {
-            ForEach(activeSlots) { slot in
+    private func thumbRailContent(slots: [EpisodeSlot]) -> some View {
+        LazyHStack(alignment: .top, spacing: 14) {
+            ForEach(slots) { slot in
                 thumbCard(slot)
                     // `scrollTo` 的落点靠它：不给 id 就滚不到具体某一集
                     .id(slot.id)
@@ -1426,10 +1457,12 @@ struct DetailPageArtScreen: View {
         .padding(.horizontal, thumbRailFadeWidth)
     }
 
-    @ViewBuilder
-    private func thumbCard(_ slot: EpisodeSlot) -> some View {
-        if let episode = slot.episode {
-            DetailHeroEpisodeThumb(
+    /// 返回单一具体视图类型 `DetailHeroEpisodeThumb`，避免 `@ViewBuilder` 的 `if/else if`
+    /// 把每张卡包进 `_ConditionalContent?` 导致状态变化时对全部 30 张卡重复扇出。
+    private func thumbCard(_ slot: EpisodeSlot) -> DetailHeroEpisodeThumb {
+        switch slot {
+        case .local(let episode):
+            return DetailHeroEpisodeThumb(
                 number: episode.episodeNumber,
                 title: model.displayEpisodeTitle(episode),
                 overview: model.displayEpisodeOverview(episode),
@@ -1442,9 +1475,9 @@ struct DetailPageArtScreen: View {
                 onSelect: { onSelectEpisode(episode) },
                 onPlay: { onPlayEpisode(episode) }
             )
-        } else if let placeholder = slot.placeholder {
+        case .placeholder(let placeholder):
             let canSelect = model.canInspectUncollectedItems
-            DetailHeroEpisodeThumb(
+            return DetailHeroEpisodeThumb(
                 number: placeholder.number,
                 title: placeholder.displayTitle,
                 overview: placeholder.overview,
@@ -1479,10 +1512,19 @@ struct DetailPageArtScreen: View {
         chunkNav.railSlots(in: model.episodeChunks, activeIndex: activeChunkIndex, ascending: true)
     }
 
-    /// 当前这一段所有格子的 id。作为 `onChange` 的监视值用（数据晚到 / 换季 /
-    /// 换段都会让它变），比逐个监听 `episodeSlots` 更稳：只有真正参与渲染的那一段
-    /// 才触发重定位。
-    private var activeSlotIDs: [String] { activeSlots.map(\.id) }
+    private static func slotsIdentityDigest(_ slots: [EpisodeSlot]) -> Int {
+        var hasher = Hasher()
+        hasher.combine(slots.count)
+        for slot in slots { hasher.combine(slot.id) }
+        return hasher.finalize()
+    }
+
+    private static func identityDigest(_ ids: [String]) -> Int {
+        var hasher = Hasher()
+        hasher.combine(ids.count)
+        for id in ids { hasher.combine(id) }
+        return hasher.finalize()
+    }
 
     private func episodeNumber(of slot: EpisodeSlot) -> Int? {
         if let episode = slot.episode { return episode.episodeNumber }
@@ -1561,7 +1603,8 @@ private struct EpisodeRailEdgeFade: ViewModifier {
 private struct SelectionFollower: ViewModifier {
     let proxy: ScrollViewProxy
     let selectedID: MediaItem.ID?
-    let slotIDs: [String]
+    let slotsIdentity: Int
+    let containsSelected: Bool
     let activeIndex: Int
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1571,13 +1614,13 @@ private struct SelectionFollower: ViewModifier {
             .onAppear { scroll(animated: false) }
             .onChange(of: selectedID) { _, _ in scroll(animated: true) }
             .onChange(of: activeIndex) { _, _ in scroll(animated: false) }
-            .onChange(of: slotIDs) { _, _ in scroll(animated: false) }
+            .onChange(of: slotsIdentity) { _, _ in scroll(animated: false) }
     }
 
     /// 选中集不在本段（跨段浏览到别处）时什么也不做：那时没有可滚的目标，
     /// 硬滚只会把用户正在看的那一段拽走。
     private func scroll(animated: Bool) {
-        guard let selectedID, slotIDs.contains(selectedID) else { return }
+        guard let selectedID, containsSelected else { return }
         if animated, !reduceMotion {
             withAnimation(Motion.standard) {
                 proxy.scrollTo(selectedID, anchor: .center)
@@ -1593,13 +1636,15 @@ extension View {
     fileprivate func followsEpisodeSelection(
         proxy: ScrollViewProxy,
         selectedID: MediaItem.ID?,
-        slotIDs: [String],
+        slotsIdentity: Int,
+        containsSelected: Bool,
         activeIndex: Int
     ) -> some View {
         modifier(SelectionFollower(
             proxy: proxy,
             selectedID: selectedID,
-            slotIDs: slotIDs,
+            slotsIdentity: slotsIdentity,
+            containsSelected: containsSelected,
             activeIndex: activeIndex
         ))
     }
@@ -1669,7 +1714,7 @@ private struct DetailHeroEpisodeThumb: View {
             Text(labelText)
                 .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                .lineLimit(1)
+                .lineLimit(1, reservesSpace: true)
                 .frame(width: cardWidth, alignment: .leading)
         }
         .frame(width: cardWidth)
@@ -1760,15 +1805,14 @@ private struct DetailHeroEpisodeThumb: View {
     }
 
     private var progressBar: some View {
-        ZStack(alignment: .leading) {
+        let clamped = min(max(progress ?? 0, 0), 1)
+        return ZStack(alignment: .leading) {
             Rectangle().fill(.white.opacity(0.24))
-            GeometryReader { geo in
-                Rectangle()
-                    .fill(.white)
-                    .frame(width: geo.size.width * (progress ?? 0))
-            }
+            Rectangle()
+                .fill(.white)
+                .frame(width: cardWidth * clamped)
         }
-        .frame(height: 3)
+        .frame(width: cardWidth, height: 3)
     }
 
     /// 「第3话 危险边缘的慢舞」；没有标题时只写集号。
