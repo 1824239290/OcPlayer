@@ -160,6 +160,28 @@ extension AppModel {
         return !cached.isFresh(ttl: freshness, now: now)
     }
 
+    /// 首页三条 Rail 进页 / 前台唤醒时的静默刷新间隔（2 分钟）。
+    /// macOS 端常驻多天不退出时，切回首页或唤醒窗口会按此 TTL 静默对账，避免旧条目长期挂着。
+    static let homeRefreshFreshness: TimeInterval = 2 * 60
+
+    /// 进首页或 App 回到前台时按 TTL 静默刷新首页与媒体库列表。
+    /// - 未完成首载或正在加载时不叠请求；
+    /// - 距上次成功刷新未超过 `freshness` 时跳过；
+    /// - 失败时保留既有 Rail 内容并走既有 `homeStaleNotice` 提示，不闪空态。
+    @discardableResult
+    func refreshHomeIfStale(
+        freshness: TimeInterval = AppModel.homeRefreshFreshness,
+        now: Date? = nil
+    ) async -> Bool {
+        guard server != nil, homeInitialLoadDone, !home.isLoading else { return false }
+        let current = now ?? metadata.currentDate()
+        if let last = home.lastRefreshedAt, current.timeIntervalSince(last) < freshness {
+            return false
+        }
+        await reloadBrowserData()
+        return true
+    }
+
     /// 重载首页和侧栏依赖的媒体库。一次仓储刷新同时返回两部分，不再各发一轮。
     func reloadBrowserData() async {
         if let server {
@@ -257,6 +279,7 @@ extension AppModel {
         }
         if failures.isEmpty {
             home.cachedFetchedAt = nil
+            home.lastRefreshedAt = refreshed.snapshot.fetchedAt
             home.refreshFailureWasConnectivity = false
         } else {
             home.cachedFetchedAt = refreshed.snapshot.fetchedAt
@@ -277,8 +300,18 @@ extension AppModel {
             guard let self else { return }
             let purged = await self.metadata.verifySupplementedResume()
             guard !purged.isEmpty,
-                  self.sessionIsCurrent(generation, server: server),
-                  let cached = await self.metadata.cachedHome() else { return }
+                  self.sessionIsCurrent(generation, server: server) else { return }
+            let sourceID = ServerViewingHistory.sourceID(for: server.profile)
+            var markedAny = false
+            for purgedID in purged {
+                if (try? await AppPlaybackHistoryStore.shared.markDeleted(sourceID: sourceID, itemID: purgedID)) == true {
+                    markedAny = true
+                }
+            }
+            if markedAny {
+                NotificationCenter.default.post(name: AppPlaybackHistoryStore.changed, object: nil)
+            }
+            guard let cached = await self.metadata.cachedHome() else { return }
             self.applyHomeContent(cached.value)
         }
 
