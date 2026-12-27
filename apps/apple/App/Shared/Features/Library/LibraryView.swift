@@ -242,8 +242,15 @@ struct LibraryView: View {
                 // 非空时清，onChange 会顺带把取页键切回浏览页。
                 if !searchText.isEmpty { searchText = "" }
             }
-            await hydrateFromRepositoryIfNeeded()
-            await loadIfNeeded()
+            // 冷启动 / 视图重建：先由仓储把磁盘页投影回来（离线也有内容看），
+            // 再决定要不要回源确认——磁盘来源一律要确认一次，否则服务端删掉的
+            // 番剧 / 电影会一直挂在网格里（判据见 `AppModel.hydrateLibraryPage`）。
+            let needsRevalidation = await app.hydrateLibraryPage(
+                pageDescriptor(searchTerm: currentPageSearchTerm),
+                limit: Self.pageSize,
+                libraryID: library.id,
+                searchTerm: currentPageSearchTerm)
+            await loadIfNeeded(revalidateCachedPage: needsRevalidation)
         }
     }
 
@@ -578,37 +585,27 @@ struct LibraryView: View {
         app.clearLibraryPage(for: library.id, searchTerm: currentPageSearchTerm)
     }
 
-    /// 冷启动 / 视图重建：先从仓储恢复磁盘页，再决定要不要请求。
-    /// 这里写入 `AppModel.libraryPages` 的只是**当前视图的渲染投影**；
-    /// 权威副本在仓储（内存 + SQLite），跨视图重建与冷启动都从它恢复。
-    private func hydrateFromRepositoryIfNeeded() async {
-        guard items.isEmpty, app.server != nil else { return }
-        let term = currentPageSearchTerm
-        let descriptor = MediaPageDescriptor(
+    /// 当前库页的查询身份。冷启动恢复（`hydrateLibraryPage`）与取页（`load`）
+    /// 共用这一份：两边各拼一次的话，任一维拼错就会「存得进、恢复不出来」。
+    private func pageDescriptor(searchTerm: String) -> MediaPageDescriptor {
+        MediaPageDescriptor(
             parentID: library.id,
             kinds: itemKinds,
             recursive: true,
             sort: MediaItemsSort(field: sortField, ascending: sortAscending),
             watchState: watchState,
-            searchTerm: term.isEmpty ? nil : term)
-        guard let cached = await app.metadata.cachedPage(descriptor, limit: Self.pageSize) else {
-            return
-        }
-        app.cacheLibraryPage(
-            .init(items: cached.value.items, totalCount: cached.value.totalCount,
-                  nextStartIndex: cached.value.nextStartIndex,
-                  lastPageWasFull: cached.value.lastPageWasFull),
-            for: library.id, searchTerm: term)
+            searchTerm: searchTerm.isEmpty ? nil : searchTerm)
     }
 
-    /// 切到这个库时：缓存里已经有内容就直接用，不重新请求。
+    /// 切到这个库时：会话内已有的内容直接用；只有「从磁盘恢复来的旧页」
+    /// （`revalidateCachedPage`）才在后台补一次网络确认。
     /// 视图实例在两个库之间是复用的（同一个 `case .library` 分支），
     /// 所以这里要顺手把上一个库残留的加载/错误态清掉。
-    private func loadIfNeeded() async {
+    private func loadIfNeeded(revalidateCachedPage: Bool) async {
         loadError = nil
         let isFileLibraryStale = app.isFileLibraryActive
             && currentPage?.fileLibraryRevision != app.fileLibrary.catalogRevision
-        guard items.isEmpty || isFileLibraryStale else {
+        guard items.isEmpty || isFileLibraryStale || revalidateCachedPage else {
             isLoading = false
             isLoadingMore = false
             return
@@ -639,7 +636,6 @@ struct LibraryView: View {
         // 只信启动这次请求时还生效的那个词：防抖窗口里用户又改了词的话，这个请求
         // 的结果属于旧词，不能写进（已经切到新词的）当前格。
         let term = currentPageSearchTerm
-        let kinds = itemKinds
         let startIndex = reset ? 0 : nextStartIndex
 
         if reset {
@@ -701,15 +697,9 @@ struct LibraryView: View {
                 return
             }
 
-            let descriptor = MediaPageDescriptor(
-                parentID: libraryID,
-                kinds: kinds,
-                recursive: true,
-                sort: MediaItemsSort(field: sortField, ascending: sortAscending),
-                watchState: watchState,
-                // 用启动时的 `term` 而不是 `isSearching ? searchText : nil`：后者会在
-                // await 期间被改词影响，让「第一个词的结果」落到「第二个词的格子」里。
-                searchTerm: term.isEmpty ? nil : term)
+            // 用启动时的 `term` 而不是 `isSearching ? searchText : nil`：后者会在
+            // await 期间被改词影响，让「第一个词的结果」落到「第二个词的格子」里。
+            let descriptor = pageDescriptor(searchTerm: term)
             guard let page = try await app.metadata.refreshPage(
                 descriptor, startIndex: startIndex, limit: Self.pageSize) else { return }
             guard !Task.isCancelled, activeLoadID == loadID else { return }

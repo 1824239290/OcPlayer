@@ -113,6 +113,53 @@ extension AppModel {
         await reloadBrowserData(server: server, generation: generation)
     }
 
+    /// 媒体库网格缓存的新鲜度。与详情页 `DetailViewModel.detailFreshness` 同一口径：
+    /// 5 分钟内的**内存**快照视为已确认；磁盘来源恒不新鲜（`MediaSnapshot.isFresh`
+    /// 对 `.disk` 恒 false），进库一律再走一次网络确认。
+    static let libraryPageFreshness: TimeInterval = 5 * 60
+
+    /// 冷启动进入某个媒体库网格：先把仓储里的分页投影进 `libraryPages`，再回答
+    /// 「这份缓存还需不需要一次静默回源」。
+    ///
+    /// 首页走的就是这个模式（`hydrateBrowserDataFromCache` + `reloadBrowserData`：
+    /// 先磁盘、后网络，网络结果原位覆盖），Windows 端的库页也一样（先渲染
+    /// `CachedBrowse` 的缓存，随即必发 `BrowsePage`）。此前只有 Apple 端的库网格
+    /// 缺这一步：`LibraryView.loadIfNeeded` 只看 `items.isEmpty`，从磁盘恢复出来的
+    /// 旧页会把网络整个跳过，网格便停在上一次真正取页的那天——服务端删掉的番剧 /
+    /// 电影不会自己从旧页里消失，只能靠用户手动下拉刷新。
+    ///
+    /// 实测（2026-12-27，本机 Jellyfin）：剧集库仍铺着 12-11 抓的 26 部，服务端
+    /// 已经只剩 11 部；电影库同样停在 12-11 的 23 部（服务端 12 部）。
+    ///
+    /// - Returns: 是否还需要一次网络确认。磁盘来源恒 `true`；会话内已确认过的
+    ///   内存快照在 `freshness` 内为 `false`。
+    @discardableResult
+    func hydrateLibraryPage(
+        _ descriptor: MediaPageDescriptor,
+        limit: Int,
+        libraryID: MediaLibrary.ID,
+        searchTerm: String = "",
+        freshness: TimeInterval = AppModel.libraryPageFreshness,
+        now: Date = Date()
+    ) async -> Bool {
+        // 只在内存里还没有这一格时填：下拉刷新 / 详情返回都不该被磁盘旧版本盖回去
+        // （同 `hydrateBrowserDataFromCache` 的判据）。
+        guard server != nil,
+              libraryPages[LibraryPageKey(libraryID: libraryID, searchTerm: searchTerm)] == nil,
+              let cached = await metadata.cachedPage(descriptor, limit: limit),
+              !cached.value.items.isEmpty
+        else { return false }
+        cacheLibraryPage(
+            LibraryPage(
+                items: cached.value.items,
+                totalCount: cached.value.totalCount,
+                nextStartIndex: cached.value.nextStartIndex,
+                lastPageWasFull: cached.value.lastPageWasFull),
+            for: libraryID,
+            searchTerm: searchTerm)
+        return !cached.isFresh(ttl: freshness, now: now)
+    }
+
     /// 重载首页和侧栏依赖的媒体库。一次仓储刷新同时返回两部分，不再各发一轮。
     func reloadBrowserData() async {
         if let server {
@@ -276,4 +323,3 @@ extension JellyfinError {
         }
     }
 }
-
