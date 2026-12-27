@@ -1,4 +1,4 @@
-param([string]$Metadata, [string]$Kernel, [string]$Nuget, [string]$Output)
+﻿param([string]$Metadata, [string]$Kernel, [string]$Nuget, [string]$Output)
 $ErrorActionPreference = 'Stop'
 $data = Get-Content -LiteralPath $Metadata -Raw | ConvertFrom-Json
 $packages = @{}; $nodes = @{}
@@ -9,7 +9,7 @@ function Walk([string]$key) { if (!$reachable.Add($key)) { return }; foreach ($d
 Walk (($data.packages | Where-Object name -eq 'ocp-ffi').id)
 $entries = [System.Collections.Generic.List[object]]::new()
 function Add-Entry($group,$name,$version,$license,$purpose,$url,$link,$text) {
-    $entries.Add([ordered]@{ Group=$group; Name=$name; Version=$version; License=$license; Purpose=$purpose; HomeUrl=$url; LicenseUrl=$link; Text=$text })
+    $entries.Add([ordered]@{ Group=$group; Name=$name; Version=$version; License=$license; Purpose=$purpose; HomeUrl=$url; LicenseUrl=$link; Text=[string]$text })
 }
 foreach ($package in ($reachable | ForEach-Object { $packages[$_] } | Sort-Object name,version)) {
     $folder = Split-Path -Parent $package.manifest_path
@@ -101,6 +101,7 @@ internal static class OpenSourceCatalog
     }
 }
 "@
+$source = $source.TrimEnd() + "`n"
 if (!(Test-Path -LiteralPath $outputPath) -or [IO.File]::ReadAllText($outputPath) -ne $source) {
     [IO.File]::WriteAllText($outputPath, $source)
 }
