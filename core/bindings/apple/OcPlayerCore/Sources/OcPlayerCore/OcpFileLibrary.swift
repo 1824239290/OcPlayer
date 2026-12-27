@@ -61,12 +61,19 @@ public final class OcpFileLibrary: @unchecked Sendable {
         public let metadata: JSONValue?
         public let matchStatus: String
         public let playable: Bool
+        public let browsable: Bool?
         public let seriesTitle: String?
         public let seriesBackdropPath: String?
         public let seriesPosterPath: String?
         public let childCount: Int?
         public let progress: Progress?
         public var id: String { "\(sourceId):\(itemId)" }
+
+        /// 条目自身或其后代子树里是否仍有可用资产。
+        /// 旧 core JSON 缺 `browsable` 时，容器按 `true` 兜底、叶子回落到 `playable`。
+        public var isAvailableInCatalog: Bool {
+            browsable ?? (kind == .series || kind == .season ? true : playable)
+        }
     }
     public struct Asset: Decodable, Sendable, Identifiable {
         public let sourceId: String

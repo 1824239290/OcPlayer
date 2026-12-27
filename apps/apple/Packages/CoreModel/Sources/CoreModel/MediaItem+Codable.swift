@@ -27,7 +27,7 @@ extension MediaItem: Codable {
         case seriesThumbImageTag, parentThumbItemID, parentThumbImageTag
         case parentBackdropItemID, parentBackdropImageTag
         case parentPrimaryImageItemID, parentPrimaryImageTag, seriesPrimaryImageTag
-        case tmdbID, malID, anilistID
+        case tmdbID, malID, anilistID, playable
     }
 
     public init(from decoder: any Decoder) throws {
@@ -69,7 +69,8 @@ extension MediaItem: Codable {
             seriesPrimaryImageTag: try c.decodeIfPresent(String.self, forKey: .seriesPrimaryImageTag),
             tmdbID: try c.decodeIfPresent(String.self, forKey: .tmdbID),
             malID: try c.decodeIfPresent(String.self, forKey: .malID),
-            anilistID: try c.decodeIfPresent(String.self, forKey: .anilistID)
+            anilistID: try c.decodeIfPresent(String.self, forKey: .anilistID),
+            playable: try c.decodeIfPresent(Bool.self, forKey: .playable) ?? true
         )
     }
 
@@ -110,6 +111,7 @@ extension MediaItem: Codable {
         try c.encodeIfPresent(tmdbID, forKey: .tmdbID)
         try c.encodeIfPresent(malID, forKey: .malID)
         try c.encodeIfPresent(anilistID, forKey: .anilistID)
+        try c.encode(playable, forKey: .playable)
     }
 }
 

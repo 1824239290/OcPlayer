@@ -109,6 +109,8 @@ pub struct Item {
     pub metadata: Option<serde_json::Value>,
     pub match_status: String,
     pub playable: bool,
+    #[serde(default)]
+    pub browsable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

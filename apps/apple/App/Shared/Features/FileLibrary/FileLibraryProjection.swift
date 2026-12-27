@@ -184,7 +184,8 @@ enum FileLibraryProjection {
             parentBackdropItemID: item.kind == .episode ? item.seriesId : nil,
             parentBackdropImageTag: item.kind == .episode ? FileLibraryArtwork.tag(forPath: item.seriesBackdropPath) : nil,
             seriesPrimaryImageTag: item.kind == .episode ? FileLibraryArtwork.tag(forPath: item.seriesPosterPath) : nil,
-            tmdbID: tmdbID
+            tmdbID: tmdbID,
+            playable: item.isAvailableInCatalog
         )
     }
 

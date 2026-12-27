@@ -125,6 +125,10 @@ public struct MediaItem: Identifiable, Hashable, Sendable {
     /// 依赖媒体库元数据插件，机会性存在；缺了走标题搜索映射。
     public var malID: String?
     public var anilistID: String?
+    /// 该条目（或其子树）当前是否仍有可播放资产。
+    /// 远端媒体服务器条目默认 `true`；文件媒体库透传 Core 的 `browsable`/`playable`，
+    /// 避免已删文件的残留详情或历史入口仍显示可点播放、点后才报错。
+    public var playable: Bool
 
     public init(
         id: String,
@@ -162,7 +166,8 @@ public struct MediaItem: Identifiable, Hashable, Sendable {
         seriesPrimaryImageTag: String? = nil,
         tmdbID: String? = nil,
         malID: String? = nil,
-        anilistID: String? = nil
+        anilistID: String? = nil,
+        playable: Bool = true
     ) {
         self.id = id
         self.name = name
@@ -200,6 +205,7 @@ public struct MediaItem: Identifiable, Hashable, Sendable {
         self.tmdbID = tmdbID
         self.malID = malID
         self.anilistID = anilistID
+        self.playable = playable
     }
 
     /// 哈希只取 id + kind + name：合成实现要哈希全部 ~25 个字段（含长文

@@ -251,6 +251,9 @@ struct LibraryView: View {
                 libraryID: library.id,
                 searchTerm: currentPageSearchTerm)
             await loadIfNeeded(revalidateCachedPage: needsRevalidation)
+            if let sourceID = app.activeFileSourceID {
+                await app.fileLibrary.rescanLocalLibraryIfNeeded(sourceID: sourceID, libraryID: library.id)
+            }
         }
     }
 

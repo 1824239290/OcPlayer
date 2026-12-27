@@ -19,6 +19,7 @@ Windows 客户端通过共享 Core 的 `OcpFileLibrary` 接入本地文件夹、
 
 - `FileLibraryService` 管理能力检测、目录、播放解析、TMDB 验证和远程凭据恢复。
 - 永久索引、匹配和播放状态使用 Core 的 `Library.sqlite`，不进入可清除的服务器浏览缓存。
+- 完整扫描确认文件已删除后，Core 仍保留其索引与观影进度（详情可解析），但浏览查询（`library.query.page`）会隐藏整棵子树内已无可用资产的条目；`FileLibraryService.Project` 同时透传 Core 的 `browsable`/`playable` 到 `DemoMedia.Playable`，不可用条目在卡片上压暗并标记「不可用」、详情主播放按钮置灰显示「文件不可用」。
 - 当前来源保存在 `file-library-selection.json`；远程密码 / Token 保存到 Windows PasswordVault，按 `accessRef` 标识，启动后按需恢复。
 - 本地播放使用 Windows 路径。远程播放使用 Core 的回环租约地址；地址不进入观看记录或分享链接。`PlayerView` 在销毁原生 presenter 后释放租约，文件源切换与重试使用新的 presenter。
 - `PlaybackSession` 将文件进度写入 `library.progress.record`，采用来源与叶子条目 ID、单调递增时间戳。文件播放不向媒体服务器发送播放报告。

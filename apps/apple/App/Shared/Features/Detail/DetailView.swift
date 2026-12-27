@@ -583,10 +583,10 @@ struct DetailView: View {
             iconName = nil
             titleText = "未入库"
             progress = nil
-        case .unavailable:
+        case .unavailable(let label):
             isInteractive = false
-            iconName = "play.fill"
-            titleText = compactPlayButtonTitle
+            iconName = label == "播放" ? "play.fill" : "exclamationmark.triangle"
+            titleText = label == "播放" ? compactPlayButtonTitle : label
             progress = nil
         }
 
