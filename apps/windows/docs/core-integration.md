@@ -15,8 +15,11 @@ OcPlayer/core/
 OcPlayer/apps/windows/
 ```
 
-内核版本固定在 `Config/Kernel.version.json`：上游 `AimesSoft/liberika` 的 **v0.3.9**，
-提交 `ef9916e9b9e8c3cd1df00d83ec0dd5a796d9ec20`（短帧音频泵送修复 `AimesSoft/liberika#277` 已合入上游，不再经自有 fork 承载）。准备 Windows LGPL 原生依赖：
+内核版本固定在 `Config/Kernel.version.json`：自有 fork `1824239290/Erika` 的
+**v0.3.9+win-hdr.1**，提交 `e73eaac1df482a93428200709741235a189d2d4c`。该 tag 基于上游
+v0.3.9 之后的 main，带上 Windows D3D11 HDR10 显示器判定修复（只有窗口所在显示器确实开启
+Windows HDR 时才走 HDR10，SDR 桌面回到 SDR 色调映射）；短帧音频泵送修复
+`AimesSoft/liberika#277` 早已合入上游。准备 Windows LGPL 原生依赖：
 
 ```powershell
 .\Scripts\prepare-kernel.ps1 `
@@ -24,13 +27,13 @@ OcPlayer/apps/windows/
   -NativeArchiveCache 'D:\path\to\native-archive-cache'
 
 .\Scripts\build-windows.ps1 `
-  -KernelRoot '.\artifacts\liberika-v0.3.9' `
+  -KernelRoot '.\artifacts\liberika-v0.3.9+win-hdr.1' `
   -LibClangPath 'D:\path\to\llvm\bin' -Configuration Release
 ```
 
 准备需要 Visual Studio C++ 工具、Git Bash 或 MSYS2、GNU make、nasm、CMake，以及可运行
 `venv` 的 Python；meson/ninja 可由上游 xtask 自动安装。`-NativeArchiveCache` 可省略。
-准备脚本拉取固定提交并应用本仓库的 `liberika-v0.3.9-windows.patch`，再使用上游 xtask
+准备脚本拉取固定提交并应用本仓库的 `liberika-v0.3.9+win-hdr.1-windows.patch`，再使用上游 xtask
 构建 FFmpeg 8.1.2（包含 dav1d）、libass 0.17.5 和字体依赖。Windows 构建脚本使用
 `--locked`，生成独立的 `artifacts/core-target`、`artifacts/kernel-target`，将两枚 DLL
 放入 `native/OcPlayerCore/x64`，然后编译前端。`-CoreRoot`、`-Configuration Release`、
@@ -41,7 +44,8 @@ Debug Rust 构建保持未优化，但关闭原生调试符号，避免本机 MS
 C# Debug 符号正常生成。原生依赖本身的编译警告保留在构建日志中。
 
 Windows 构建脚本检查固定提交与版本化补丁，在 receipt 中记录仓库、tag、提交、编译特性、
-补丁和 DLL 的 SHA256。D3D11 截图能力已自 v0.3.8 起由上游原生实现，补丁仅保留暂停时外挂字幕导入/切换、暂停态 overlay 刷新、同步删除字幕及 Windows 解压兼容修复。
+补丁和 DLL 的 SHA256。D3D11 截图能力已自 v0.3.8 起由上游原生实现，HDR10 显示器判定由
+fork tag 本身承载，补丁仅保留暂停时外挂字幕导入/切换、暂停态 overlay 刷新、同步删除字幕及 Windows 解压兼容修复。
 旧的网络回退缓冲、HDR/Dolby Vision 接口已由上游实现，不再应用 0.1.7 的旧补丁。
 内置回退字体、ArtCNN R8F64 与 libass 一起编译；WinUI 使用原生 D3D11 渲染。
 许可证页由实际源码版本和当前平台的依赖自动生成。
