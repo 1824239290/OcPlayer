@@ -422,4 +422,9 @@ public enum TMDbImageSize: String, Sendable, CaseIterable {
     public static func url(path: String?, requestedWidth: Int) -> URL? {
         url(path: path, size: nearest(to: requestedWidth))
     }
+
+    /// 按请求宽度与已缓存端点直接拼 URL（避免在高频视图渲染路径重复读取 UserDefaults）。
+    public static func url(path: String?, requestedWidth: Int, endpoints: TMDbEndpoints) -> URL? {
+        url(path: path, size: nearest(to: requestedWidth), endpoints: endpoints)
+    }
 }

@@ -114,4 +114,23 @@ final class DetailEpisodeChunkTests: XCTestCase {
         XCTAssertEqual(model.episodeChunks.count, 1)
         XCTAssertEqual(model.episodeChunks.first?.rangeLabel, "1-24")
     }
+
+    /// 并发调用 `loadSeasonOverlay()` 与重复 `loadEpisodes()` 时，结果保持稳定且不丢选集。
+    func testConcurrentSeasonOverlayAndRepeatedEpisodeLoadsAreIdempotent() async throws {
+        let (app, stub) = try await makeApp()
+        stub.itemResult = .success(series())
+        stub.seasonsResult = .success([season()])
+        stub.episodesResult = .success((177...206).map(episode))
+
+        let model = DetailViewModel(item: series())
+        model.attach(app)
+        await model.load()
+        async let first: Void = model.loadSeasonOverlay()
+        async let second: Void = model.loadSeasonOverlay()
+        async let eps: Void = model.loadEpisodes()
+        _ = await (first, second, eps)
+
+        XCTAssertEqual(model.episodeSlots.count, 30)
+        XCTAssertEqual(model.episodeChunks.map(\.rangeLabel), ["177-206"])
+    }
 }

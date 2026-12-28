@@ -272,6 +272,8 @@ final class AppModel {
         /// 当前展示的内容来自磁盘缓存时的写入时间（nil = 内容来自本次会话的网络请求）。
         /// 与 `home.error` 不同：error 表示「什么都没拿到」，这个表示「有内容但没刷新成功」。
         var cachedFetchedAt: Date?
+        /// 本会话最近一次全部成功的首页刷新时间（供进首页 / 前台唤醒的 TTL 静默刷新判定）。
+        var lastRefreshedAt: Date?
         /// 这次刷新失败是否由「连不上」导致（决定提示说不说「离线」）。
         var refreshFailureWasConnectivity = false
     }

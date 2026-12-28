@@ -220,6 +220,13 @@ final class DetailViewModel {
     var episodeReloadTask: Task<Void, Never>?
     /// 详情首拉被页面生命周期取消后的静默补拉。真离页时由视图撤掉。
     var detailReloadTask: Task<Void, Never>?
+    /// 季 TMDB 叠加层的单飞去重状态：`load()` 与视图 `.task(id: selectedSeasonID)` 会并发触发
+    /// 同一季读取，合并成一次读库与解码，避免 80KB+ 长番季数据被重复反序列化与双次刷新视图。
+    @ObservationIgnored private var seasonOverlayTask: Task<Void, Never>?
+    @ObservationIgnored private var seasonOverlayTaskKey: String?
+    @ObservationIgnored private var completedSeasonOverlayKey: String?
+    /// 当前详情页生命周期内快照下来的 TMDB 端点，避免选集每张卡渲染时重复读 UserDefaults。
+    @ObservationIgnored private var tmdbEndpoints: TMDbEndpoints = TMDbEndpointSettings().endpoints
     /// 补拉防风暴计数：同一轮访问最多补拉 2 次（成功 / 换季 / 重进页复位）。
     private(set) var episodeReloadAttemptCount = 0
     private(set) var detailReloadAttemptCount = 0
@@ -268,16 +275,17 @@ final class DetailViewModel {
         return episodeSlots.first(where: { $0.id == selectedEpisodeID })?.placeholder
     }
 
-    /// 当前可播放的本地条目：电影为自身（未入库电影为 nil），剧集为当前选中的本地分集。
+    /// 当前可播放的本地条目：电影为自身（未入库或不可用时为 nil），剧集为当前选中的可用本地分集。
     var playableItem: MediaItem? {
         guard !isUncollectedItem else { return nil }
         switch shown.kind {
         case .series:
-            return selectedEpisode
+            guard let episode = selectedEpisode, episode.playable else { return nil }
+            return episode
         case .boxSet:
             return nil
         default:
-            return shown
+            return shown.playable ? shown : nil
         }
     }
 
@@ -319,7 +327,9 @@ final class DetailViewModel {
             return .notInLibrary
         }
         guard let playable = playableItem else {
-            return .unavailable(label: "播放")
+            let isMissingAsset = !shown.playable
+                || (shown.kind == .series && selectedEpisode?.playable == false)
+            return .unavailable(label: isMissingAsset ? "文件不可用" : "播放")
         }
         if let state = playable.playState, !state.played, state.positionSeconds >= 30 {
             let progress: Double?
@@ -530,10 +540,9 @@ final class DetailViewModel {
     var stills: [DetailStill] { stillPaths.map(DetailStill.init(path:)) }
     var hasStills: Bool { !stillPaths.isEmpty }
 
-    /// 剧照取图目标：TMDB CDN 免鉴权，不带服务端凭证。镜像源由
-    /// `TMDbImageSize.url` 现读设置，和海报 / 背景图同一条链。
+    /// 剧照取图目标：TMDB CDN 免鉴权，不带服务端凭证。使用 VM 缓存端点，避免渲染每张卡重复读 UserDefaults。
     func stillTarget(path: String, width: Int) -> (url: URL?, authHeader: String?) {
-        (TMDbImageSize.url(path: path, requestedWidth: width), nil)
+        (TMDbImageSize.url(path: path, requestedWidth: width, endpoints: tmdbEndpoints), nil)
     }
 
     // MARK: - 同系列电影（TMDB 合集）
@@ -591,11 +600,11 @@ final class DetailViewModel {
             .homeStillImageTarget(app?.server, width: width)
             ?? (url: nil, authHeader: nil)
         let policy = app?.tmdbImagePolicy ?? TMDbImagePolicy()
-        guard let tmdbURL = TMDbImageSize.url(path: entry.part.backdropPath, requestedWidth: width)
+        guard let tmdbURL = TMDbImageSize.url(path: entry.part.backdropPath, requestedWidth: width, endpoints: tmdbEndpoints)
         else {
             // 未入库的占位没有本地条目兜底：背景缺图时用 TMDB 竖版海报填上 16:9 卡位。
             if entry.item == nil,
-               let posterURL = TMDbImageSize.url(path: entry.part.posterPath, requestedWidth: width) {
+               let posterURL = TMDbImageSize.url(path: entry.part.posterPath, requestedWidth: width, endpoints: tmdbEndpoints) {
                 return (posterURL, nil)
             }
             return serverTarget
@@ -614,9 +623,9 @@ final class DetailViewModel {
         let policy = app?.tmdbImagePolicy ?? TMDbImagePolicy()
         let serverTarget = shown.imageTarget(app?.server, kind: .primary, width: width)
         let url = DisplayMetadata.posterURL(serverURL: serverTarget.url, overlay: tmdbOverlay,
-                                           requestedWidth: width, policy: policy)
+                                           requestedWidth: width, policy: policy, endpoints: tmdbEndpoints)
         // TMDB 的图**免鉴权**：给它带服务端凭证既无意义、也把凭证多送一处。
-        return (url, DisplayMetadata.isTMDbImage(url) ? nil : serverTarget.authHeader)
+        return (url, DisplayMetadata.isTMDbImage(url, endpoints: tmdbEndpoints) ? nil : serverTarget.authHeader)
     }
 
     /// 演员头像取图目标。
@@ -626,7 +635,7 @@ final class DetailViewModel {
     /// 这里优先走 TMDB CDN（免鉴权），取不到才回落到服务端的演员图。
     func castImageTarget(for person: MediaItem.Person, width: Int) -> (url: URL?, authHeader: String?) {
         if let path = tmdbOverlay?.profilePath(forPersonID: person.id),
-           let url = TMDbImageSize.url(path: path, requestedWidth: width) {
+           let url = TMDbImageSize.url(path: path, requestedWidth: width, endpoints: tmdbEndpoints) {
             return (url, nil)
         }
         // TMDB 补全的演员 id 在服务端不存在（实测 `/Items/tmdb-xxxx/Images/Primary` → 400）。
@@ -654,9 +663,10 @@ final class DetailViewModel {
             serverURL: serverTarget.url,
             overlay: tmdbOverlay,
             requestedWidth: maxWidth,
-            policy: policy
+            policy: policy,
+            endpoints: tmdbEndpoints
         )
-        if DisplayMetadata.isTMDbImage(url) {
+        if DisplayMetadata.isTMDbImage(url, endpoints: tmdbEndpoints) {
             return (url, nil, nil)
         }
         return (url, serverTarget.authHeader, app?.server?.profile.imageCacheScope)
@@ -673,7 +683,7 @@ final class DetailViewModel {
         guard policy.replacesExisting || serverTarget.url == nil,
               let number = episode.episodeNumber,
               let path = tmdbSeasonOverlay?.episodeStillPath(number: number),
-              let url = TMDbImageSize.url(path: path, requestedWidth: width)
+              let url = TMDbImageSize.url(path: path, requestedWidth: width, endpoints: tmdbEndpoints)
         else { return serverTarget }
         // TMDB 的图**免鉴权**：给它带服务端凭证既无意义、也把凭证多送一处。
         return (url, nil)
@@ -742,7 +752,7 @@ final class DetailViewModel {
     func resolveBackdropSource() async {
         // 未 attach 也完成解析状态，避免来源永远悬而未决。
         if let app {
-            tmdbOverlay = await app.tmdbOverlay(for: item)
+            setTMDbOverlay(await app.tmdbOverlay(for: item))
         }
         backdropLatch.markResolved()
         lockBackdropTargetsIfNeeded()
@@ -810,7 +820,7 @@ final class DetailViewModel {
     /// TMDB 的图免鉴权，所以 TMDB 分支不带服务端凭证；兜底分支要走服务端，凭证由它自己带。
     func placeholderThumbTarget(for placeholder: EpisodePlaceholder, width: Int)
         -> (url: URL?, authHeader: String?) {
-        if let url = TMDbImageSize.url(path: placeholder.stillPath, requestedWidth: width) {
+        if let url = TMDbImageSize.url(path: placeholder.stillPath, requestedWidth: width, endpoints: tmdbEndpoints) {
             return (url, nil)
         }
         return shown.homeStillImageTarget(app?.server, width: width)
@@ -831,10 +841,15 @@ final class DetailViewModel {
         detailReloadTask = nil
         movieChaptersTask?.cancel()
         movieChaptersTask = nil
+        seasonOverlayTask?.cancel()
+        seasonOverlayTask = nil
+        seasonOverlayTaskKey = nil
+        completedSeasonOverlayKey = nil
         detailReloadAttemptCount = 0
         isPageActive = true
         self.app = app
         attachedSessionGeneration = app.sessionGeneration
+        tmdbEndpoints = TMDbEndpointSettings().endpoints
         rebuildDisplaySeasons()
         let target = app.currentAmbienceTarget
         backdropArtwork.captureEntry(target: .init(url: target.url, authHeader: target.authHeader, cacheScope: app.activeImageCacheScope))
@@ -846,6 +861,19 @@ final class DetailViewModel {
         detailReloadTask = nil
         movieChaptersTask?.cancel()
         movieChaptersTask = nil
+        seasonOverlayTask?.cancel()
+        seasonOverlayTask = nil
+        seasonOverlayTaskKey = nil
+    }
+
+    private func setTMDbOverlay(_ value: TMDbOverlay?) {
+        guard value != tmdbOverlay else { return }
+        tmdbOverlay = value
+    }
+
+    private func setTMDbSeasonOverlay(_ value: TMDbOverlay?) {
+        guard value != tmdbSeasonOverlay else { return }
+        tmdbSeasonOverlay = value
     }
 
     // MARK: - 选中
@@ -858,7 +886,11 @@ final class DetailViewModel {
     func selectSeason(_ seasonID: String) {
         guard seasonID != selectedSeasonID else { return }
         selectedSeasonID = seasonID
-        tmdbSeasonOverlay = nil
+        seasonOverlayTask?.cancel()
+        seasonOverlayTask = nil
+        seasonOverlayTaskKey = nil
+        completedSeasonOverlayKey = nil
+        setTMDbSeasonOverlay(nil)
         bangumiCandidates = []
         // 换季 = 新一轮取数，补拉预算清零。
         episodeReloadAttemptCount = 0
@@ -914,13 +946,17 @@ final class DetailViewModel {
                 }
             }
         }
-        displaySeasons = merged
+        if displaySeasons != merged {
+            displaySeasons = merged
+        }
     }
 
     // MARK: - 加载
 
     func load() async {
         guard let app else { return }
+        tmdbEndpoints = TMDbEndpointSettings().endpoints
+        completedSeasonOverlayKey = nil
         if let tmdbID = item.uncollectedTMDBMovieID {
             await loadUncollectedTMDBMovie(app: app, tmdbID: tmdbID)
             return
@@ -954,7 +990,7 @@ final class DetailViewModel {
         if let cached {
             applyDetailContent(cached.value)
             cachedContentFetchedAt = cached.fetchedAt
-            if cached.isFresh(ttl: Self.detailFreshness) {
+            if cached.isFresh(ttl: Self.detailFreshness, now: app.metadata.currentDate()) {
                 isLoading = false
                 loadError = nil
                 staleNotice = nil
@@ -1021,7 +1057,7 @@ final class DetailViewModel {
             scheduleDetailReloadAfterCancellation()
             return
         } catch where MediaFailure.isNotFound(error) {
-            // 条目已在服务端删除：清空旧缓存展示，给出明确提示并同步首页。
+            // 条目已在服务端删除：清空旧缓存展示，给出明确提示、标记观看历史并同步首页。
             detail = nil
             seasons = []
             episodes = []
@@ -1033,6 +1069,17 @@ final class DetailViewModel {
             movieChaptersTask = nil
             chapters = []
             isLoading = false
+            if let profile = app.server?.profile {
+                let sourceID = ServerViewingHistory.sourceID(for: profile)
+                let deletedID = item.id
+                Task {
+                    if (try? await AppPlaybackHistoryStore.shared.markDeleted(sourceID: sourceID, itemID: deletedID)) == true {
+                        await MainActor.run {
+                            NotificationCenter.default.post(name: AppPlaybackHistoryStore.changed, object: nil)
+                        }
+                    }
+                }
+            }
             Task { await app.loadHome() }
             return
         } catch let e as JellyfinError {
@@ -1138,10 +1185,14 @@ final class DetailViewModel {
         // 让「上屏时已解析」这条顺序断言失去判别力（见 `onApplyDetailContent`）。
         if let onApplyDetailContent { onApplyDetailContent() }
         detailReloadAttemptCount = 0
-        detail = content.item
-        seasons = content.seasons
-        collectionMembers = content.collectionMembers
-        collectionMembersTotalCount = content.collectionMembersTotalCount
+        if detail != content.item { detail = content.item }
+        if seasons != content.seasons { seasons = content.seasons }
+        if collectionMembers != content.collectionMembers {
+            collectionMembers = content.collectionMembers
+        }
+        if collectionMembersTotalCount != content.collectionMembersTotalCount {
+            collectionMembersTotalCount = content.collectionMembersTotalCount
+        }
         membersNextStartIndex = content.collectionMembers.count
         prepareBackdrop()
 
@@ -1150,20 +1201,23 @@ final class DetailViewModel {
         }
         let preferred = app?.preferredSeasonID(in: content.seasons, seriesID: content.item.id)
         if selectedSeasonID == nil || !(content.seasons.contains { $0.id == selectedSeasonID }) {
-            selectedSeasonID = preferred ?? content.episodesSeasonID
+            let nextSeasonID = preferred ?? content.episodesSeasonID
+            if selectedSeasonID != nextSeasonID {
+                selectedSeasonID = nextSeasonID
+            }
         }
         guard let seasonID = selectedSeasonID else { return }
         if let cached = episodesBySeason[seasonID] {
-            episodes = cached
+            if episodes != cached { episodes = cached }
             let restored = selectedEpisodeBySeason[seasonID]
                 .flatMap { id in cached.contains { $0.id == id } ? id : nil }
                 ?? app?.preferredEpisodeID(in: cached, seriesID: content.item.id)
-            selectedEpisodeID = restored
-            episodeScrollFocusID = restored
+            if selectedEpisodeID != restored { selectedEpisodeID = restored }
+            if episodeScrollFocusID != restored { episodeScrollFocusID = restored }
         } else {
-            episodes = []
-            selectedEpisodeID = nil
-            episodeScrollFocusID = nil
+            if !episodes.isEmpty { episodes = [] }
+            if selectedEpisodeID != nil { selectedEpisodeID = nil }
+            if episodeScrollFocusID != nil { episodeScrollFocusID = nil }
         }
     }
 
@@ -1443,12 +1497,14 @@ final class DetailViewModel {
         defer { isLoadingMembers = false }
 
         if reset {
-            // 详情刷新已经带回首屏成员：直接用仓储内存，不再重复请求。
-            if let cached = await app.metadata.cachedCollectionMembers(itemID: shown.id),
-               cached.source == .memory {
+            // 详情刷新已经带回首屏成员：内存快照在新鲜度内直接复用；过期或磁盘来源
+            // 先上屏再走网络确认，避免同一会话久挂后合集增删条目残留。
+            if let cached = await app.metadata.cachedCollectionMembers(itemID: shown.id) {
                 applyMembersPage(cached.value)
                 membersLoadError = nil
-                return
+                if cached.isFresh(ttl: Self.detailFreshness, now: app.metadata.currentDate()) {
+                    return
+                }
             }
         }
         let startIndex = reset ? 0 : membersNextStartIndex
@@ -1492,7 +1548,7 @@ final class DetailViewModel {
         await refreshOverlayThenReload(
             read: { await app.tmdbOverlay(for: self.shown) },
             refresh: { await app.refreshTMDb(for: self.shown) },
-            apply: { self.tmdbOverlay = $0 },
+            apply: { self.setTMDbOverlay($0) },
             onRefreshed: { prepareBackdrop() }
         )
         await loadMovieCollectionIfNeeded()
@@ -1588,56 +1644,94 @@ final class DetailViewModel {
     /// 单独一个方法而不是塞进 `loadEpisodes()`：后者在「这一季已拉过」时会提前 return，
     /// 而季的 TMDB 数据那时同样需要——两件事的缓存粒度不同（集列表 vs 季元数据）。
     ///
+    /// 内部按 `(selectedSeasonID, seasonNumber, entityKey, fileSourceID, configured)` 做单飞合并：
+    /// `DetailViewModel.load()` 与视图 `.task(id: selectedSeasonID)` 并发调用同一季时共享一次读库与解码。
     /// 失败/未配置一律静默：TMDB 是可选增强，任何问题都不该影响剧集页。
     func loadSeasonOverlay() async {
         guard let app, shown.kind == .series else {
-            tmdbSeasonOverlay = nil
+            setTMDbSeasonOverlay(nil)
             return
+        }
+        let seasonID = selectedSeasonID
+        let seasonNumber = selectedSeason?.seasonNumber
+        let entityKey = tmdbOverlay?.entityKey.storageKey ?? ""
+        let requestKey = "\(seasonID ?? "-")|\(seasonNumber.map(String.init) ?? "-")|\(entityKey)|\(app.activeFileSourceID ?? "")|\(app.tmdb.isConfigured)|\(app.tmdb.language)"
+
+        if completedSeasonOverlayKey == requestKey {
+            return
+        }
+        if seasonOverlayTaskKey == requestKey, let existing = seasonOverlayTask {
+            await existing.value
+            return
+        }
+
+        seasonOverlayTask?.cancel()
+        seasonOverlayTaskKey = requestKey
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.performSeasonOverlayLoad(app: app, expectedKey: requestKey)
+        }
+        seasonOverlayTask = task
+        await task.value
+    }
+
+    private func performSeasonOverlayLoad(app: AppModel, expectedKey: String) async {
+        defer {
+            if seasonOverlayTaskKey == expectedKey {
+                seasonOverlayTaskKey = nil
+                seasonOverlayTask = nil
+            }
         }
         if app.activeFileSourceID != nil {
             if let seasonID = selectedSeasonID,
                let rawSeason = fileLibrarySeasonItems[seasonID] {
-                tmdbSeasonOverlay = FileLibraryProjection.tmdbOverlay(
+                setTMDbSeasonOverlay(FileLibraryProjection.tmdbOverlay(
                     for: rawSeason,
                     seriesTMDbID: shown.tmdbID.flatMap(Int.init)
-                )
+                ))
+                completedSeasonOverlayKey = expectedKey
                 return
             }
             guard let number = selectedSeason?.seasonNumber,
                   let tvID = shown.tmdbID.flatMap(Int.init),
                   app.tmdb.isConfigured
             else {
-                tmdbSeasonOverlay = nil
+                setTMDbSeasonOverlay(nil)
                 return
             }
             await refreshOverlayThenReload(
                 read: { await app.tmdbSeasonOverlay(tvID: tvID, seasonNumber: number) },
                 refresh: { await app.refreshTMDbSeason(tvID: tvID, seasonNumber: number) },
-                apply: { self.tmdbSeasonOverlay = $0 }
+                apply: { self.setTMDbSeasonOverlay($0) }
             )
+            if !Task.isCancelled { completedSeasonOverlayKey = expectedKey }
             return
         }
         guard let number = selectedSeason?.seasonNumber else {
-            tmdbSeasonOverlay = nil
+            setTMDbSeasonOverlay(nil)
             return
         }
         if let seriesLink = await app.tmdbSeriesLink(for: shown) {
+            guard !Task.isCancelled else { return }
             await refreshOverlayThenReload(
                 read: { await app.tmdbSeasonOverlay(seriesLink: seriesLink, seasonNumber: number) },
                 refresh: { await app.refreshTMDbSeason(seriesLink: seriesLink, seasonNumber: number) },
-                apply: { self.tmdbSeasonOverlay = $0 }
+                apply: { self.setTMDbSeasonOverlay($0) }
             )
+            if !Task.isCancelled { completedSeasonOverlayKey = expectedKey }
             return
         }
         if case .tv(let tvID)? = tmdbOverlay?.entityKey, app.tmdb.isConfigured {
+            guard !Task.isCancelled else { return }
             await refreshOverlayThenReload(
                 read: { await app.tmdbSeasonOverlay(tvID: tvID, seasonNumber: number) },
                 refresh: { await app.refreshTMDbSeason(tvID: tvID, seasonNumber: number) },
-                apply: { self.tmdbSeasonOverlay = $0 }
+                apply: { self.setTMDbSeasonOverlay($0) }
             )
+            if !Task.isCancelled { completedSeasonOverlayKey = expectedKey }
             return
         }
-        tmdbSeasonOverlay = nil
+        setTMDbSeasonOverlay(nil)
     }
 
     func loadEpisodes() async {
@@ -1661,14 +1755,14 @@ final class DetailViewModel {
         }
         // 这一季已经拉过：同步换上，不清空、不转圈、不发请求。
         if let cached = episodesBySeason[seasonID] {
-            episodes = cached
+            if episodes != cached { episodes = cached }
             let restored = selectedEpisodeBySeason[seasonID]
                 .flatMap { id in cached.contains { $0.id == id } ? id : nil }
                 ?? app.preferredEpisodeID(in: cached, seriesID: shown.id)
-            selectedEpisodeID = restored
-            episodeScrollFocusID = restored
-            isLoadingEpisodes = false
-            episodeLoadError = nil
+            if selectedEpisodeID != restored { selectedEpisodeID = restored }
+            if episodeScrollFocusID != restored { episodeScrollFocusID = restored }
+            if isLoadingEpisodes { isLoadingEpisodes = false }
+            if episodeLoadError != nil { episodeLoadError = nil }
             episodeReloadAttemptCount = 0
             return
         }
@@ -1711,7 +1805,7 @@ final class DetailViewModel {
             let restored = app.preferredEpisodeID(in: cached.value, seriesID: shown.id)
             selectedEpisodeID = restored
             episodeScrollFocusID = restored
-            if cached.source == .memory {
+            if cached.isFresh(ttl: Self.detailFreshness, now: app.metadata.currentDate()) {
                 isLoadingEpisodes = false
                 episodeLoadError = nil
                 episodeReloadAttemptCount = 0
@@ -1824,8 +1918,13 @@ final class DetailViewModel {
             // 关掉开关 = 退回加占位之前的行为（`episodes` 就是全部）。
             slots = episodes.map(EpisodeSlot.local)
         }
-        episodeSlots = slots
-        episodeChunks = EpisodeChunker.chunk(slots)
+        let chunks = EpisodeChunker.chunk(slots)
+        if episodeSlots != slots {
+            episodeSlots = slots
+        }
+        if episodeChunks != chunks {
+            episodeChunks = chunks
+        }
         // 未入库季没有本地分集：TMDB 季数据到达后自动选中首个占位分集，方便直接查看简介与操作。
         if selectedSeason?.uncollectedTMDBSeasonNumber != nil,
            canInspectUncollectedItems,

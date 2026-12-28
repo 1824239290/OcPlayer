@@ -19,6 +19,7 @@ struct BangumiHomeView: View {
     @Environment(BangumiCoordinator.self) private var bangumi
     @Environment(AppModel.self) private var app
     @Environment(\.contentLeading) private var contentLeading
+    @Environment(\.scenePhase) private var scenePhase
 
     /// 在播列表分页器。懒建一次；fetch 闭包读的 @State/@AppStorage 都是存储引用，
     /// 排序切换、登录态变化时读到的是当前值。
@@ -29,8 +30,25 @@ struct BangumiHomeView: View {
     @State private var isRefreshing = false
     /// 标记章节等写操作的失败文案（以前这些错误是全静默的）。
     @State private var actionError: String?
-    /// 已经自动触发过首次同步，避免反复重试。
+    /// 本次进入页面是否已触发过自动同步（防抖标记，离页后复位，避免切换排序重复同步）。
     @State private var didAutoSync = false
+
+    /// Bangumi「在看」收藏自动增量同步间隔（30 分钟）。
+    /// 避免每次切回分区都打网络，又能在长期使用或网页端删改收藏后及时对账。
+    static let autoSyncFreshness: TimeInterval = 30 * 60
+
+    /// 判定进入 Bangumi 进度页时是否需要静默增量同步。
+    /// - `updatedAt <= 0`（从未同步过）→ 需要；
+    /// - 距上次同步已超过 `freshness` → 需要；
+    /// - 处于新鲜度窗口内（含设备时钟回拨）→ 跳过。
+    static func shouldAutoSyncCollections(
+        updatedAt: Int,
+        now: Date = Date(),
+        freshness: TimeInterval = autoSyncFreshness
+    ) -> Bool {
+        guard updatedAt > 0 else { return true }
+        return now.timeIntervalSince1970 - TimeInterval(updatedAt) >= freshness
+    }
 
     /// 一页的条数。首屏不再一次拉 100 条：每条要额外查一遍章节窗口，
     /// 100 条就是几千行章节 + 上千次 JSON 解码，全在一次 await 里做完。
@@ -117,6 +135,16 @@ struct BangumiHomeView: View {
         }
         .task(id: loadKey) {
             if externalSearchQuery == nil { await loadIfReady() }
+        }
+        .onDisappear {
+            didAutoSync = false
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard newPhase == .active, externalSearchQuery == nil,
+                  bangumi.isAuthenticated, bangumi.isDatabaseReady,
+                  Self.shouldAutoSyncCollections(updatedAt: bangumi.context.store.collectionsUpdatedAt)
+            else { return }
+            Task { await refresh(force: false) }
         }
         .task(id: externalSearchQuery) {
             guard let query = externalSearchQuery else { return }
@@ -516,7 +544,7 @@ struct BangumiHomeView: View {
 
     // MARK: - 数据
 
-    /// 登录 + 建库都就绪才读；首次（从未同步过）自动拉一次，省得让用户先点刷新。
+    /// 登录 + 建库都就绪才读；从未同步过或距上次同步超过 TTL 时静默增量同步。
     private func loadIfReady() async {
         guard bangumi.isAuthenticated, bangumi.isDatabaseReady else {
             return
@@ -530,8 +558,8 @@ struct BangumiHomeView: View {
         // 打开这一页才校验登录态（App 启动时不发请求）。
         bangumi.revalidateSessionIfNeeded()
         await progressLoader?.loadInitial()
-        guard !didAutoSync, progressLoader?.items.isEmpty == true,
-              bangumi.context.store.collectionsUpdatedAt == 0
+        guard !didAutoSync,
+              Self.shouldAutoSyncCollections(updatedAt: bangumi.context.store.collectionsUpdatedAt)
         else { return }
         didAutoSync = true
         await refresh(force: false)

@@ -24,6 +24,7 @@ extension Color {
 /// （点选中，顶部主按钮开播）。
 struct DetailView: View {
     @Environment(AppModel.self) private var app
+    @Environment(BangumiCoordinator.self) private var bangumi
     @Environment(MoviePilotCoordinator.self) private var moviepilot
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.contentLeading) private var contentLeading
@@ -33,6 +34,8 @@ struct DetailView: View {
 
     /// 集成开关（设置页「启用 MoviePilot」，默认开）：决定未入库主按钮显示「MoviePilot 搜索下载」还是不可交互的「未入库」。
     @AppStorage(SettingsKeys.moviepilotEnabled) private var moviepilotEnabled = true
+    /// 集成开关（设置页「启用 Bangumi」，默认开）：用于未配置 TMDB 且尚未翻到第二页时的轻量占位兜底。
+    @AppStorage(SettingsKeys.bangumiEnabled) private var bangumiEnabled = true
 
     /// 列表页带来的初版数据（立即可渲染），网络刷新后覆盖。
     let item: MediaItem
@@ -67,6 +70,11 @@ struct DetailView: View {
     /// 会不会被用由 `detailLayoutStyle` 决定，不由这里的存在与否决定——
     /// 声明成平台条件会让版式判定散回编译期，正是这次要消掉的东西。
     @State private var pager = DetailPagePager()
+    /// 翻页版式的第二页（正文滚动区）延迟挂载开关：
+    /// 进页停在第一页（封面）时不提前构建不可见的第二页（第二套选集、Bangumi 全量章节网格、
+    /// 媒体信息、剧照与相似推荐），避免在 360ms 进页擦除转场窗口内阻塞主线程；
+    /// 一旦翻到第二页即锁存为 `true`，翻回第一页后保持挂载以保留滚动位置与状态。
+    @State private var hasMountedBody = false
 
     /// iPhone 使用竖向封面和模糊遮罩。
     private var isPhoneDevice: Bool {
@@ -149,12 +157,14 @@ struct DetailView: View {
         GeometryReader { geo in
             let size = geo.size
             ZStack(alignment: .top) {
-                detailScroll
-                    .maskWipeLayer(
-                        progress: pager.bodyRevealProgress,
-                        reversed: pager.isReturningToArt,
-                        role: pager.bodyWipeRole
-                    )
+                if hasMountedBody || pager.page == .body {
+                    detailScroll
+                        .maskWipeLayer(
+                            progress: pager.bodyRevealProgress,
+                            reversed: pager.isReturningToArt,
+                            role: pager.bodyWipeRole
+                        )
+                }
 
                 artPage(size: size)
                     #if os(iOS)
@@ -299,12 +309,44 @@ struct DetailView: View {
             model.attach(app)
             await model.load()
         }
+        .task(id: model.selectedSeasonID) {
+            // 挂在页面根节点而不是第二页的 `seasonBar`：第二页延迟挂载时，
+            // 第一页切季仍须立即拉取对应季的分集与 TMDB 季叠加层；
+            // `loadSeasonOverlay()` 内部已按季单飞合并，不会与 `load()` 重复解码。
+            guard model.shown.kind == .series, model.selectedSeasonID != nil else { return }
+            async let episodes: Void = model.loadEpisodes()
+            async let seasonTMDb: Void = model.loadSeasonOverlay()
+            _ = await (episodes, seasonTMDb)
+        }
+        .task(id: bangumiFallbackTaskKey) {
+            // 仅在第二页尚未挂载、未配置 TMDB 且启用了 Bangumi 时，做一次纯数据读取以保留
+            // 第一页的 Bangumi 占位兜底能力（不创建任何 Bangumi 章节格子视图）。
+            guard detailLayoutStyle == .flip,
+                  !hasMountedBody,
+                  model.shown.kind == .series,
+                  !model.isUncollectedItem,
+                  !app.tmdb.isConfigured,
+                  bangumiEnabled,
+                  bangumi.isAuthenticated,
+                  bangumi.isDatabaseReady,
+                  let subjectID = BangumiMatcher.linkedSubjectID(for: model.shown, selectedSeason: selectedSeason)
+            else { return }
+            guard let episodes = try? await bangumi.context.fetchEpisodes(subjectId: subjectID),
+                  !Task.isCancelled else { return }
+            model.acceptBangumiCandidates(EpisodePlaceholderSource.bangumiCandidates(from: episodes))
+        }
+        .onChange(of: pager.page) { _, newPage in
+            if newPage == .body, !hasMountedBody {
+                hasMountedBody = true
+            }
+        }
         .onChange(of: reduceMotion, initial: true) { _, newValue in
             pager.reduceMotion = newValue
             pager.vertical = isPhoneDevice
         }
         .onChange(of: detailLayoutStyle) { _, _ in
             pager.reset()
+            hasMountedBody = false
         }
         #if os(macOS)
         // 翻页状态机：滚轮监视器只在本页是栈顶且翻页布局生效时安装
@@ -333,6 +375,19 @@ struct DetailView: View {
             // 补拉照跑——正是要救的场景）。
             model.episodeReloadTask?.cancel()
         }
+    }
+
+    /// 未挂载第二页且未配 TMDB 时用于驱动 Bangumi 本地兜底占位的触发键。
+    private var bangumiFallbackTaskKey: String {
+        guard detailLayoutStyle == .flip,
+              !hasMountedBody,
+              model.shown.kind == .series,
+              !model.isUncollectedItem,
+              !app.tmdb.isConfigured,
+              bangumiEnabled,
+              bangumi.isAuthenticated,
+              bangumi.isDatabaseReady else { return "" }
+        return "\(model.shown.id)|\(selectedSeason?.id ?? "-")"
     }
 
     // MARK: - 详情页正文（= 翻页布局里的第二页）
@@ -583,10 +638,10 @@ struct DetailView: View {
             iconName = nil
             titleText = "未入库"
             progress = nil
-        case .unavailable:
+        case .unavailable(let label):
             isInteractive = false
-            iconName = "play.fill"
-            titleText = compactPlayButtonTitle
+            iconName = label == "播放" ? "play.fill" : "exclamationmark.triangle"
+            titleText = label == "播放" ? compactPlayButtonTitle : label
             progress = nil
         }
 
@@ -1241,12 +1296,6 @@ struct DetailView: View {
         .padding(.horizontal, detailHorizontalInset)
         .padding(.top, 26)
         .padding(.bottom, 12)
-        .task(id: model.selectedSeasonID) {
-            // 集列表与季的 TMDB 数据缓存粒度不同（见 VM 注释），并行取。
-            async let episodes: Void = model.loadEpisodes()
-            async let seasonTMDb: Void = model.loadSeasonOverlay()
-            _ = await (episodes, seasonTMDb)
-        }
     }
 
     /// 标题位的季入口：多季时是季选择菜单，单季时退回季名纯文本

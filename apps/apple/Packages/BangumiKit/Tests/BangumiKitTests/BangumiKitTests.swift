@@ -63,6 +63,18 @@ struct BangumiKitTests {
         #expect(BangumiFixture.episode(id: 4, subjectID: 1, sort: 4, airdate: "2026-13-45").airDateValue == nil)
     }
 
+    /// 快速 `airDateValue` 解析与缓存必须与 `DateFormatter("yyyy-MM-dd")` 保持完全一致。
+    @Test func airDateValueMatchesDateFormatter() {
+        let reference = DateFormatter()
+        reference.dateFormat = "yyyy-MM-dd"
+        reference.locale = Locale(identifier: "en_US_POSIX")
+        for raw in ["2024-02-29", "2025-02-29", "2026-07-04", "2026-04-31", "2026-1-5", "", "待定"] {
+            let expected = raw.isEmpty ? nil : reference.date(from: raw)
+            let actual = BangumiFixture.episode(id: 10, subjectID: 1, sort: 1, airdate: raw).airDateValue
+            #expect(actual == expected)
+        }
+    }
+
     /// `aired` 拆出 `airDateValue` 之后语义必须逐字不变：过去 → true，
     /// 未来 → false，**空 / 坏值 → false**（章节网格据此禁用标记）。
     @Test func airedSemanticsUnchangedAfterExtraction() {

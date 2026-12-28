@@ -151,6 +151,16 @@ internal sealed class PlaybackProgressButton : Button
         if (IsLoaded) UpdateBackgrounds();
     }
 
+    public void SetUnavailableMode(string label = "文件不可用")
+    {
+        _progress = 0;
+        Content = label;
+        IsEnabled = false;
+        AutomationProperties.SetName(this, label);
+        AutomationProperties.SetHelpText(this, "当前没有可用的播放文件");
+        if (IsLoaded) UpdateBackgrounds();
+    }
+
     private static Palette ResolvePalette(ElementTheme theme)
     {
         _ = UiSettings;

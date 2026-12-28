@@ -32,13 +32,21 @@ final class MetadataCoordinator {
     @ObservationIgnored private var repository: MediaRepository?
     @ObservationIgnored private var sessionGeneration: UInt64 = 0
     @ObservationIgnored private let openStore: @Sendable (URL) async throws -> MetadataStore
+    @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private(set) var pendingPlaybackProgressWrite: Task<Void, Never>?
 
-    init(openStore: @escaping @Sendable (URL) async throws -> MetadataStore = {
-        try MetadataCache.open(at: $0)
-    }) {
+    init(
+        openStore: @escaping @Sendable (URL) async throws -> MetadataStore = {
+            try MetadataCache.open(at: $0)
+        },
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
         self.openStore = openStore
+        self.now = now
     }
+
+    /// 当前仓储时钟（供详情页等新鲜度判定与仓储写入共用同一时钟源，测试可推进）。
+    func currentDate() -> Date { now() }
 
     // MARK: - 建库
 
@@ -114,7 +122,7 @@ final class MetadataCoordinator {
         guard !Task.isCancelled, generation == sessionGeneration else { return nil }
         // 同一会话的其他调用者可能已经完成创建。安装过程在主 actor 上无悬挂点。
         if let repository { return repository }
-        let repo = MediaRepository(server: server, store: store)
+        let repo = MediaRepository(server: server, store: store, now: now)
         repository = repo
         return repo
     }

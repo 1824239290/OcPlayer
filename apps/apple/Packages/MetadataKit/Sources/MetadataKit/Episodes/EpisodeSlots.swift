@@ -270,20 +270,12 @@ public enum EpisodeSlotBuilder {
 
 extension TMDbOverlay {
 
-    /// 这一季的占位候选。
+    /// 这一季的占位候选（构造时已预构建，O(1) 读取，避免主线程重复解析日期）。
     ///
     /// 只有**季叠加层**才有 `episodes`（剧集级 / 电影的叠加层恒为空数组），所以非季
     /// 叠加层自然返回 `[]`，调用方不需要再判类型。
     public var episodeCandidates: [EpisodeCandidate] {
-        episodes.map { entry in
-            EpisodeCandidate(
-                number: entry.episodeNumber,
-                title: entry.name,
-                overview: entry.overview,
-                stillPath: entry.stillPath,
-                airDate: TMDbAirDate.parse(entry.airDate),
-                runtimeSeconds: entry.runtime.map { Double($0) * 60 })
-        }
+        cachedEpisodeCandidates
     }
 }
 
@@ -293,30 +285,91 @@ extension TMDbOverlay {
 /// 两边算出来的日期若差一天，同一集会在两个来源下被判成不同的播出状态。
 /// 解析不出来一律 nil（= 日期未知），**不拿本地时钟顶替**。
 enum TMDbAirDate {
-    /// `yyyy-MM-dd` 的**共享**解析器。
+    /// `yyyy-MM-dd` 快速解析与本地零点缓存。
     ///
-    /// ⚠️ **不要每次现建**：`DateFormatter()` + `dateFormat` 赋值要现编译 ICU 格式，
-    /// 实测 **43.9 µs/次**（共享后 20 µs/次）。而 `episodeCandidates` 是**没有缓存**的
-    /// 计算属性、对每一集调一次 `parse` —— 一季 1000 集就是 **44 ms** 的主 actor 开销，
-    /// 详情页一次加载会重建 ≥3 次（`DetailViewModel` 的 `episodes` / `tmdbSeasonOverlay` /
-    /// `bangumiCandidates` 三个 didSet）。
-    ///
-    /// `DateFormatter.date(from:)` 本身线程安全；用 `@unchecked Sendable` 持有，
-    /// 与 `BangumiKit.BangumiCollectionTimestamp`、`BangumiEpisodeDTO.airDateParser` 同款。
-    /// **时区口径不能动**：默认（本地）时区的当日零点，必须与 `BangumiEpisodeDTO.airDateValue`
-    /// 逐字一致，差一天会让同一集在两个来源下判成不同播出状态。
+    /// 常见 10 字节 `YYYY-MM-DD` 直接按 ASCII 整数解析并按 `(timeZoneID, packedYMD)` 查缓存，
+    /// 绕开 `DateFormatter` 的 ICU 格式化开销（20 µs → ~0.05 µs）；非常规形态回落到
+    /// 共享 `DateFormatter`，保证 100% 兼容原有边界行为。
     private final class SharedParser: @unchecked Sendable {
         static let shared = SharedParser()
+        private let lock = NSLock()
+        private var cachedTimeZoneID = TimeZone.current.identifier
+        private var cache: [Int: Date] = [:]
+        private let gregorian = Calendar(identifier: .gregorian)
         let formatter: DateFormatter = {
             let formatter = DateFormatter()
             formatter.dateFormat = "yyyy-MM-dd"
             formatter.locale = Locale(identifier: "en_US_POSIX")
             return formatter
         }()
+
+        func parse(_ raw: String) -> Date? {
+            if let (year, month, day) = Self.parseStrictISO(raw) {
+                let packed = (year << 9) | (month << 5) | day
+                let tz = TimeZone.current
+                let tzID = tz.identifier
+                lock.lock()
+                if cachedTimeZoneID != tzID {
+                    cache.removeAll(keepingCapacity: true)
+                    cachedTimeZoneID = tzID
+                }
+                if let hit = cache[packed] {
+                    lock.unlock()
+                    return hit
+                }
+                lock.unlock()
+
+                var comps = DateComponents()
+                comps.calendar = gregorian
+                comps.timeZone = tz
+                comps.year = year
+                comps.month = month
+                comps.day = day
+                guard let date = gregorian.date(from: comps) else { return nil }
+
+                lock.lock()
+                if cachedTimeZoneID == tzID {
+                    if cache.count >= 4096 { cache.removeAll(keepingCapacity: true) }
+                    cache[packed] = date
+                }
+                lock.unlock()
+                return date
+            }
+            return formatter.date(from: raw)
+        }
+
+        private static func parseStrictISO(_ raw: String) -> (Int, Int, Int)? {
+            let bytes = Array(raw.utf8)
+            guard bytes.count == 10, bytes[4] == 45, bytes[7] == 45 else { return nil }
+            func digit(_ index: Int) -> Int? {
+                let b = bytes[index]
+                guard b >= 48 && b <= 57 else { return nil }
+                return Int(b - 48)
+            }
+            guard let y0 = digit(0), let y1 = digit(1), let y2 = digit(2), let y3 = digit(3),
+                  let m0 = digit(5), let m1 = digit(6),
+                  let d0 = digit(8), let d1 = digit(9)
+            else { return nil }
+            let year = y0 * 1000 + y1 * 100 + y2 * 10 + y3
+            let month = m0 * 10 + m1
+            let day = d0 * 10 + d1
+            guard year >= 1, (1...12).contains(month), day >= 1 else { return nil }
+            let maxDay: Int
+            switch month {
+            case 1, 3, 5, 7, 8, 10, 12: maxDay = 31
+            case 4, 6, 9, 11: maxDay = 30
+            case 2:
+                let isLeap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+                maxDay = isLeap ? 29 : 28
+            default: return nil
+            }
+            guard day <= maxDay else { return nil }
+            return (year, month, day)
+        }
     }
 
     static func parse(_ raw: String?) -> Date? {
         guard let raw, !raw.isEmpty else { return nil }
-        return SharedParser.shared.formatter.date(from: raw)
+        return SharedParser.shared.parse(raw)
     }
 }

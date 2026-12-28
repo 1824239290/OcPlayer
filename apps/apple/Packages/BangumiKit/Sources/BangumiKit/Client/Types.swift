@@ -382,18 +382,87 @@ public struct BangumiEpisodeDTO: Codable, Identifiable, Hashable, Sendable {
         collection?.typeEnum ?? .none
     }
 
-    /// `yyyy-MM-dd` 的**共享**解析器（口径见 `airDateValue`）。
+    /// `yyyy-MM-dd` 快速解析与本地零点缓存（口径与 `MetadataKit.TMDbAirDate` 一致）。
     ///
-    /// ⚠️ **不要每次现建**：实测 `DateFormatter()` + `dateFormat` 赋值 **43.9 µs/次**，
-    /// 共享后 20 µs/次。`airDateValue` 是无缓存计算属性、`aired` 又复用它，而选集格
-    /// 一次 body 会读 `aired` 7–8 次 → 单格约 **312 µs**、一屏 40 格约 12.5 ms。
-    /// `DateFormatter.date(from:)` 线程安全（与同包 `BangumiCollectionTimestamp` 同款持有）。
-    nonisolated(unsafe) private static let airDateParser: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        return formatter
-    }()
+    /// 常规 10 字节 `YYYY-MM-DD` 走无 ICU 开销的 ASCII 解析 + 按 `(timeZoneID, packedYMD)` 缓存，
+    /// 非常规形态回落到共享 `DateFormatter`，避免章节网格高频读取 `aired` 时反复进 ICU。
+    private final class AirDateCache: @unchecked Sendable {
+        static let shared = AirDateCache()
+        private let lock = NSLock()
+        private var cachedTimeZoneID = TimeZone.current.identifier
+        private var cache: [Int: Date] = [:]
+        private let gregorian = Calendar(identifier: .gregorian)
+        private let formatter: DateFormatter = {
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyy-MM-dd"
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            return formatter
+        }()
+
+        func parse(_ raw: String) -> Date? {
+            if let (year, month, day) = Self.parseStrictISO(raw) {
+                let packed = (year << 9) | (month << 5) | day
+                let tz = TimeZone.current
+                let tzID = tz.identifier
+                lock.lock()
+                if cachedTimeZoneID != tzID {
+                    cache.removeAll(keepingCapacity: true)
+                    cachedTimeZoneID = tzID
+                }
+                if let hit = cache[packed] {
+                    lock.unlock()
+                    return hit
+                }
+                lock.unlock()
+
+                var comps = DateComponents()
+                comps.calendar = gregorian
+                comps.timeZone = tz
+                comps.year = year
+                comps.month = month
+                comps.day = day
+                guard let date = gregorian.date(from: comps) else { return nil }
+
+                lock.lock()
+                if cachedTimeZoneID == tzID {
+                    if cache.count >= 4096 { cache.removeAll(keepingCapacity: true) }
+                    cache[packed] = date
+                }
+                lock.unlock()
+                return date
+            }
+            return formatter.date(from: raw)
+        }
+
+        private static func parseStrictISO(_ raw: String) -> (Int, Int, Int)? {
+            let bytes = Array(raw.utf8)
+            guard bytes.count == 10, bytes[4] == 45, bytes[7] == 45 else { return nil }
+            func digit(_ index: Int) -> Int? {
+                let b = bytes[index]
+                guard b >= 48 && b <= 57 else { return nil }
+                return Int(b - 48)
+            }
+            guard let y0 = digit(0), let y1 = digit(1), let y2 = digit(2), let y3 = digit(3),
+                  let m0 = digit(5), let m1 = digit(6),
+                  let d0 = digit(8), let d1 = digit(9)
+            else { return nil }
+            let year = y0 * 1000 + y1 * 100 + y2 * 10 + y3
+            let month = m0 * 10 + m1
+            let day = d0 * 10 + d1
+            guard year >= 1, (1...12).contains(month), day >= 1 else { return nil }
+            let maxDay: Int
+            switch month {
+            case 1, 3, 5, 7, 8, 10, 12: maxDay = 31
+            case 4, 6, 9, 11: maxDay = 30
+            case 2:
+                let isLeap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+                maxDay = isLeap ? 29 : 28
+            default: return nil
+            }
+            guard day <= maxDay else { return nil }
+            return (year, month, day)
+        }
+    }
 
     /// 播出日期。nil = **日期未知**（Bangumi 上未定档的集就是空串），
     /// 与「未播出」是两件事——详情页的占位卡据此区分「未播出」与「未入库」：
@@ -403,7 +472,7 @@ public struct BangumiEpisodeDTO: Codable, Identifiable, Hashable, Sendable {
     /// 与 `MetadataKit.TMDbAirDate` 必须一致，否则同一集在两个来源下会差一天。
     public var airDateValue: Date? {
         guard !airdate.isEmpty else { return nil }
-        return Self.airDateParser.date(from: airdate)
+        return AirDateCache.shared.parse(airdate)
     }
 
     /// 该集是否已开播（airdate 有值且不晚于今天）。
