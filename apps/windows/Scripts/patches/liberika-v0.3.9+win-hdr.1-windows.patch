@@ -241,7 +241,7 @@ index a3dda6f..d342a95 100644
          DanmakuItem {
              id,
 diff --git a/xtask/src/main.rs b/xtask/src/main.rs
-index df9e56e..7a56c0b 100644
+index df9e56e..ad95a0b 100644
 --- a/xtask/src/main.rs
 +++ b/xtask/src/main.rs
 @@ -2831,7 +2831,13 @@ fn extract_archive(archive_path: &Path, destination: &Path, source_dir_name: &st
@@ -259,3 +259,12 @@ index df9e56e..7a56c0b 100644
          .arg("-xf")
          .arg(archive_path)
          .arg("-C")
+@@ -3913,7 +3919,7 @@ fn ffmpeg_build_marker_has_current_patchset(marker: &str, expected: &str) -> boo
+ fn shell_escape(value: &str) -> String {
+     if value
+         .chars()
+-        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '/' | ':' | '.' | '_' | '-'))
++        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '/' | ':' | '.' | '_' | '-' | '+'))
+     {
+         return value.to_string();
+     }
