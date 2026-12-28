@@ -19,16 +19,22 @@ enum BangumiEpisodeAction: Equatable {
 ///
 /// 配色沿用 App 既有的两色体系（中性 primary + accent 表示"已生效"），
 /// 不引入新色相：已看是 accent 淡填充，未看是发丝边框。
-struct BangumiEpisodeCell: View {
+struct BangumiEpisodeCell: View, Equatable {
     let episode: BangumiEpisodeDTO
     /// 该格正在提交（请求在途）。
     var isBusy = false
     var onAction: (BangumiEpisodeAction) async -> Void
 
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.episode == rhs.episode && lhs.isBusy == rhs.isBusy
+    }
+
     private var status: BangumiEpisodeCollectionType { episode.collectionTypeEnum }
-    private var isEnabled: Bool { episode.aired && !isBusy }
 
     var body: some View {
+        let aired = episode.aired
+        let isEnabled = aired && !isBusy
+        let statusText = statusLabel(aired: aired)
         Button {
             Task { await onAction(.set(status == .collect ? .none : .collect)) }
         } label: {
@@ -40,23 +46,23 @@ struct BangumiEpisodeCell: View {
                 } else {
                     Text(episode.sortDisplay)
                         .font(.caption.monospacedDigit().weight(.medium))
-                        .foregroundStyle(numberStyle)
+                        .foregroundStyle(numberStyle(aired: aired))
                         .frame(height: 14)
                 }
-                Text(statusLabel)
+                Text(statusText)
                     .font(.system(size: 9))
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
-            .background(fill, in: RoundedRectangle(cornerRadius: Metrics.glassNestedRadius))
-            .overlay(RoundedRectangle(cornerRadius: Metrics.glassNestedRadius).strokeBorder(border, lineWidth: 1))
+            .background(fill(aired: aired), in: RoundedRectangle(cornerRadius: Metrics.glassNestedRadius))
+            .overlay(RoundedRectangle(cornerRadius: Metrics.glassNestedRadius).strokeBorder(border(aired: aired), lineWidth: 1))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
         .contextMenu {
-            if episode.aired {
+            if aired {
                 ForEach(status.otherTypes()) { type in
                     Button {
                         Task { await onAction(.set(type)) }
@@ -77,23 +83,23 @@ struct BangumiEpisodeCell: View {
         #if os(iOS)
         .sensoryFeedback(.impact, trigger: status)
         #endif
-        .help(helpText)
+        .help(helpText(aired: aired, statusText: statusText))
         .accessibilityLabel("\(episode.type.description) \(episode.sortDisplay)")
-        .accessibilityValue(statusLabel)
+        .accessibilityValue(statusText)
     }
 
-    private var statusLabel: String {
-        guard episode.aired else { return "未播" }
+    private func statusLabel(aired: Bool) -> String {
+        guard aired else { return "未播" }
         return status == .none ? "未看" : status.description
     }
 
-    private var numberStyle: HierarchicalShapeStyle {
-        guard episode.aired else { return .tertiary }
+    private func numberStyle(aired: Bool) -> HierarchicalShapeStyle {
+        guard aired else { return .tertiary }
         return status == .dropped ? .secondary : .primary
     }
 
-    private var fill: AnyShapeStyle {
-        guard episode.aired else { return AnyShapeStyle(Color.primary.opacity(0.04)) }
+    private func fill(aired: Bool) -> AnyShapeStyle {
+        guard aired else { return AnyShapeStyle(Color.primary.opacity(0.04)) }
         switch status {
         case .collect: return AnyShapeStyle(.tint.opacity(0.18))
         case .dropped: return AnyShapeStyle(Color.primary.opacity(0.06))
@@ -101,8 +107,8 @@ struct BangumiEpisodeCell: View {
         }
     }
 
-    private var border: AnyShapeStyle {
-        guard episode.aired else { return AnyShapeStyle(Color.primary.opacity(0.06)) }
+    private func border(aired: Bool) -> AnyShapeStyle {
+        guard aired else { return AnyShapeStyle(Color.primary.opacity(0.06)) }
         switch status {
         case .collect: return AnyShapeStyle(.tint.opacity(0.35))
         case .wish: return AnyShapeStyle(.tint.opacity(0.45))
@@ -111,11 +117,11 @@ struct BangumiEpisodeCell: View {
         }
     }
 
-    private var helpText: String {
+    private func helpText(aired: Bool, statusText: String) -> String {
         let name = episode.nameCN.isEmpty ? episode.name : episode.nameCN
         let title = "\(episode.type.name.uppercased()).\(episode.sortDisplay)"
-        guard episode.aired else { return "\(title) 未开播" }
-        return name.isEmpty ? "\(title)（\(statusLabel)）" : "\(title) \(name)（\(statusLabel)）"
+        guard aired else { return "\(title) 未开播" }
+        return name.isEmpty ? "\(title)（\(statusText)）" : "\(title) \(name)（\(statusText)）"
     }
 }
 

@@ -487,7 +487,7 @@ struct EpisodeChunkBar: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                LazyHStack(spacing: 8) {
                     ForEach(chunks) { chunk in
                         Button {
                             onSelect(chunk)
@@ -506,6 +506,7 @@ struct EpisodeChunkBar: View {
                 .padding(.horizontal, leadingInset)
                 .padding(.vertical, 2)
             }
+            .fixedSize(horizontal: false, vertical: true)
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             // 「自动停在选中集那一段」不能只发生在数据上：分区多到一屏放不下时
             // （千集长番 ~37 段），当前段还得滚进视野，否则用户在条上根本看不见它。
