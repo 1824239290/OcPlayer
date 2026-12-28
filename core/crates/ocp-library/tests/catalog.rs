@@ -1383,7 +1383,10 @@ fn deleted_movie_is_hidden_from_query_but_detail_keeps_index_and_progress() {
     let detail = f.store.item(&library.source_id, &movie.item_id).unwrap();
     assert!(!detail.playable);
     assert!(!detail.browsable);
-    assert_eq!(detail.progress.as_ref().map(|p| p.position_seconds), Some(420.0));
+    assert_eq!(
+        detail.progress.as_ref().map(|p| p.position_seconds),
+        Some(420.0)
+    );
 }
 
 #[test]
@@ -1413,7 +1416,10 @@ fn deleted_series_episodes_hide_empty_seasons_and_series_while_keeping_partial_s
     assert_eq!(seasons_after_one[0].child_count, Some(2));
     let eps_after_one = f.query(&library, Some(&season.item_id));
     assert_eq!(
-        eps_after_one.iter().filter_map(|e| e.episode_number).collect::<Vec<_>>(),
+        eps_after_one
+            .iter()
+            .filter_map(|e| e.episode_number)
+            .collect::<Vec<_>>(),
         vec![1, 3]
     );
 
@@ -1424,8 +1430,18 @@ fn deleted_series_episodes_hide_empty_seasons_and_series_while_keeping_partial_s
     assert!(f.query(&library, None).is_empty());
     assert!(f.query(&library, Some(&series.item_id)).is_empty());
     assert!(f.query(&library, Some(&season.item_id)).is_empty());
-    assert!(!f.store.item(&library.source_id, &series.item_id).unwrap().browsable);
-    assert!(!f.store.item(&library.source_id, &season.item_id).unwrap().browsable);
+    assert!(
+        !f.store
+            .item(&library.source_id, &series.item_id)
+            .unwrap()
+            .browsable
+    );
+    assert!(
+        !f.store
+            .item(&library.source_id, &season.item_id)
+            .unwrap()
+            .browsable
+    );
 }
 
 #[test]
