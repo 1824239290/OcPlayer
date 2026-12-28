@@ -33,6 +33,7 @@ struct BangumiChapterSection: View {
     @State private var linkedSubjectID: Int?
     @State private var subject: BangumiSubjectDTO?
     @State private var episodes: [BangumiEpisodeDTO] = []
+    @State private var partitionedEpisodes = EpisodePartition(main: [], sp: [], other: [])
     @State private var isLoading = false
     @State private var isMatching = false
     @State private var attemptedAutoMatchIDs: Set<String> = []
@@ -54,17 +55,11 @@ struct BangumiChapterSection: View {
         return item.seriesID ?? item.id
     }
 
-    /// 三个分类**一次扫完**（`P2-10`，与 `P2-09` 同款）。
-    ///
-    /// 原先三个独立 computed property 各含一次 `episodes.filter`，而 `episodeContent`
-    /// 一次 body 里把它们读了 **6 次**：三个 `if !xxx.isEmpty` + 三次 `episodeGrid(xxx)`。
-    /// 1000 集时就是 6 遍全量 filter + 6 个临时数组（DTO 384 B），
-    /// 而 `body` 会随 `isLoading` / `loadError` / 进度标记变化反复重算。
-    ///
-    /// 逻辑复用 `BangumiKit` 的 `Array<BangumiEpisodeDTO>.partitionedByEpisodeType()`
-    /// （`P2-09` 时抽出来的纯函数，已有等价性用例守着）。
-    private var partitionedEpisodes: EpisodePartition {
-        episodes.partitionedByEpisodeType()
+    /// 仅在章节数组确实变化时更新并重算分区，避免 `body` 随 `isLoading`/`updatingEpisodeID` 重算时重复全量扫描。
+    private func setEpisodes(_ next: [BangumiEpisodeDTO]) {
+        guard next != episodes else { return }
+        episodes = next
+        partitionedEpisodes = next.partitionedByEpisodeType()
     }
 
     var body: some View {
@@ -95,7 +90,7 @@ struct BangumiChapterSection: View {
                     BangumiMatcher.persistLink(subjectID, for: item, season: selectedSeason)
                     linkedSubjectID = subjectID
                     subject = nil
-                    episodes = []
+                    setEpisodes([])
                     loadToken += 1
                 }
             }
@@ -234,6 +229,7 @@ struct BangumiChapterSection: View {
                 ) { action in
                     await perform(action, on: episode)
                 }
+                .equatable()
             }
         }
     }
@@ -252,7 +248,7 @@ struct BangumiChapterSection: View {
         guard bangumi.isAuthenticated, bangumi.isDatabaseReady else {
             linkedSubjectID = nil
             subject = nil
-            episodes = []
+            setEpisodes([])
             onCandidatesLoaded?([])
             return
         }
@@ -275,7 +271,7 @@ struct BangumiChapterSection: View {
 
         guard let subjectID = linkedSubjectID else {
             subject = nil
-            episodes = []
+            setEpisodes([])
             loadError = nil
             // 没关联就没有章节可当兜底来源：明确清空，别让上一次关联的章节继续撑着占位。
             onCandidatesLoaded?([])
@@ -306,9 +302,9 @@ struct BangumiChapterSection: View {
         let cached = try? await bangumi.context.subject(id: subjectID)
         let cachedEpisodes = try? await bangumi.context.fetchEpisodes(subjectId: subjectID)
         guard loadGeneration == generation else { return }
-        if let cached { subject = cached }
+        if let cached, cached != subject { subject = cached }
         if let cachedEpisodes {
-            episodes = cachedEpisodes
+            setEpisodes(cachedEpisodes)
             // 顺带把本篇章节递出去当占位兜底来源。放在这里（而不是 load 的末尾）是因为
             // 它有三条读路径：缓存、远端补齐后重读、播放结束的失效通知——都收在 readLocal。
             onCandidatesLoaded?(EpisodePlaceholderSource.bangumiCandidates(from: cachedEpisodes))
