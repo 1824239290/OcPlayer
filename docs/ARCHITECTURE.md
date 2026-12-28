@@ -20,7 +20,7 @@ Core 功能开关与实际激活不同：`OCP_CORE_ENABLED` / UserDefaults / Inf
 
 ## 外部内核与数据
 
-Apple `apps/apple/Config/Erika.version` 与 Windows `apps/windows/Config/Kernel.version.json` 当前均固定上游 `AimesSoft/liberika` 的 `v0.3.9`。各自补丁、工具链、功能与分发合同保持独立维护。liberika 不纳入仓库历史导入。
+Apple `apps/apple/Config/Erika.version` 固定上游 `AimesSoft/liberika` 的 `v0.3.9`；Windows `apps/windows/Config/Kernel.version.json` 固定自有 fork `1824239290/Erika` 的 `v0.3.9+win-hdr.1`（基于上游 v0.3.9 之后的 main，含 Windows D3D11 HDR10 显示器判定修复）。各自补丁、工具链、功能与分发合同保持独立维护。liberika 不纳入仓库历史导入。
 
 应用标识、数据库格式、配置键、用户数据目录与迁移策略保持不变。验证使用独立测试目录和本地 fixtures，不在用户真实账户上执行写入、OAuth 更新或进度上报。
 

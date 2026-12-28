@@ -6,6 +6,8 @@
 
 ### 改动
 
+- **Windows：SDR 显示器不再因 HDR 片源误开 HDR10 而过曝**（2026-12-28）。liberika 内核钉点切到自有 fork `1824239290/Erika` 的 `v0.3.9+win-hdr.1`（`e73eaac`，含上游 PR #315）：D3D11 渲染器先用 `MonitorFromWindow` + `IDXGIOutput6::GetDesc1` 确认窗口所在显示器真的开启 Windows HDR，再决定是否呈现 HDR10；SDR 桌面、探测失败或显式 SDR 请求都回到 SDR 色调映射，并每 500ms 复查显示器与换屏状态，`getOutputStatus` 上报 `display_hdr_unsupported` 等真实回退原因。应用侧只换钉点，Windows 补丁只剩暂停时外挂字幕导入/切换、暂停态 overlay 刷新、同步删除字幕与解压兼容；同时修好 Windows PowerShell 5.1 下许可目录把许可文本序列化成 `{"value":…}` 的问题并重新生成目录。注意该 tag 基于上游 v0.3.9 之后的 main（26 个提交），Windows 同时带入上游的音轨/字幕自动选择、video cache 复用等更新；HTTP(S) 打开在未显式设置代理时跟随 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 环境变量。回归：内核 `cargo test -p erika hdr10` 12 条、补丁的暂停字幕与 overlay 两条用例通过；Windows Release 构建 0 错误，用户实机播放 HEVC Main10 / BT.2020 / PQ 片源确认输出 `SDR · 8bit`、过曝消失。
+
 - **修复文件媒体库已删条目残留，以及详情分集/合集成员、首页、Bangumi 分区与观看历史的缓存对账与过期**（2026-12-27）。
   - **文件媒体库浏览过滤、可用性透传与本地库进页静默扫描（Core + Apple + Windows，`STALE-02`）**：Core `ocp-library` 完整扫描确认文件缺失后仍保留 `catalog_item` 与 `watch_state`（详情 `library.query.detail` 仍可解析进度），但浏览查询 `Store::query` 顶层与父级两路以及 `child_count` 统计现过滤掉整棵子树无 `available=1` 资产的条目，同时随条目返回 `browsable`（子树可用）标志；Apple `MediaItem` 新增向后兼容字段 `playable: Bool = true`（`FileLibraryProjection` 透传 `isAvailableInCatalog`），Windows `DemoMedia` 同步新增 `Playable = true`（`FileLibraryService.Project` 透传），不可用条目在卡片压暗并显示「不可用」角标、详情主按钮置灰显示「文件不可用」。Apple 端进入本地文件夹分类时新增 5 分钟冷却期的静默增量扫描（`FileLibraryCoordinator.rescanLocalLibraryIfNeeded`，仅限 `localFolder` 且避开在途任务，远程 WebDAV/SMB 不自动触发）。
   - **详情页分集与合集成员内存快照 TTL（`STALE-03/04`）**：`MetadataCoordinator` 支持注入时钟 `now` 并传入 `MediaRepository`；`DetailViewModel` 的分集列表与合集成员改用与详情主内容同一口径的 `cached.isFresh(ttl: Self.detailFreshness, now: app.metadata.currentDate())`（5 分钟），过期或磁盘快照先上屏再静默回源覆盖。

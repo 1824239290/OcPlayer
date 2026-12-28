@@ -8,7 +8,7 @@ internal sealed record LicenseEntry(string Group, string Name, string Version, s
 
 internal static class OpenSourceCatalog
 {
-    public const int Count = 208;
+    public const int Count = 217;
 
     private static readonly Lazy<LicenseEntry[]> LazyEntries = new(LoadEntries);
 

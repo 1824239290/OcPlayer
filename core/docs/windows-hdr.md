@@ -72,3 +72,15 @@ See [the validation report](validation/2026-11-15-windows-hdr/README.md) for the
 17 passing D3D11 checks, actual offscreen shader grayscale results, local playback
 measurements and the user's visual acceptance on the current SDR display. True
 HDR-display calibration and other hardware remain outside that acceptance.
+
+## Current Windows kernel (2026-12-27)
+
+This patch builds the isolated native demo only and stays out of the application
+build. Since 2026-12-27 the Windows application pins the project fork
+`1824239290/Erika` tag `v0.3.9+win-hdr.1` (`e73eaac`), which carries the
+display-gated HDR10 decision inside the kernel: HDR10 is only presented when the
+output hosting the window reports Windows HDR as active, and PQ sources fall
+back to SDR tone mapping otherwise. The application patch
+[`liberika-v0.3.9+win-hdr.1-windows.patch`](../../apps/windows/Scripts/patches/liberika-v0.3.9+win-hdr.1-windows.patch)
+no longer touches D3D11. Details:
+[windows-hdr-output-gate.md](../../apps/windows/docs/windows-hdr-output-gate.md).
