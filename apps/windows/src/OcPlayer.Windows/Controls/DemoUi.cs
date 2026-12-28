@@ -175,7 +175,29 @@ internal static class DemoUi
     public static Button MediaCard(DemoMedia media, Action<DemoMedia> open, double width = 174)
     {
         var stack = Stack(8);
-        stack.Children.Add(Poster(media, width * 1.5));
+        var poster = Poster(media, width * 1.5);
+        if (!media.Playable)
+        {
+            poster.Opacity = 0.48;
+            var host = new Grid();
+            host.Children.Add(poster);
+            var badge = new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(184, 0, 0, 0)),
+                CornerRadius = new CornerRadius(999),
+                Padding = new Thickness(7, 2, 7, 2),
+                Margin = new Thickness(6),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Child = new TextBlock { Text = "不可用", FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(Colors.White) }
+            };
+            host.Children.Add(badge);
+            stack.Children.Add(host);
+        }
+        else
+        {
+            stack.Children.Add(poster);
+        }
         var title = Text(media.Title, 15, true);
         title.TextTrimming = TextTrimming.CharacterEllipsis;
         title.MaxLines = 1;

@@ -241,4 +241,20 @@ final class MediaItemTests: XCTestCase {
                 .homeStillImageChoice
         )
     }
+
+    // MARK: - playable 编解码兼容性
+
+    func testPlayableDefaultsToTrueWhenMissingFromLegacyPayload() throws {
+        // 旧版 Media.sqlite 里的 JSON 不带 playable 字段，解码必须默认 true。
+        let legacyJSON = Data(#"{"id":"m1","name":"旧缓存电影","kind":"movie","genres":[],"cast":[]}"#.utf8)
+        let decoded = try JSONDecoder().decode(MediaItem.self, from: legacyJSON)
+        XCTAssertTrue(decoded.playable)
+    }
+
+    func testPlayableFalseRoundTripsThroughJSON() throws {
+        let missing = MediaItem(id: "m2", name: "已删除电影", kind: .movie, playable: false)
+        let data = try JSONEncoder().encode(missing)
+        let decoded = try JSONDecoder().decode(MediaItem.self, from: data)
+        XCTAssertFalse(decoded.playable)
+    }
 }

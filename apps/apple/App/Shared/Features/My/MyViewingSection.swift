@@ -2,6 +2,7 @@ import AppDesignKit
 import Charts
 import CoreModel
 import JellyfinKit
+import MetadataKit
 import SwiftUI
 
 struct MyViewingSection: View {
@@ -70,7 +71,7 @@ struct MyViewingSection: View {
                         ForEach(Array(stats.entries.sorted { $0.watchedAt > $1.watchedAt }.prefix(3))) { record in
                             Button { openItem(record.item) } label: {
                                 MyViewingRecordRow(record: record)
-                            }.buttonStyle(.plain).disabled(record.isLocalFile)
+                            }.buttonStyle(.plain).disabled(record.isLocalFile || record.isDeleted)
                         }
                     }
                     .padding(18).liquidGlassCard()
@@ -82,7 +83,7 @@ struct MyViewingSection: View {
                     if let syncedAt = history.syncedAt {
                         Text("服务器记录按片长估算 · 从 \(history.recordedFrom.formatted(date: .numeric, time: .omitted)) 起同步 · 更新于 \(syncedAt.formatted(date: .omitted, time: .shortened))")
                     }
-                    Text("App 实播记录保存在当前设备，从新版开始累积。")
+                    Text("App 实播记录保存在当前设备，最多保留 \(AppPlaybackHistoryStore.retentionDays) 天。")
                     if history.undatedItemCount > 0 {
                         Text("已扫描条目中，\(history.undatedItemCount) 条缺少观看日期，未计入统计。")
                     }
@@ -441,6 +442,7 @@ struct MyViewingHistoryList: View {
     let history: ServerViewingHistory?
     var localRecords: [AppPlaybackRecord] = []
     let openItem: (MediaItem) -> Void
+    @Environment(AppModel.self) private var app
     @Environment(\.contentLeading) private var contentLeading
 
     var body: some View {
@@ -451,7 +453,7 @@ struct MyViewingHistoryList: View {
                     ForEach(stats.entries.sorted { $0.watchedAt > $1.watchedAt }) { record in
                         Button { openItem(record.item) } label: {
                             MyViewingRecordRow(record: record).padding(16).liquidGlassCard()
-                        }.buttonStyle(.plain).disabled(record.isLocalFile)
+                        }.buttonStyle(.plain).disabled(record.isLocalFile || record.isDeleted)
                     }
                 } else {
                     ContentUnavailableView("暂无观看记录", systemImage: "clock.arrow.circlepath",
@@ -462,6 +464,59 @@ struct MyViewingHistoryList: View {
             .frame(maxWidth: 1000).frame(maxWidth: .infinity)
         }
         .activeMacNavigationTitle("观看记录")
+        .task {
+            await reconcileDeletedRecords()
+        }
+    }
+
+    /// 打开观看记录时对账尚未标记「已删除」的本地记录：
+    /// - 文件库来源查本地 `Library.sqlite`（无网络开销），文件缺失或不可用即标「已删除」；
+    /// - 媒体服务器来源跳过已在 `ServerViewingHistory` 中存活的条目，对其余近期片段做轻量存在性确认，
+    ///   仅明确收到 HTTP 404 时标「已删除」（离线/超时绝不误标）。
+    private func reconcileDeletedRecords() async {
+        var markedAny = false
+        if let fileSourceID = app.activeFileSourceID {
+            let sourceKey = "file-library:\(fileSourceID)"
+            var checked = Set<String>()
+            for record in localRecords where record.sourceID == sourceKey && !record.isDeleted {
+                let targetID = record.item.id
+                guard checked.insert(targetID).inserted else { continue }
+                guard !Task.isCancelled else { return }
+                let isAvailable: Bool
+                do {
+                    let detail = try await app.fileLibrary.detail(sourceID: fileSourceID, itemID: targetID)
+                    isAvailable = detail.item.isAvailableInCatalog
+                } catch {
+                    isAvailable = false
+                }
+                if !isAvailable {
+                    if (try? await AppPlaybackHistoryStore.shared.markDeleted(sourceID: sourceKey, itemID: targetID)) == true {
+                        markedAny = true
+                    }
+                }
+            }
+        } else if let server = app.server {
+            let sourceKey = ServerViewingHistory.sourceID(for: server.profile)
+            let aliveServerIDs = Set((history?.records ?? []).flatMap { [$0.item.id, $0.item.seriesID].compactMap { $0 } })
+            var checked = Set<String>()
+            for record in localRecords where record.sourceID == sourceKey && !record.isDeleted {
+                let targetID = record.item.kind == .episode ? (record.item.seriesID ?? record.item.id) : record.item.id
+                guard !aliveServerIDs.contains(targetID), checked.insert(targetID).inserted else { continue }
+                guard checked.count <= 25, !Task.isCancelled else { break }
+                do {
+                    _ = try await server.item(targetID)
+                } catch where MediaFailure.isNotFound(error) {
+                    if (try? await AppPlaybackHistoryStore.shared.markDeleted(sourceID: sourceKey, itemID: targetID)) == true {
+                        markedAny = true
+                    }
+                } catch {
+                    // 网络失败或其它错误不视为已删除，保留原记录等待下次对账。
+                }
+            }
+        }
+        if markedAny {
+            NotificationCenter.default.post(name: AppPlaybackHistoryStore.changed, object: nil)
+        }
     }
 }
 
@@ -470,8 +525,22 @@ private struct MyViewingRecordRow: View {
     var body: some View {
         HStack(spacing: 14) {
             MyViewingPoster(item: record.item)
+                .opacity(record.isDeleted ? 0.55 : 1)
             VStack(alignment: .leading, spacing: 5) {
-                Text(record.item.seriesName ?? record.item.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(record.item.seriesName ?? record.item.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(record.isDeleted ? .secondary : .primary)
+                        .lineLimit(1)
+                    if record.isDeleted {
+                        Text("已删除")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(.secondary.opacity(0.16), in: Capsule())
+                    }
+                }
                 if record.item.kind == .episode { Text(record.item.name).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                 Text(record.watchedAt, format: .dateTime.month().day().hour().minute())
                     .font(.caption).foregroundStyle(.secondary)
@@ -479,7 +548,7 @@ private struct MyViewingRecordRow: View {
             if let seconds = record.seconds {
                 Text(record.actualSeconds != nil ? "实播 \((seconds / 60).formatted(.number.precision(.fractionLength(1)))) 分钟" : "约 \(Int(seconds / 60)) 分钟").font(.caption).foregroundStyle(.secondary)
             }
-            if !record.isLocalFile { Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary) }
+            if !record.isLocalFile && !record.isDeleted { Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary) }
         }
         .contentShape(Rectangle()).accessibilityElement(children: .combine)
     }

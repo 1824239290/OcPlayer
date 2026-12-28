@@ -11,7 +11,7 @@ public sealed record DemoMedia(string Id, string Title, string OriginalTitle, st
     string? DetailWarning = null, string? SeasonOverview = null, string? FileSourceId = null,
     string? FileLibraryId = null, string? MatchStatus = null,
     string[]? Stills = null, long? CollectionId = null, string? CollectionTitle = null,
-    DemoMovieCollectionEntry[]? MovieCollection = null)
+    DemoMovieCollectionEntry[]? MovieCollection = null, bool Playable = true)
 {
     public const string UncollectedTmdbMoviePrefix = "tmdb:movie:";
 

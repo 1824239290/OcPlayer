@@ -113,6 +113,75 @@ extension AppModel {
         await reloadBrowserData(server: server, generation: generation)
     }
 
+    /// 媒体库网格缓存的新鲜度。与详情页 `DetailViewModel.detailFreshness` 同一口径：
+    /// 5 分钟内的**内存**快照视为已确认；磁盘来源恒不新鲜（`MediaSnapshot.isFresh`
+    /// 对 `.disk` 恒 false），进库一律再走一次网络确认。
+    static let libraryPageFreshness: TimeInterval = 5 * 60
+
+    /// 冷启动进入某个媒体库网格：先把仓储里的分页投影进 `libraryPages`，再回答
+    /// 「这份缓存还需不需要一次静默回源」。
+    ///
+    /// 首页走的就是这个模式（`hydrateBrowserDataFromCache` + `reloadBrowserData`：
+    /// 先磁盘、后网络，网络结果原位覆盖），Windows 端的库页也一样（先渲染
+    /// `CachedBrowse` 的缓存，随即必发 `BrowsePage`）。此前只有 Apple 端的库网格
+    /// 缺这一步：`LibraryView.loadIfNeeded` 只看 `items.isEmpty`，从磁盘恢复出来的
+    /// 旧页会把网络整个跳过，网格便停在上一次真正取页的那天——服务端删掉的番剧 /
+    /// 电影不会自己从旧页里消失，只能靠用户手动下拉刷新。
+    ///
+    /// 实测（2026-12-27，本机 Jellyfin）：剧集库仍铺着 12-11 抓的 26 部，服务端
+    /// 已经只剩 11 部；电影库同样停在 12-11 的 23 部（服务端 12 部）。
+    ///
+    /// - Returns: 是否还需要一次网络确认。磁盘来源恒 `true`；会话内已确认过的
+    ///   内存快照在 `freshness` 内为 `false`。
+    @discardableResult
+    func hydrateLibraryPage(
+        _ descriptor: MediaPageDescriptor,
+        limit: Int,
+        libraryID: MediaLibrary.ID,
+        searchTerm: String = "",
+        freshness: TimeInterval = AppModel.libraryPageFreshness,
+        now: Date = Date()
+    ) async -> Bool {
+        // 只在内存里还没有这一格时填：下拉刷新 / 详情返回都不该被磁盘旧版本盖回去
+        // （同 `hydrateBrowserDataFromCache` 的判据）。
+        guard server != nil,
+              libraryPages[LibraryPageKey(libraryID: libraryID, searchTerm: searchTerm)] == nil,
+              let cached = await metadata.cachedPage(descriptor, limit: limit),
+              !cached.value.items.isEmpty
+        else { return false }
+        cacheLibraryPage(
+            LibraryPage(
+                items: cached.value.items,
+                totalCount: cached.value.totalCount,
+                nextStartIndex: cached.value.nextStartIndex,
+                lastPageWasFull: cached.value.lastPageWasFull),
+            for: libraryID,
+            searchTerm: searchTerm)
+        return !cached.isFresh(ttl: freshness, now: now)
+    }
+
+    /// 首页三条 Rail 进页 / 前台唤醒时的静默刷新间隔（2 分钟）。
+    /// macOS 端常驻多天不退出时，切回首页或唤醒窗口会按此 TTL 静默对账，避免旧条目长期挂着。
+    static let homeRefreshFreshness: TimeInterval = 2 * 60
+
+    /// 进首页或 App 回到前台时按 TTL 静默刷新首页与媒体库列表。
+    /// - 未完成首载或正在加载时不叠请求；
+    /// - 距上次成功刷新未超过 `freshness` 时跳过；
+    /// - 失败时保留既有 Rail 内容并走既有 `homeStaleNotice` 提示，不闪空态。
+    @discardableResult
+    func refreshHomeIfStale(
+        freshness: TimeInterval = AppModel.homeRefreshFreshness,
+        now: Date? = nil
+    ) async -> Bool {
+        guard server != nil, homeInitialLoadDone, !home.isLoading else { return false }
+        let current = now ?? metadata.currentDate()
+        if let last = home.lastRefreshedAt, current.timeIntervalSince(last) < freshness {
+            return false
+        }
+        await reloadBrowserData()
+        return true
+    }
+
     /// 重载首页和侧栏依赖的媒体库。一次仓储刷新同时返回两部分，不再各发一轮。
     func reloadBrowserData() async {
         if let server {
@@ -210,6 +279,7 @@ extension AppModel {
         }
         if failures.isEmpty {
             home.cachedFetchedAt = nil
+            home.lastRefreshedAt = refreshed.snapshot.fetchedAt
             home.refreshFailureWasConnectivity = false
         } else {
             home.cachedFetchedAt = refreshed.snapshot.fetchedAt
@@ -230,8 +300,18 @@ extension AppModel {
             guard let self else { return }
             let purged = await self.metadata.verifySupplementedResume()
             guard !purged.isEmpty,
-                  self.sessionIsCurrent(generation, server: server),
-                  let cached = await self.metadata.cachedHome() else { return }
+                  self.sessionIsCurrent(generation, server: server) else { return }
+            let sourceID = ServerViewingHistory.sourceID(for: server.profile)
+            var markedAny = false
+            for purgedID in purged {
+                if (try? await AppPlaybackHistoryStore.shared.markDeleted(sourceID: sourceID, itemID: purgedID)) == true {
+                    markedAny = true
+                }
+            }
+            if markedAny {
+                NotificationCenter.default.post(name: AppPlaybackHistoryStore.changed, object: nil)
+            }
+            guard let cached = await self.metadata.cachedHome() else { return }
             self.applyHomeContent(cached.value)
         }
 
@@ -276,4 +356,3 @@ extension JellyfinError {
         }
     }
 }
-

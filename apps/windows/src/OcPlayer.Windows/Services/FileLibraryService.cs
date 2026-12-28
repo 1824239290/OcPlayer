@@ -336,7 +336,8 @@ internal sealed class FileLibraryService : IDisposable
             SeriesTitle: item.SeriesTitle, TmdbId: Json.Number(m, "id") is > 0 and var id ? (long)id : null,
             FileSourceId: item.SourceId, FileLibraryId: item.LibraryId, MatchStatus: item.MatchStatus,
             Stills: stills.Where(url => url.Length > 0).Distinct(StringComparer.Ordinal).ToArray(),
-            CollectionId: collectionId > 0 ? collectionId : null);
+            CollectionId: collectionId > 0 ? collectionId : null,
+            Playable: item.Browsable ?? (item.Kind is "series" or "season" ? true : item.Playable));
     }
     private static string SeasonTitle(FileLibraryItem item) => item.Title.StartsWith("Season ") && item.SeasonNumber is { } n ? n == 0 ? "特别篇" : $"第 {n} 季" : item.Title;
     private sealed class PlaybackLease(OcpCoreClient core, string id) : IDisposable

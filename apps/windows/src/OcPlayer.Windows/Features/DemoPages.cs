@@ -182,6 +182,11 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
                 button.SetUncollectedMode(CanSearchMoviePilot() && !string.IsNullOrWhiteSpace(current.Title));
                 return;
             }
+            if (!current.Playable && current.Kind != "boxSet")
+            {
+                button.SetUnavailableMode();
+                return;
+            }
             button.SetProgress(current, model.SelectedEpisode, model.DemoMode);
             button.IsEnabled = current.Kind != "boxSet" && (current.Kind != "series" || current.Episodes?.Any(x => x.Available) == true);
         }

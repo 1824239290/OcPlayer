@@ -15,7 +15,7 @@ public sealed record FileLibraryItem(string SourceId, string LibraryId, string I
     int? Year, string? ParentId, string? SeriesId, int? SeasonNumber, int? EpisodeNumber, double FirstSeenAt,
     JsonElement? Metadata, string MatchStatus, bool Playable,
     string? SeriesTitle = null, string? SeriesBackdropPath = null, string? SeriesPosterPath = null,
-    int? ChildCount = null, FileLibraryProgress? Progress = null);
+    int? ChildCount = null, FileLibraryProgress? Progress = null, bool? Browsable = null);
 public sealed record FileLibraryAsset(string SourceId, string AssetId, string RelativePath, long Size, bool Available);
 public sealed record FileLibraryJob(string JobId, string SourceId, string LibraryId, long Generation, string Status,
     long FilesFound, long DirectoriesDone, long ErrorCount, string? LastError);

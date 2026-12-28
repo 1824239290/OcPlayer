@@ -398,6 +398,18 @@ struct PosterCard: View {
                     aspectRatio: isFileLibraryCard ? Metrics.posterFallbackRatio : item.primaryImageAspectRatio.map { CGFloat($0) },
                     scaling: isFileLibraryCard ? .fill : nil
                 )
+                .opacity(item.playable ? 1 : 0.48)
+                .overlay(alignment: .bottomTrailing) {
+                    if !item.playable {
+                        Text("不可用")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(.black.opacity(0.72), in: Capsule())
+                            .padding(6)
+                    }
+                }
                 if fillsColumn {
                     columnMeta
                 } else {

@@ -43,6 +43,35 @@ final class FileLibraryCoordinator {
     @ObservationIgnored private let remoteCredentials: CredentialFileStore
     @ObservationIgnored private var restoredRemoteSources: Set<String> = []
     @ObservationIgnored private var remoteRestoreTasks: [String: Task<Void, Error>] = [:]
+    @ObservationIgnored private var lastAutoScanAt: [String: Date] = [:]
+
+    /// 进入本地文件媒体库分类时的静默增量扫描冷却期（5 分钟），避免频繁切库产生多余磁盘 I/O。
+    static let entryRescanCooldown: TimeInterval = 5 * 60
+
+    /// 判定进入某个文件媒体库分类时是否应发起一次静默增量扫描：
+    /// - 仅本地文件夹来源（`localFolder`），远程 WebDAV / SMB 保持手动按需；
+    /// - 当前分类存在在途 / 暂停 / 待授权等未完结扫描任务时不重复发起；
+    /// - 距上次自动扫描不足冷却期时不重复发起。
+    static func shouldTriggerEntryRescan(
+        sourceKind: String,
+        libraryID: String,
+        jobs: [OcpFileLibrary.Job],
+        lastAutoScanAt: Date?,
+        now: Date = Date(),
+        cooldown: TimeInterval = entryRescanCooldown
+    ) -> Bool {
+        guard sourceKind == "localFolder" else { return false }
+        let unfinishedStatuses: Set<String> = [
+            "queued", "running", "paused", "waitingPermission", "waitingNetwork", "waitingCredentials"
+        ]
+        if jobs.contains(where: { $0.libraryId == libraryID && unfinishedStatuses.contains($0.status) }) {
+            return false
+        }
+        if let lastAutoScanAt, now.timeIntervalSince(lastAutoScanAt) < cooldown {
+            return false
+        }
+        return true
+    }
 
     init(directory: URL = OcPlayerStorage.defaultRoot) {
         self.directory = directory
@@ -505,6 +534,38 @@ final class FileLibraryCoordinator {
         try await ensureRemoteAccess(sourceID)
         try requireAccess(sourceID)
         _ = try await withSDK { try await $0.scan(sourceId: sourceID, libraryId: libraryID) }
+    }
+
+    /// 进入本地文件媒体库分类时触发一次静默增量扫描（受冷却期与在途任务约束，失败不打扰用户）。
+    @discardableResult
+    func rescanLocalLibraryIfNeeded(
+        sourceID: String,
+        libraryID: String,
+        now: Date = Date(),
+        cooldown: TimeInterval = entryRescanCooldown
+    ) async -> Bool {
+        guard permissionErrors[sourceID] == nil,
+              let source = sources.first(where: { $0.sourceId == sourceID })
+        else { return false }
+        let key = "\(sourceID):\(libraryID)"
+        guard Self.shouldTriggerEntryRescan(
+            sourceKind: source.kind,
+            libraryID: libraryID,
+            jobs: jobsBySource[sourceID] ?? [],
+            lastAutoScanAt: lastAutoScanAt[key],
+            now: now,
+            cooldown: cooldown
+        ) else { return false }
+        lastAutoScanAt[key] = now
+        do {
+            try await scan(sourceID: sourceID, libraryID: libraryID)
+            return true
+        } catch {
+            AppDiagnostics.logInfo("本地文件库进页静默扫描跳过 sourceID=\(sourceID) libraryID=\(libraryID)", fields: [
+                "reason": .string(error.localizedDescription),
+            ])
+            return false
+        }
     }
     func control(_ job: OcpFileLibrary.Job, action: OcpFileLibrary.ScanAction) async throws {
         if action == .resume { try await ensureRemoteAccess(job.sourceId); try requireAccess(job.sourceId) }

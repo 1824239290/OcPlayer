@@ -1084,7 +1084,7 @@ impl Store {
             let parent_group = self.equivalent_item_ids(&input.source_id, parent_id)?;
             let mut raw = Vec::new();
             let sql = format!(
-                "{ITEM_SELECT} JOIN library l ON l.library_id=c.library_id WHERE c.source_id=?1 AND (?2 IS NULL OR l.type=?2) AND c.parent_id=?3 AND (?4='' OR instr(lower(c.title),lower(?4))>0 OR instr(lower(COALESCE(json_extract(m.metadata,'$.title'),json_extract(m.metadata,'$.name'),json_extract(d.metadata,'$.name'),'')),lower(?4))>0) ORDER BY c.season_number,c.episode_number,c.first_seen_at,c.item_id"
+                "{ITEM_SELECT} JOIN library l ON l.library_id=c.library_id WHERE c.source_id=?1 AND (?2 IS NULL OR l.type=?2) AND c.parent_id=?3 AND {SUBTREE_AVAILABLE_SQL} AND (?4='' OR instr(lower(c.title),lower(?4))>0 OR instr(lower(COALESCE(json_extract(m.metadata,'$.title'),json_extract(m.metadata,'$.name'),json_extract(d.metadata,'$.name'),'')),lower(?4))>0) ORDER BY c.season_number,c.episode_number,c.first_seen_at,c.item_id"
             );
             let mut q = self.db.prepare(&sql)?;
             for pid in &parent_group {
@@ -1105,7 +1105,7 @@ impl Store {
             self.merge_child_items(&input.source_id, raw)?
         } else {
             let sql = format!(
-                "{ITEM_SELECT} JOIN library l ON l.library_id=c.library_id WHERE c.source_id=?1 AND (?2 IS NULL OR c.library_id=?2) AND (?3 IS NULL OR l.type=?3) AND c.parent_id IS NULL AND (?4='' OR instr(lower(c.title),lower(?4))>0 OR instr(lower(COALESCE(json_extract(m.metadata,'$.title'),json_extract(m.metadata,'$.name'),json_extract(d.metadata,'$.name'),'')),lower(?4))>0) ORDER BY c.first_seen_at ASC,c.item_id ASC"
+                "{ITEM_SELECT} JOIN library l ON l.library_id=c.library_id WHERE c.source_id=?1 AND (?2 IS NULL OR c.library_id=?2) AND (?3 IS NULL OR l.type=?3) AND c.parent_id IS NULL AND {SUBTREE_AVAILABLE_SQL} AND (?4='' OR instr(lower(c.title),lower(?4))>0 OR instr(lower(COALESCE(json_extract(m.metadata,'$.title'),json_extract(m.metadata,'$.name'),json_extract(d.metadata,'$.name'),'')),lower(?4))>0) ORDER BY c.first_seen_at ASC,c.item_id ASC"
             );
             let mut q = self.db.prepare(&sql)?;
             let raw = q
@@ -1353,12 +1353,15 @@ impl Store {
             match item.kind {
                 ItemKind::Series => {
                     item.child_count = Some(self.merged_series_season_count(source_id, &group)?);
+                    item.browsable = self.any_subtree_available(source_id, &group)?;
                 }
                 ItemKind::Season => {
                     item.child_count = Some(self.merged_season_episode_count(source_id, &group)?);
+                    item.browsable = self.any_subtree_available(source_id, &group)?;
                 }
                 ItemKind::Movie | ItemKind::Episode => {
                     item.playable = self.any_asset_available(source_id, &group)?;
+                    item.browsable = item.playable;
                     item.progress = self.latest_progress_for_group(source_id, item_id, &group)?;
                 }
                 ItemKind::Unidentified => {}
@@ -1695,6 +1698,9 @@ impl Store {
                 if member.playable {
                     leader.playable = true;
                 }
+                if member.browsable {
+                    leader.browsable = true;
+                }
                 if let Some(mp) = &member.progress {
                     let take = leader
                         .progress
@@ -1754,6 +1760,9 @@ impl Store {
                 if member.playable {
                     leader.playable = true;
                 }
+                if member.browsable {
+                    leader.browsable = true;
+                }
                 if let Some(mp) = &member.progress {
                     let take = leader
                         .progress
@@ -1781,7 +1790,7 @@ impl Store {
     ) -> Result<i64, Error> {
         let mut seasons = std::collections::HashSet::new();
         let mut q = self.db.prepare(
-            "SELECT season_number,item_id FROM catalog_item WHERE source_id=?1 AND kind='season' AND series_id=?2",
+            "SELECT c.season_number,c.item_id FROM catalog_item c WHERE c.source_id=?1 AND c.kind='season' AND c.series_id=?2 AND EXISTS (SELECT 1 FROM catalog_item d JOIN item_asset a ON a.source_id=d.source_id AND a.item_id=d.item_id JOIN entry e ON e.source_id=a.source_id AND e.asset_id=a.asset_id AND e.available=1 WHERE d.source_id=c.source_id AND d.parent_id=c.item_id)",
         )?;
         for sid in series_ids {
             for row in q.query_map(params![source_id, sid], |r| {
@@ -1801,7 +1810,7 @@ impl Store {
     ) -> Result<i64, Error> {
         let mut episodes = std::collections::HashSet::new();
         let mut q = self.db.prepare(
-            "SELECT episode_number,item_id FROM catalog_item WHERE source_id=?1 AND kind='episode' AND parent_id=?2",
+            "SELECT c.episode_number,c.item_id FROM catalog_item c WHERE c.source_id=?1 AND c.kind='episode' AND c.parent_id=?2 AND EXISTS (SELECT 1 FROM item_asset a JOIN entry e ON e.source_id=a.source_id AND e.asset_id=a.asset_id AND e.available=1 WHERE a.source_id=c.source_id AND a.item_id=c.item_id)",
         )?;
         for sid in season_ids {
             for row in q.query_map(params![source_id, sid], |r| {
@@ -1820,6 +1829,20 @@ impl Store {
         )?;
         for id in item_ids {
             if q.query_row(params![source_id, id], |r| r.get::<_, bool>(0))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn any_subtree_available(&self, source_id: &str, item_ids: &[String]) -> Result<bool, Error> {
+        let sql = format!("SELECT {SUBTREE_AVAILABLE_SQL} FROM catalog_item c WHERE c.source_id=?1 AND c.item_id=?2");
+        let mut q = self.db.prepare(&sql)?;
+        for id in item_ids {
+            if q.query_row(params![source_id, id], |r| r.get::<_, bool>(0))
+                .optional()?
+                .unwrap_or(false)
+            {
                 return Ok(true);
             }
         }
@@ -1995,7 +2018,15 @@ fn sort_items(items: &mut [Item], sort_field: &str, ascending: bool) {
     });
 }
 
-const ITEM_SELECT: &str = "SELECT c.source_id,c.library_id,c.item_id,c.kind,c.title,c.year,c.parent_id,c.series_id,c.season_number,c.episode_number,c.first_seen_at,COALESCE(m.metadata,d.metadata),EXISTS(SELECT 1 FROM item_asset a JOIN entry e ON e.source_id=a.source_id AND e.asset_id=a.asset_id WHERE a.source_id=c.source_id AND a.item_id=c.item_id AND e.available=1),COALESCE(json_extract(sm.metadata,'$.name'),json_extract(sm.metadata,'$.title'),sc.title),json_extract(sm.metadata,'$.backdrop_path'),json_extract(sm.metadata,'$.poster_path'),CASE WHEN c.kind IN ('series','season') THEN (SELECT COUNT(*) FROM catalog_item ch WHERE ch.source_id=c.source_id AND ch.parent_id=c.item_id) ELSE NULL END,ws.position_seconds,ws.duration_seconds,ws.played,ws.completed,ws.recorded_at FROM catalog_item c LEFT JOIN item_match m ON m.source_id=c.source_id AND m.item_id=c.item_id LEFT JOIN item_metadata d ON d.source_id=c.source_id AND d.item_id=c.item_id LEFT JOIN catalog_item sc ON sc.source_id=c.source_id AND sc.item_id=c.series_id LEFT JOIN item_match sm ON sm.source_id=c.source_id AND sm.item_id=c.series_id LEFT JOIN watch_state ws ON ws.source_id=c.source_id AND ws.item_id=c.item_id";
+/// 条目自身或其后代子树里至少有一个 `available=1` 的资产：
+/// - 叶子条目（movie / episode / unidentified）：`d.item_id = c.item_id`
+/// - 季（season）：分集的 `parent_id = c.item_id`
+/// - 剧集（series）：分集的 `series_id = c.item_id`
+/// 浏览查询（`Store::query`）用它藏掉「文件已被删且整棵子树无可用资产」的条目，
+/// 同时保留 `catalog_item` / `watch_state` 行给详情页解析与历史进度保护。
+const SUBTREE_AVAILABLE_SQL: &str = "EXISTS (SELECT 1 FROM catalog_item d JOIN item_asset a ON a.source_id=d.source_id AND a.item_id=d.item_id JOIN entry e ON e.source_id=a.source_id AND e.asset_id=a.asset_id AND e.available=1 WHERE d.source_id=c.source_id AND (d.item_id=c.item_id OR d.parent_id=c.item_id OR d.series_id=c.item_id))";
+
+const ITEM_SELECT: &str = "SELECT c.source_id,c.library_id,c.item_id,c.kind,c.title,c.year,c.parent_id,c.series_id,c.season_number,c.episode_number,c.first_seen_at,COALESCE(m.metadata,d.metadata),EXISTS(SELECT 1 FROM item_asset a JOIN entry e ON e.source_id=a.source_id AND e.asset_id=a.asset_id WHERE a.source_id=c.source_id AND a.item_id=c.item_id AND e.available=1),COALESCE(json_extract(sm.metadata,'$.name'),json_extract(sm.metadata,'$.title'),sc.title),json_extract(sm.metadata,'$.backdrop_path'),json_extract(sm.metadata,'$.poster_path'),CASE WHEN c.kind IN ('series','season') THEN (SELECT COUNT(*) FROM catalog_item ch WHERE ch.source_id=c.source_id AND ch.parent_id=c.item_id AND EXISTS (SELECT 1 FROM catalog_item dd JOIN item_asset aa ON aa.source_id=dd.source_id AND aa.item_id=dd.item_id JOIN entry ee ON ee.source_id=aa.source_id AND ee.asset_id=aa.asset_id AND ee.available=1 WHERE dd.source_id=ch.source_id AND (dd.item_id=ch.item_id OR dd.parent_id=ch.item_id))) ELSE NULL END,ws.position_seconds,ws.duration_seconds,ws.played,ws.completed,ws.recorded_at,EXISTS (SELECT 1 FROM catalog_item dd JOIN item_asset aa ON aa.source_id=dd.source_id AND aa.item_id=dd.item_id JOIN entry ee ON ee.source_id=aa.source_id AND ee.asset_id=aa.asset_id AND ee.available=1 WHERE dd.source_id=c.source_id AND (dd.item_id=c.item_id OR dd.parent_id=c.item_id OR dd.series_id=c.item_id)) FROM catalog_item c LEFT JOIN item_match m ON m.source_id=c.source_id AND m.item_id=c.item_id LEFT JOIN item_metadata d ON d.source_id=c.source_id AND d.item_id=c.item_id LEFT JOIN catalog_item sc ON sc.source_id=c.source_id AND sc.item_id=c.series_id LEFT JOIN item_match sm ON sm.source_id=c.source_id AND sm.item_id=c.series_id LEFT JOIN watch_state ws ON ws.source_id=c.source_id AND ws.item_id=c.item_id";
 
 fn require_current_generation(db: &Connection, job: &Job) -> Result<(), Error> {
     let generation: i64 = db.query_row(
@@ -2115,6 +2146,7 @@ fn read_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
         metadata: parsed,
         match_status: match_status.into(),
         playable: r.get(12)?,
+        browsable: r.get(22)?,
         series_title: r.get(13)?,
         series_backdrop_path: r.get(14)?,
         series_poster_path: r.get(15)?,

@@ -178,11 +178,28 @@ internal sealed partial class IntegrationPages(PageLayout layout, Action<string>
     }
     private UIElement HistoryRow(Page page, ViewingRecord record, SemaphoreSlim artworkGate, Dictionary<string, Task<string>> artworkCache)
     {
-        var row = Stack(5); row.Children.Add(Text(record.Media.SeriesTitle ?? record.Media.Title, 15, true));
+        var row = Stack(5);
+        var titleRow = Row(6);
+        var titleText = Text(record.Media.SeriesTitle ?? record.Media.Title, 15, true);
+        if (record.IsDeleted) titleText.Opacity = .6;
+        titleRow.Children.Add(titleText);
+        if (record.IsDeleted)
+        {
+            titleRow.Children.Add(new Border
+            {
+                Background = DashboardNeutral(40),
+                CornerRadius = new CornerRadius(999),
+                Padding = new Thickness(7, 1, 7, 1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = Muted("已删除", 11)
+            });
+        }
+        row.Children.Add(titleRow);
         if (record.Media.SeriesTitle is { Length: > 0 }) row.Children.Add(Muted(record.Media.Title + " · " + record.Media.EpisodeLabel));
         row.Children.Add(Muted($"{record.WatchedAt.LocalDateTime:g} · {(record.ActualSeconds.HasValue ? "App 实播" : "片长估算")} {record.Seconds / 60:0.#} 分钟 · {(record.Completed ? "已看" : "播放片段")}"));
         var button = Button("", () =>
         {
+            if (record.IsDeleted) return;
             if (record.Source == "local")
             {
                 var local = App.Core?.LocalMedia.FirstOrDefault(x => x.Id == record.Media.Id);
@@ -191,12 +208,15 @@ internal sealed partial class IntegrationPages(PageLayout layout, Action<string>
             else open(record.Media);
         });
         var grid = new Grid { ColumnSpacing = 12 }; grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); grid.ColumnDefinitions.Add(new ColumnDefinition()); Grid.SetColumn(row, 1); grid.Children.Add(row);
-        var picture = new Border { Width = 52, Height = 76 }; grid.Children.Add(picture);
+        var picture = new Border { Width = 52, Height = 76 };
+        if (record.IsDeleted) picture.Opacity = .55;
+        grid.Children.Add(picture);
         void Artwork(string url) { if (url.Length == 0) return; var image = Image(url, decodePixelWidth: 52); image.Width = 52; image.Height = 76; picture.Child = image; }
         Artwork(record.Media.Artwork);
         CancellationTokenSource? lifetime = null;
         picture.Loaded += async (_, _) =>
         {
+            if (record.IsDeleted) return;
             lifetime?.Cancel(); lifetime?.Dispose(); lifetime = new CancellationTokenSource();
             var token = lifetime.Token;
             try
@@ -207,7 +227,11 @@ internal sealed partial class IntegrationPages(PageLayout layout, Action<string>
                     url = App.Core?.LocalMedia.FirstOrDefault(x => x.Id == record.Media.Id)?.Artwork ?? "";
                 }
                 else if (record.Media.FileSourceId is not null && App.Core is { } fileCore)
-                    url = (await fileCore.FileLibrary.Detail(record.Media, token)).Artwork;
+                {
+                    var detail = await fileCore.FileLibrary.Detail(record.Media, token);
+                    if (!detail.Playable) fileCore.ViewingHistory.MarkDeleted(record.Source, record.Media.Id);
+                    url = detail.Artwork;
+                }
                 else if (App.Core?.Server is { } server && record.Source == ViewingHistory.Source(server))
                 {
                     var key = record.Media.Kind is "episode" or "season" && !string.IsNullOrEmpty(record.Media.SeriesId)
@@ -226,7 +250,7 @@ internal sealed partial class IntegrationPages(PageLayout layout, Action<string>
         };
         picture.Unloaded += (_, _) => lifetime?.Cancel();
         button.Content = grid; button.HorizontalContentAlignment = HorizontalAlignment.Stretch; button.HorizontalAlignment = HorizontalAlignment.Stretch;
-        button.IsEnabled = record.Source != "local" || App.Core?.LocalMedia.Any(x => x.Id == record.Media.Id) == true; return button;
+        button.IsEnabled = !record.IsDeleted && (record.Source != "local" || App.Core?.LocalMedia.Any(x => x.Id == record.Media.Id) == true); return button;
     }
     private static async Task<string> ResolveServerArtwork(MediaServer server, DemoMedia media, SemaphoreSlim gate, CancellationToken token)
     {

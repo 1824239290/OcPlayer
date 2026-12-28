@@ -14,16 +14,63 @@ struct AppPlaybackRecord: Codable, Equatable, Identifiable, Sendable {
     var day: Date
     var watchedAt: Date
     var seconds: Double
+    /// 对应条目已在媒体服务器或文件库确认删除（保留历史流水账，UI 显示「已删除」角标且不再跳详情 404）。
+    var isDeleted: Bool = false
+
+    private enum CodingKeys: String, CodingKey {
+        case id, sourceID, item, day, watchedAt, seconds, isDeleted
+    }
+
+    init(
+        id: String,
+        sourceID: String,
+        item: MediaItem,
+        day: Date,
+        watchedAt: Date,
+        seconds: Double,
+        isDeleted: Bool = false
+    ) {
+        self.id = id
+        self.sourceID = sourceID
+        self.item = item
+        self.day = day
+        self.watchedAt = watchedAt
+        self.seconds = seconds
+        self.isDeleted = isDeleted
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        sourceID = try c.decode(String.self, forKey: .sourceID)
+        item = try c.decode(MediaItem.self, forKey: .item)
+        day = try c.decode(Date.self, forKey: .day)
+        watchedAt = try c.decode(Date.self, forKey: .watchedAt)
+        seconds = try c.decode(Double.self, forKey: .seconds)
+        isDeleted = try c.decodeIfPresent(Bool.self, forKey: .isDeleted) ?? false
+    }
 }
 
 actor AppPlaybackHistoryStore {
     static let shared = AppPlaybackHistoryStore()
     static let localSourceID = "local"
     static let changed = Notification.Name("OcPlayer.AppPlaybackHistoryChanged")
+    /// 本地观看记录保留上限（180 天，与 `ServerViewingHistoryStore.retentionDays` 同口径），
+    /// 避免历史快照无限累积。
+    static let retentionDays = ServerViewingHistoryStore.retentionDays
     private let directory: URL
+    private let nowProvider: @Sendable () -> Date
 
-    init(directory: URL = OcPlayerStorage.directory("ViewingHistory")) {
+    init(
+        directory: URL = OcPlayerStorage.directory("ViewingHistory"),
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
         self.directory = directory
+        self.nowProvider = now
+    }
+
+    static func retentionCutoff(now: Date = Date(), calendar: Calendar = .current) -> Date {
+        ServerViewingHistoryStore.retentionCutoff(now: now, calendar: calendar)
     }
 
     private func url(_ sourceID: String) -> URL {
@@ -31,20 +78,29 @@ actor AppPlaybackHistoryStore {
         return directory.appending(path: "app-\(digest).json")
     }
 
-    func read(sourceID: String) throws -> [AppPlaybackRecord] {
+    func read(sourceID: String, now: Date? = nil, calendar: Calendar = .current) throws -> [AppPlaybackRecord] {
         let path = url(sourceID)
         guard FileManager.default.fileExists(atPath: path.path) else { return [] }
         let records = try JSONDecoder().decode([AppPlaybackRecord].self, from: Data(contentsOf: path))
         guard records.allSatisfy({ $0.sourceID == sourceID && $0.seconds.isFinite && $0.seconds > 0 }) else {
             throw ServerViewingHistoryError.invalidArchive
         }
-        return records
+        let cutoff = Self.retentionCutoff(now: now ?? nowProvider(), calendar: calendar)
+        let active = records.filter { $0.watchedAt >= cutoff }
+        if active.count < records.count {
+            // 读路径顺手清理已过期记录，避免长期不写入时旧记录一直留在磁盘。
+            try? persist(active, for: sourceID)
+        }
+        return active
     }
 
     /// Cumulative upserts survive repeated/out-of-order checkpoints without double counting.
-    func save(_ record: AppPlaybackRecord) throws {
+    func save(_ record: AppPlaybackRecord, now: Date? = nil, calendar: Calendar = .current) throws {
         guard record.seconds.isFinite, record.seconds > 0 else { return }
-        var records = try read(sourceID: record.sourceID)
+        let effectiveNow = now ?? nowProvider()
+        let cutoff = Self.retentionCutoff(now: effectiveNow, calendar: calendar)
+        guard record.watchedAt >= cutoff else { return }
+        var records = try read(sourceID: record.sourceID, now: effectiveNow, calendar: calendar)
         if let index = records.firstIndex(where: { $0.id == record.id }) {
             guard record.seconds >= records[index].seconds else { return }
             records[index] = record
@@ -52,8 +108,38 @@ actor AppPlaybackHistoryStore {
             records.append(record)
         }
         records.sort { $0.watchedAt > $1.watchedAt }
+        try persist(records, for: record.sourceID)
+    }
+
+    /// 将同一来源下已确认删除的条目（及其所属剧集的各集历史）标记为 `isDeleted = true`。
+    /// 保留原有观看时长统计，仅在 UI 标注「已删除」并禁用跳进 404 详情。
+    @discardableResult
+    func markDeleted(
+        sourceID: String,
+        itemID: String,
+        now: Date? = nil,
+        calendar: Calendar = .current
+    ) throws -> Bool {
+        guard !itemID.isEmpty else { return false }
+        let effectiveNow = now ?? nowProvider()
+        var records = try read(sourceID: sourceID, now: effectiveNow, calendar: calendar)
+        var changed = false
+        for index in records.indices {
+            guard !records[index].isDeleted else { continue }
+            if records[index].item.id == itemID || records[index].item.seriesID == itemID {
+                records[index].isDeleted = true
+                changed = true
+            }
+        }
+        if changed {
+            try persist(records, for: sourceID)
+        }
+        return changed
+    }
+
+    private func persist(_ records: [AppPlaybackRecord], for sourceID: String) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try JSONEncoder().encode(records).write(to: url(record.sourceID), options: .atomic)
+        try JSONEncoder().encode(records).write(to: url(sourceID), options: .atomic)
     }
 }
 

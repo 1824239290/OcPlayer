@@ -275,16 +275,17 @@ final class DetailViewModel {
         return episodeSlots.first(where: { $0.id == selectedEpisodeID })?.placeholder
     }
 
-    /// 当前可播放的本地条目：电影为自身（未入库电影为 nil），剧集为当前选中的本地分集。
+    /// 当前可播放的本地条目：电影为自身（未入库或不可用时为 nil），剧集为当前选中的可用本地分集。
     var playableItem: MediaItem? {
         guard !isUncollectedItem else { return nil }
         switch shown.kind {
         case .series:
-            return selectedEpisode
+            guard let episode = selectedEpisode, episode.playable else { return nil }
+            return episode
         case .boxSet:
             return nil
         default:
-            return shown
+            return shown.playable ? shown : nil
         }
     }
 
@@ -326,7 +327,9 @@ final class DetailViewModel {
             return .notInLibrary
         }
         guard let playable = playableItem else {
-            return .unavailable(label: "播放")
+            let isMissingAsset = !shown.playable
+                || (shown.kind == .series && selectedEpisode?.playable == false)
+            return .unavailable(label: isMissingAsset ? "文件不可用" : "播放")
         }
         if let state = playable.playState, !state.played, state.positionSeconds >= 30 {
             let progress: Double?
@@ -987,7 +990,7 @@ final class DetailViewModel {
         if let cached {
             applyDetailContent(cached.value)
             cachedContentFetchedAt = cached.fetchedAt
-            if cached.isFresh(ttl: Self.detailFreshness) {
+            if cached.isFresh(ttl: Self.detailFreshness, now: app.metadata.currentDate()) {
                 isLoading = false
                 loadError = nil
                 staleNotice = nil
@@ -1054,7 +1057,7 @@ final class DetailViewModel {
             scheduleDetailReloadAfterCancellation()
             return
         } catch where MediaFailure.isNotFound(error) {
-            // 条目已在服务端删除：清空旧缓存展示，给出明确提示并同步首页。
+            // 条目已在服务端删除：清空旧缓存展示，给出明确提示、标记观看历史并同步首页。
             detail = nil
             seasons = []
             episodes = []
@@ -1066,6 +1069,17 @@ final class DetailViewModel {
             movieChaptersTask = nil
             chapters = []
             isLoading = false
+            if let profile = app.server?.profile {
+                let sourceID = ServerViewingHistory.sourceID(for: profile)
+                let deletedID = item.id
+                Task {
+                    if (try? await AppPlaybackHistoryStore.shared.markDeleted(sourceID: sourceID, itemID: deletedID)) == true {
+                        await MainActor.run {
+                            NotificationCenter.default.post(name: AppPlaybackHistoryStore.changed, object: nil)
+                        }
+                    }
+                }
+            }
             Task { await app.loadHome() }
             return
         } catch let e as JellyfinError {
@@ -1483,12 +1497,14 @@ final class DetailViewModel {
         defer { isLoadingMembers = false }
 
         if reset {
-            // 详情刷新已经带回首屏成员：直接用仓储内存，不再重复请求。
-            if let cached = await app.metadata.cachedCollectionMembers(itemID: shown.id),
-               cached.source == .memory {
+            // 详情刷新已经带回首屏成员：内存快照在新鲜度内直接复用；过期或磁盘来源
+            // 先上屏再走网络确认，避免同一会话久挂后合集增删条目残留。
+            if let cached = await app.metadata.cachedCollectionMembers(itemID: shown.id) {
                 applyMembersPage(cached.value)
                 membersLoadError = nil
-                return
+                if cached.isFresh(ttl: Self.detailFreshness, now: app.metadata.currentDate()) {
+                    return
+                }
             }
         }
         let startIndex = reset ? 0 : membersNextStartIndex
@@ -1789,7 +1805,7 @@ final class DetailViewModel {
             let restored = app.preferredEpisodeID(in: cached.value, seriesID: shown.id)
             selectedEpisodeID = restored
             episodeScrollFocusID = restored
-            if cached.source == .memory {
+            if cached.isFresh(ttl: Self.detailFreshness, now: app.metadata.currentDate()) {
                 isLoadingEpisodes = false
                 episodeLoadError = nil
                 episodeReloadAttemptCount = 0

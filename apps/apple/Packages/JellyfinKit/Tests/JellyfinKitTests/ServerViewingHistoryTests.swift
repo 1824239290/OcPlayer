@@ -206,4 +206,29 @@ final class ServerViewingHistoryTests: XCTestCase {
         do { _ = try await task.value; XCTFail("Expected cancellation") } catch { XCTAssertTrue(error is CancellationError) }
         XCTAssertFalse(FileManager.default.fileExists(atPath: path.path))
     }
+
+    func testRetentionWindowPrunesExpiredRecordsAndAdvancesRecordedFrom() async throws {
+        let path = directory()
+        defer { try? FileManager.default.removeItem(at: path) }
+        let store = ServerViewingHistoryStore(directory: path)
+        let oldItem = row("old-episode", at: now)
+        _ = try await store.synchronize(sourceID: "a", now: now, calendar: calendar) { _, _ in
+            ServerPlayedItemsPage(items: [oldItem], totalRecordCount: 1)
+        }
+
+        // 200 天后读取：超过 180 天保留上限的旧记录应被过滤，recordedFrom 向前滚动到截止边界。
+        let later = calendar.date(byAdding: .day, value: 200, to: now)!
+        let expectedCutoff = ServerViewingHistoryStore.retentionCutoff(now: later, calendar: calendar)
+        let readLater = try await store.read(sourceID: "a", now: later, calendar: calendar)
+        XCTAssertTrue(readLater.records.isEmpty, "超过 180 天的服务器历史记录必须过期")
+        XCTAssertEqual(readLater.recordedFrom, expectedCutoff)
+
+        // 200 天后再次同步：新记录保留，超期旧记录被忽略。
+        let freshItem = row("fresh-episode", at: later)
+        let syncedLater = try await store.synchronize(sourceID: "a", now: later, calendar: calendar) { _, _ in
+            ServerPlayedItemsPage(items: [freshItem, oldItem], totalRecordCount: 2)
+        }
+        XCTAssertEqual(syncedLater.records.map(\.id), ["fresh-episode"])
+        XCTAssertEqual(syncedLater.recordedFrom, expectedCutoff)
+    }
 }

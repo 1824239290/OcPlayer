@@ -11,6 +11,7 @@ struct HomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.contentLeading) private var contentLeading
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.scenePhase) private var scenePhase
     private var isCompact: Bool { sizeClass == .compact }
     private var stillWidth: CGFloat { isCompact ? Metrics.compactStillWidth : Metrics.stillWidth }
     /// 「最近添加」Rail 的卡宽：紧凑 165 / 常规 230。**定宽必须显式给**——
@@ -149,6 +150,13 @@ struct HomeView: View {
                 openMediaMenu
                 refreshToolbarButton
             }
+        }
+        .task {
+            await app.refreshHomeIfStale()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard newPhase == .active else { return }
+            Task { await app.refreshHomeIfStale() }
         }
     }
 
@@ -539,6 +547,7 @@ struct HomeSearchContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.contentLeading) private var contentLeading
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.scenePhase) private var scenePhase
     private var isCompact: Bool { sizeClass == .compact }
 
     /// 结果是瞬态数据，只住本视图 `@State`，不进 AppModel 的分页缓存——离开

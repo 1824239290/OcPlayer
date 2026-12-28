@@ -1334,3 +1334,139 @@ fn matching_same_tmdb_id_merges_series_seasons_episodes_and_movies_reversibly() 
         .unwrap();
     assert_eq!(movie_assets.len(), 2);
 }
+
+#[test]
+fn deleted_movie_is_hidden_from_query_but_detail_keeps_index_and_progress() {
+    let f = Fixture::new();
+    f.video("Interstellar (2014).mkv");
+    let library = f.library(LibraryType::Movies);
+    f.scan(&library);
+
+    let movie = f.query(&library, None).remove(0);
+    assert!(movie.playable);
+    assert!(movie.browsable);
+    f.store
+        .record_progress(&Progress {
+            source_id: library.source_id.clone(),
+            item_id: movie.item_id.clone(),
+            position_seconds: 420.0,
+            duration_seconds: Some(10_000.0),
+            played: false,
+            completed: false,
+            recorded_at: 100.0,
+        })
+        .unwrap();
+
+    std::fs::remove_file(f.root.join("Interstellar (2014).mkv")).unwrap();
+    f.scan(&library);
+
+    // 浏览查询（含分页总数）不再返回已删除电影。
+    let (items, total) = f
+        .store
+        .query(&Query {
+            source_id: library.source_id.clone(),
+            library_id: Some(library.library_id.clone()),
+            library_type: None,
+            parent_id: None,
+            search: String::new(),
+            start_index: 0,
+            limit: 50,
+            sort_by: None,
+            sort_ascending: None,
+            watch_state: None,
+        })
+        .unwrap();
+    assert!(items.is_empty());
+    assert_eq!(total, 0);
+
+    // 详情按 ID 仍可解析，且 playable/browsable 均为 false、观影进度保留。
+    let detail = f.store.item(&library.source_id, &movie.item_id).unwrap();
+    assert!(!detail.playable);
+    assert!(!detail.browsable);
+    assert_eq!(
+        detail.progress.as_ref().map(|p| p.position_seconds),
+        Some(420.0)
+    );
+}
+
+#[test]
+fn deleted_series_episodes_hide_empty_seasons_and_series_while_keeping_partial_series() {
+    let f = Fixture::new();
+    f.video("Frieren/Season 01/Frieren.S01E01.mkv");
+    f.video("Frieren/Season 01/Frieren.S01E02.mkv");
+    f.video("Frieren/Season 01/Frieren.S01E03.mkv");
+    let library = f.library(LibraryType::Tvshows);
+    f.scan(&library);
+
+    let series = f.query(&library, None).remove(0);
+    assert!(series.browsable);
+    let season = f.query(&library, Some(&series.item_id)).remove(0);
+    assert!(season.browsable);
+    assert_eq!(season.child_count, Some(3));
+    assert_eq!(f.query(&library, Some(&season.item_id)).len(), 3);
+
+    // 删掉 1 集：剧集与该季仍在，但仅剩 2 集且 child_count 同步缩减。
+    std::fs::remove_file(f.root.join("Frieren/Season 01/Frieren.S01E02.mkv")).unwrap();
+    f.scan(&library);
+    let top_after_one = f.query(&library, None);
+    assert_eq!(top_after_one.len(), 1);
+    assert!(top_after_one[0].browsable);
+    let seasons_after_one = f.query(&library, Some(&series.item_id));
+    assert_eq!(seasons_after_one.len(), 1);
+    assert_eq!(seasons_after_one[0].child_count, Some(2));
+    let eps_after_one = f.query(&library, Some(&season.item_id));
+    assert_eq!(
+        eps_after_one
+            .iter()
+            .filter_map(|e| e.episode_number)
+            .collect::<Vec<_>>(),
+        vec![1, 3]
+    );
+
+    // 3 集全部删掉：剧集与该季都从顶层和 parent 查询消失，但详情仍可解析且 browsable == false。
+    std::fs::remove_file(f.root.join("Frieren/Season 01/Frieren.S01E01.mkv")).unwrap();
+    std::fs::remove_file(f.root.join("Frieren/Season 01/Frieren.S01E03.mkv")).unwrap();
+    f.scan(&library);
+    assert!(f.query(&library, None).is_empty());
+    assert!(f.query(&library, Some(&series.item_id)).is_empty());
+    assert!(f.query(&library, Some(&season.item_id)).is_empty());
+    assert!(
+        !f.store
+            .item(&library.source_id, &series.item_id)
+            .unwrap()
+            .browsable
+    );
+    assert!(
+        !f.store
+            .item(&library.source_id, &season.item_id)
+            .unwrap()
+            .browsable
+    );
+}
+
+#[test]
+fn root_unavailable_keeps_items_visible_in_browse_query() {
+    let f = Fixture::new();
+    f.video("Movie.mkv");
+    let library = f.library(LibraryType::Movies);
+    f.scan(&library);
+    let movie = f.query(&library, None).remove(0);
+
+    std::fs::rename(&f.root, f.directory.join("disconnected")).unwrap();
+    let job = f
+        .store
+        .start_scan(&library.source_id, &library.library_id)
+        .unwrap();
+    scan::run(&f.store, &job, &AtomicU8::new(scan::RUN)).unwrap();
+    assert_eq!(
+        f.store.job(&library.source_id, &job.job_id).unwrap().status,
+        "waitingPermission"
+    );
+
+    // 根目录不可用不会翻转 available，浏览查询必须照常返回该条目。
+    let visible = f.query(&library, None);
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].item_id, movie.item_id);
+    assert!(visible[0].playable);
+    assert!(visible[0].browsable);
+}
