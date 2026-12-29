@@ -18,6 +18,30 @@ function Invoke-Checked([string]$Executable, [string[]]$Arguments) {
     & $Executable @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Executable failed ($LASTEXITCODE)." }
 }
+function Resolve-DotNet10Exe {
+    $appsParent = Split-Path -Parent $workspace
+    $repoRoot = if ($appsParent) { Split-Path -Parent $appsParent } else { $null }
+    $dotnetCommand = Get-Command dotnet -ErrorAction SilentlyContinue
+    $candidates = @(
+        [Environment]::GetEnvironmentVariable("DOTNET_ROOT_$($Platform.ToUpperInvariant())"),
+        $env:DOTNET_ROOT,
+        $(if ($repoRoot) { Join-Path $repoRoot 'artifacts\tools\dotnet-sdk' }),
+        (Join-Path $workspace 'artifacts\tools\dotnet-sdk'),
+        $(if ($dotnetCommand) { Split-Path -Parent $dotnetCommand.Source }),
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet'),
+        (Join-Path $env:ProgramFiles 'dotnet')
+    )
+    foreach ($candidate in $candidates) {
+        if (-not $candidate) { continue }
+        $exe = Join-Path $candidate 'dotnet.exe'
+        $sdkDir = Join-Path $candidate 'sdk'
+        if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath $sdkDir) -and (Get-ChildItem -LiteralPath $sdkDir -Directory -Filter '10.*' -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+            return $exe
+        }
+    }
+    return 'dotnet'
+}
+$dotnetExe = Resolve-DotNet10Exe
 if (!$SkipNative) {
     $pin = Get-Content -LiteralPath (Join-Path $workspace 'Config\Kernel.version.json') -Raw | ConvertFrom-Json
     if (!$KernelRoot) { throw "Pass -KernelRoot for liberika $($pin.tag) prepared with Scripts/prepare-kernel.ps1 (see docs/core-integration.md)." }
@@ -104,9 +128,9 @@ if (!$SkipNative) {
     if ($LASTEXITCODE -ne 0) { throw 'Core dependency metadata failed.' }
     [IO.File]::WriteAllText($metadataPath, ($metadata -join "`n"))
     $nugetRoot = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }
-    Invoke-Checked dotnet @('restore', "$workspace\src\OcPlayer.Windows\OcPlayer.Windows.csproj", "-p:Platform=$Platform", "-p:OcpCoreRoot=$coreSource\")
+    Invoke-Checked $dotnetExe @('restore', "$workspace\src\OcPlayer.Windows\OcPlayer.Windows.csproj", "-p:Platform=$Platform", "-p:OcpCoreRoot=$coreSource\")
     & (Join-Path $PSScriptRoot 'generate-license-catalog.ps1') -Metadata $metadataPath -Kernel $kernelSource -Nuget $nugetRoot -Output "$workspace\src\OcPlayer.Windows\Services\OpenSourceCatalog.Generated.cs"
 }
 if (!$SkipManaged) {
-    Invoke-Checked dotnet @('build', "$workspace\OcPlayer.sln", '-c', $Configuration, "-p:Platform=$Platform", "-p:OcpCoreRoot=$coreSource\", "-p:OcpNativeDirectory=$nativeOutput\")
+    Invoke-Checked $dotnetExe @('build', "$workspace\OcPlayer.sln", '-c', $Configuration, "-p:Platform=$Platform", "-p:OcpCoreRoot=$coreSource\", "-p:OcpNativeDirectory=$nativeOutput\")
 }

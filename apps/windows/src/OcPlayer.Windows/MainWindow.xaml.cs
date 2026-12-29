@@ -166,6 +166,7 @@ public sealed partial class MainWindow : Window
         {
             UpdateServerLabel();
             if (App.CoreError is { } error) Notify("无法加载播放核心：" + error);
+            else if (App.StartupWarning is { } warning) Notify(warning);
             var open = Environment.GetCommandLineArgs().FirstOrDefault(x => x.StartsWith("--open="))?[7..]
                 ?? Environment.GetCommandLineArgs().Skip(1).FirstOrDefault(x => !x.StartsWith('-') && (File.Exists(x) || Uri.TryCreate(x, UriKind.Absolute, out var u) && u.Scheme is "http" or "https" or "file"));
             Root.Loaded += (_, _) =>
@@ -226,6 +227,19 @@ public sealed partial class MainWindow : Window
         if (route.StartsWith("season:")) { LoadSeason(route[7..]); return; }
         if (route != _model.Route && !detailFlip) { _load?.Cancel(); ++_loadGeneration; _model.LibraryLoading = false; _model.HomeLoading = false; _model.EpisodesLoading = false; }
         if (route == "detail:retry") { OpenDetail(_model.SelectedMedia); return; }
+        if (!App.DemoMode && route == "retry-core")
+        {
+            try
+            {
+                var runtime = App.EnsureCore();
+                UpdateServerLabel();
+                if (runtime.FileLibrary.ActiveId is not null) RestoreFileSource();
+                else if (runtime.Server is not null) LoadHome();
+                else Navigate("home");
+            }
+            catch (Exception ex) { Notify("无法加载播放核心：" + ex.Message); Navigate("home"); }
+            return;
+        }
         if (!App.DemoMode && route == "settings:退出确认") { DisconnectServer(); return; }
         var previous = _model.Route;
         var serverConnectionPage = !App.DemoMode && App.Core is not null && (route == "settings:连接服务器"
@@ -302,6 +316,7 @@ public sealed partial class MainWindow : Window
         var page = serverConnectionPage ? ServerConnectionPage()
             : route == "library" && previous is "detail" or "detail-info" && _cachedPages.TryGetValue("library", out var library) ? library
             : reusedDetail is not null ? reusedDetail
+            : !App.DemoMode && App.Core is null && (route.StartsWith("viewing:") || route.StartsWith("settings:文件媒体库:") || route is "settings:连接服务器" or "settings:Bangumi" or "settings:MoviePilot" or "settings:媒体来源" or "settings:服务器管理") ? _pages.Home()
             : route.StartsWith("settings:文件媒体库:") ? FileLibraryManagementPage(route[15..])
             : route == "settings:媒体来源" ? MediaSourcesPage()
             : route == "settings:服务器管理" ? ServerManagementPage()

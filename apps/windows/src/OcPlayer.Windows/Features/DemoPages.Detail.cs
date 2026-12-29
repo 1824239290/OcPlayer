@@ -16,14 +16,23 @@ internal sealed partial class DemoPages
 {
     private UIElement Welcome()
     {
-        var root = Stack(24); root.Children.Add(Text("欢迎使用 OcPlayer", 32, true));
+        var root = Stack(24);
+        if (!model.DemoMode && App.Core is null)
+        {
+            root.Children.Add(Text("无法加载播放核心", 28, true));
+            root.Children.Add(Muted(App.CoreError ?? "播放核心初始化失败，当前无法读取本机媒体库、服务器配置和凭据。"));
+            if (App.IsLowIntegrityProcess())
+                root.Children.Add(Muted("提示：直接运行下载目录或受限目录中的构建产物会以低完整性启动，导致无法访问本地数据目录和 Windows 凭据库。请使用 scripts\\start-windows.ps1 或正式安装包启动。"));
+            root.Children.Add(Button("重试加载核心", () => navigate("retry-core"), true));
+            return pageLayout.Scroll(root, new Thickness(52, 36, 52, 36));
+        }
+        root.Children.Add(Text("欢迎使用 OcPlayer", 32, true));
         root.Children.Add(Muted("连接 Jellyfin / Emby，浏览你的媒体库；也可以从标题栏打开本地文件或直连链接。"));
-        var posters = Row(14);
-        foreach (var media in DemoCatalog.All.Take(6)) { var poster = Poster(media, 190); poster.Width = 126; poster.Opacity = .8; posters.Children.Add(poster); }
-        root.Children.Add(new OcPlayer.Windows.Controls.HorizontalMediaRail(posters, "欢迎海报墙"));
-        root.Children.Add(Button("连接服务器", () => navigate("settings:连接服务器"), true));
-        root.Children.Add(Button("文件媒体库与媒体来源…", () => navigate("settings:媒体来源")));
-        if (App.Core?.Servers.Items.Count > 0) root.Children.Add(Button("使用已保存的服务器", () => navigate("settings:服务器管理")));
+        var actions = Row(12);
+        actions.Children.Add(Button("连接服务器", () => navigate("settings:连接服务器"), true));
+        actions.Children.Add(Button("文件媒体库与媒体来源…", () => navigate("settings:媒体来源")));
+        if (App.Core?.Servers.Items.Count > 0) actions.Children.Add(Button("使用已保存的服务器", () => navigate("settings:服务器管理")));
+        root.Children.Add(actions);
         return pageLayout.Scroll(root, new Thickness(52, 36, 52, 36));
     }
     private static T? FindChild<T>(DependencyObject parent) where T : DependencyObject
