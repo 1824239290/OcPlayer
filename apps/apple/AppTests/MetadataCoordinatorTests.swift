@@ -246,4 +246,44 @@ extension MetadataCoordinatorTests {
         }
         func release() { open = true; continuation?.resume(); continuation = nil }
     }
+
+    func testRefreshHomeNotifiesHostReachableWhenAnyPartSucceeds() async {
+        final class Recorder: @unchecked Sendable {
+            let lock = NSLock()
+            var urls: [URL] = []
+            func append(_ url: URL) { lock.withLock { urls.append(url) } }
+            func snapshot() -> [URL] { lock.withLock { urls } }
+        }
+        let recorder = Recorder()
+        let coordinator = MetadataCoordinator(onHostReachable: { recorder.append($0) })
+        let stub = StubMediaServer()
+        stub.userViewsResult = .success([MediaLibrary(id: "lib", name: "电影", collectionType: .movies)])
+        stub.resumeResult = .failure(URLError(.timedOut))
+        stub.nextUpResult = .failure(URLError(.timedOut))
+        stub.latestResult = .failure(URLError(.timedOut))
+        coordinator.setActiveServer(stub)
+
+        _ = await coordinator.refreshHome()
+        XCTAssertEqual(recorder.snapshot(), [stub.profile.baseURL])
+    }
+
+    func testRefreshHomeDoesNotNotifyHostReachableWhenAllPartsFail() async {
+        final class Recorder: @unchecked Sendable {
+            let lock = NSLock()
+            var urls: [URL] = []
+            func append(_ url: URL) { lock.withLock { urls.append(url) } }
+            func snapshot() -> [URL] { lock.withLock { urls } }
+        }
+        let recorder = Recorder()
+        let coordinator = MetadataCoordinator(onHostReachable: { recorder.append($0) })
+        let stub = StubMediaServer()
+        stub.userViewsResult = .failure(URLError(.notConnectedToInternet))
+        stub.resumeResult = .failure(URLError(.notConnectedToInternet))
+        stub.nextUpResult = .failure(URLError(.notConnectedToInternet))
+        stub.latestResult = .failure(URLError(.notConnectedToInternet))
+        coordinator.setActiveServer(stub)
+
+        _ = await coordinator.refreshHome()
+        XCTAssertTrue(recorder.snapshot().isEmpty, "离线全失败时不该误报宿主可达")
+    }
 }

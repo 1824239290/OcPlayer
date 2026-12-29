@@ -17,6 +17,7 @@ final class ImagePipelineBreakerTests: XCTestCase {
         super.setUp()
         BreakerProbeProtocol.mode = .ok
         BreakerProbeProtocol.requests = []
+        BreakerProbeProtocol.gate = nil
     }
 
     private func makePipeline(
@@ -162,9 +163,179 @@ final class ImagePipelineBreakerTests: XCTestCase {
             "取消是滚动时的常态，记成故障会让正常浏览把服务器打黑")
         XCTAssertEqual(breaker.snapshot(for: url("cancelled")).consecutiveFailures, 0)
     }
+
+    /// 半开态并发请求不该被误杀：冷却到期后多个未缓存图片同时到达，应仅放行 1 个探针，
+    /// 探针成功后同拍并发的其余请求自动放行并全部成功，而不是立刻抛 `OpenCircuit`。
+    func testHalfOpenConcurrentRequestsWaitForProbeAndSucceed() async throws {
+        let breaker = ImageHostFailureBreaker(failureThreshold: 1, cooldown: 0)
+        let (pipeline, _) = try makePipeline(breaker: breaker)
+
+        BreakerProbeProtocol.mode = .timeout
+        _ = try? await pipeline.load(url("trip"), authHeader: nil)
+        XCTAssertTrue(breaker.isOpen(for: url("trip")))
+        BreakerProbeProtocol.requests = []
+
+        // 切回正常网络，但卡住第一条探针，制造「多张未缓存卡在同一拍进入半开态」。
+        let gate = FirstRequestGate()
+        BreakerProbeProtocol.mode = .ok
+        BreakerProbeProtocol.gate = gate
+
+        let probeURL = url("probe-1")
+        let waiter2URL = url("waiter-2")
+        let waiter3URL = url("waiter-3")
+        let first = Task { try await pipeline.load(probeURL, authHeader: nil) }
+        await gate.waitUntilEntered()
+        XCTAssertEqual(BreakerProbeProtocol.requests.count, 1, "半开态在探针结束前只能放出 1 条网络请求")
+
+        let second = Task { try await pipeline.load(waiter2URL, authHeader: nil) }
+        let third = Task { try await pipeline.load(waiter3URL, authHeader: nil) }
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(BreakerProbeProtocol.requests.count, 1, "等待中的并发请求在探针完成前不该打到网络")
+
+        gate.release()
+        let img1 = try await first.value
+        let img2 = try await second.value
+        let img3 = try await third.value
+        XCTAssertNotNil(img1)
+        XCTAssertNotNil(img2, "探针成功后，同拍等待的其他图片必须顺利拉取，而不是变成永久占位")
+        XCTAssertNotNil(img3)
+        XCTAssertEqual(BreakerProbeProtocol.requests.count, 3)
+        XCTAssertFalse(breaker.isOpen(for: probeURL))
+    }
+
+    /// 半开探针失败时，并发等待的请求应立刻短路抛 `OpenCircuit`，不产生额外网络请求。
+    func testHalfOpenConcurrentRequestsFailFastWhenProbeFails() async throws {
+        let breaker = ImageHostFailureBreaker(failureThreshold: 1, cooldown: 0.05)
+        let (pipeline, _) = try makePipeline(breaker: breaker)
+
+        BreakerProbeProtocol.mode = .timeout
+        _ = try? await pipeline.load(url("trip"), authHeader: nil)
+        try await Task.sleep(for: .milliseconds(70))
+        BreakerProbeProtocol.requests = []
+
+        let gate = FirstRequestGate()
+        BreakerProbeProtocol.gate = gate
+        let probeURL = url("probe-fail")
+        let waiterURL = url("waiter-fail")
+        let probe = Task { try await pipeline.load(probeURL, authHeader: nil) }
+        await gate.waitUntilEntered()
+
+        let waiter = Task { try await pipeline.load(waiterURL, authHeader: nil) }
+        try await Task.sleep(for: .milliseconds(20))
+        gate.release()
+
+        do {
+            _ = try await probe.value
+            XCTFail("失败探针不该返回成功")
+        } catch is ImageHostFailureBreaker.OpenCircuit {
+            XCTFail("探针本身应抛出真实网络错误")
+        } catch {}
+
+        do {
+            _ = try await waiter.value
+            XCTFail("探针失败后等待者应立即短路")
+        } catch is ImageHostFailureBreaker.OpenCircuit {
+            // 期望路径。
+        }
+        XCTAssertEqual(BreakerProbeProtocol.requests.count, 1, "探针失败后等待者绝不该再发网络请求")
+    }
+
+    /// 外部确认宿主可达（如媒体 API 刷新成功）应立即复位熔断并唤醒此前失败的视图。
+    func testMarkHostReachableResetsOpenCircuitAndWakesRecoveryWaiters() async throws {
+        let breaker = ImageHostFailureBreaker(failureThreshold: 1, cooldown: 600)
+        let (pipeline, _) = try makePipeline(breaker: breaker)
+        let target = url("cold-start-blocked")
+        let epochBefore = pipeline.hostRecoveryEpoch(for: target)
+
+        BreakerProbeProtocol.mode = .timeout
+        _ = try? await pipeline.load(target, authHeader: nil)
+        XCTAssertTrue(breaker.isOpen(for: target))
+
+        let waiter = Task {
+            await pipeline.waitForHostRecovery(for: target, after: epochBefore)
+        }
+        await Task.yield()
+
+        BreakerProbeProtocol.mode = .ok
+        pipeline.markHostReachable(URL(string: "https://media.example.com")!)
+
+        let recovered = await waiter.value
+        XCTAssertTrue(recovered, "宿主被标记可达后必须唤醒等待重试的失败视图")
+        XCTAssertFalse(breaker.isOpen(for: target), "熔断器应立即复位，不必干等 600s 冷却")
+
+        // 竞态保护：若调用方在 `markHostReachable` 之后才以旧 epoch 进入等待，也必须立刻返回 true。
+        let immediate = await pipeline.waitForHostRecovery(for: target, after: epochBefore)
+        XCTAssertTrue(immediate)
+
+        let retried = try await pipeline.load(target, authHeader: nil)
+        XCTAssertNotNil(retried)
+    }
+
+    /// 视图离屏取消等待恢复时应立即返回 false，避免残留挂起任务。
+    func testWaitForHostRecoveryReturnsFalseOnCancellation() async throws {
+        let breaker = ImageHostFailureBreaker(failureThreshold: 1, cooldown: 600)
+        let (pipeline, _) = try makePipeline(breaker: breaker)
+        let target = url("leaving-view")
+        let epoch = pipeline.hostRecoveryEpoch(for: target)
+
+        let waiter = Task {
+            await pipeline.waitForHostRecovery(for: target, after: epoch)
+        }
+        await Task.yield()
+        waiter.cancel()
+        let result = await waiter.value
+        XCTAssertFalse(result)
+    }
 }
 
 // MARK: - 可控网络
+
+/// 仅卡住第一条进入的网络请求，用来确定性地构造半开探针并发到达场景。
+final class FirstRequestGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+    private var released = false
+    private var enteredContinuations: [CheckedContinuation<Void, Never>] = []
+    private let semaphore = DispatchSemaphore(value: 0)
+
+    func blockFirstIfNeeded() {
+        let (shouldBlock, waiters): (Bool, [CheckedContinuation<Void, Never>]) = lock.withLock {
+            guard !claimed else { return (false, []) }
+            claimed = true
+            let pending = enteredContinuations
+            enteredContinuations.removeAll()
+            return (!released, pending)
+        }
+        waiters.forEach { $0.resume() }
+        if shouldBlock {
+            semaphore.wait()
+        }
+    }
+
+    func waitUntilEntered() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let alreadyClaimed: Bool = lock.withLock {
+                if claimed { return true }
+                enteredContinuations.append(continuation)
+                return false
+            }
+            if alreadyClaimed {
+                continuation.resume()
+            }
+        }
+    }
+
+    func release() {
+        let shouldSignal: Bool = lock.withLock {
+            guard !released else { return false }
+            released = true
+            return true
+        }
+        if shouldSignal {
+            semaphore.signal()
+        }
+    }
+}
 
 /// 可切换结局的 `URLProtocol`：记录每一次真实请求，用于断言「熔断后确实没出网」。
 final class BreakerProbeProtocol: URLProtocol {
@@ -177,6 +348,7 @@ final class BreakerProbeProtocol: URLProtocol {
 
     nonisolated(unsafe) static var mode: Mode = .ok
     nonisolated(unsafe) static var requests: [URL] = []
+    nonisolated(unsafe) static var gate: FirstRequestGate?
 
     /// 1×1 PNG：能真的解码出位图，才能走到「存进内存 / 字节缓存」那一步。
     private static let pngBytes = Data(base64Encoded: """
@@ -191,31 +363,45 @@ final class BreakerProbeProtocol: URLProtocol {
         if let url = request.url {
             Self.requests.append(url)
         }
-        switch Self.mode {
-        case .timeout:
-            client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
-        case .cancelled:
-            client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
-        case .notFound:
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 404,
-                httpVersion: nil,
-                headerFields: ["Content-Type": "text/plain"]
-            )!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: Data())
-            client?.urlProtocolDidFinishLoading(self)
-        case .ok:
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 200,
-                httpVersion: nil,
-                headerFields: ["Content-Type": "image/png"]
-            )!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: Self.pngBytes)
-            client?.urlProtocolDidFinishLoading(self)
+        let activeGate = Self.gate
+        let activeMode = Self.mode
+        let targetURL = request.url!
+        nonisolated(unsafe) let protocolInstance = self
+        let respond: @Sendable () -> Void = {
+            switch activeMode {
+            case .timeout:
+                protocolInstance.client?.urlProtocol(protocolInstance, didFailWithError: URLError(.timedOut))
+            case .cancelled:
+                protocolInstance.client?.urlProtocol(protocolInstance, didFailWithError: URLError(.cancelled))
+            case .notFound:
+                let response = HTTPURLResponse(
+                    url: targetURL,
+                    statusCode: 404,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "text/plain"]
+                )!
+                protocolInstance.client?.urlProtocol(protocolInstance, didReceive: response, cacheStoragePolicy: .notAllowed)
+                protocolInstance.client?.urlProtocol(protocolInstance, didLoad: Data())
+                protocolInstance.client?.urlProtocolDidFinishLoading(protocolInstance)
+            case .ok:
+                let response = HTTPURLResponse(
+                    url: targetURL,
+                    statusCode: 200,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "image/png"]
+                )!
+                protocolInstance.client?.urlProtocol(protocolInstance, didReceive: response, cacheStoragePolicy: .notAllowed)
+                protocolInstance.client?.urlProtocol(protocolInstance, didLoad: Self.pngBytes)
+                protocolInstance.client?.urlProtocolDidFinishLoading(protocolInstance)
+            }
+        }
+        if let activeGate {
+            DispatchQueue.global(qos: .userInitiated).async {
+                activeGate.blockFirstIfNeeded()
+                respond()
+            }
+        } else {
+            respond()
         }
     }
 

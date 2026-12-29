@@ -196,6 +196,28 @@ internal static partial class Program
         Assert(v1 > v0 && v1Repeat == v1 && v2 > v1 && v3 > v2 && v3Repeat == v3 && v4 > v3,
             "origin authorization version increments on change, removal, and clear while staying stable on idempotent calls");
 
+        using var statusFixture = new StatusImageFixture();
+        var notFoundOutcome = await ImageDiskCache.ResolveDetailed(statusFixture.Url + "?status=404");
+        Assert(!notFoundOutcome.ResolvedToFile && !notFoundOutcome.RetryableFailure,
+            "HTTP 404 image response is treated as definitive missing artwork rather than retryable host failure");
+        var unavailableOutcome = await ImageDiskCache.ResolveDetailed(statusFixture.Url + "?status=503");
+        Assert(!unavailableOutcome.ResolvedToFile && unavailableOutcome.RetryableFailure,
+            "HTTP 503 image response is marked retryable so cards recover once the host comes back");
+        var recoveryUrl = "https://recovery-probe.storage-test.invalid:8096/Items/a/Images/Primary";
+        var recoveryEpoch = ImageDiskCache.HostRecoveryEpoch(recoveryUrl);
+        var recoveryWaiter = ImageDiskCache.WaitForHostRecovery(recoveryUrl, recoveryEpoch);
+        ImageDiskCache.MarkHostReachable("https://recovery-probe.storage-test.invalid:8096");
+        Assert(await recoveryWaiter.WaitAsync(TimeSpan.FromSeconds(5)),
+            "marking a host reachable wakes waiting failed image loaders");
+        Assert(await ImageDiskCache.WaitForHostRecovery(recoveryUrl, recoveryEpoch).WaitAsync(TimeSpan.FromSeconds(5)),
+            "waiters entering with a stale epoch after host recovery return immediately without hanging");
+        using var cancelWaitCts = new CancellationTokenSource();
+        var cancelWaiter = ImageDiskCache.WaitForHostRecovery(recoveryUrl, ImageDiskCache.HostRecoveryEpoch(recoveryUrl), cancelWaitCts.Token);
+        cancelWaitCts.Cancel();
+        Assert(!await cancelWaiter.WaitAsync(TimeSpan.FromSeconds(5)),
+            "cancelled host recovery waiters complete promptly with false");
+        await ImageDiskCache.Clear();
+
         AppDiagnostics.Clear();
         AppDiagnostics.Write("error", "sync-error-probe");
         Assert(File.Exists(AppDiagnostics.FilePath) && File.ReadAllText(AppDiagnostics.FilePath).Contains("sync-error-probe", StringComparison.Ordinal),
@@ -314,5 +336,38 @@ internal static partial class Program
             catch (Exception ex) when (ex is OperationCanceledException or IOException or SocketException or ObjectDisposedException) { }
         }
         public void Dispose() { ReleaseFirst.TrySetResult(); _stop.Cancel(); _listener.Stop(); _stop.Dispose(); }
+    }
+
+    private sealed class StatusImageFixture : IDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _stop = new();
+        public string Url { get; }
+        public StatusImageFixture()
+        {
+            _listener.Start(); var port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            Url = $"http://127.0.0.1:{port}/status-image.jpg";
+            _ = Serve();
+        }
+        private async Task Serve()
+        {
+            try
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                    using var stream = client.GetStream();
+                    using var reader = new StreamReader(stream, System.Text.Encoding.ASCII, leaveOpen: true);
+                    var requestLine = await reader.ReadLineAsync(_stop.Token) ?? "";
+                    while (await reader.ReadLineAsync(_stop.Token) is { Length: > 0 }) { }
+                    var statusLine = requestLine.Contains("status=503", StringComparison.Ordinal)
+                        ? "HTTP/1.1 503 Service Unavailable"
+                        : "HTTP/1.1 404 Not Found";
+                    await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes($"{statusLine}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), _stop.Token);
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or SocketException or ObjectDisposedException) { }
+        }
+        public void Dispose() { _stop.Cancel(); _listener.Stop(); _stop.Dispose(); }
     }
 }

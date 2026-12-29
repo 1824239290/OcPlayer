@@ -1,3 +1,4 @@
+import AppDesignKit
 import CoreModel
 import DiagnosticsKit
 import Foundation
@@ -33,16 +34,25 @@ final class MetadataCoordinator {
     @ObservationIgnored private var sessionGeneration: UInt64 = 0
     @ObservationIgnored private let openStore: @Sendable (URL) async throws -> MetadataStore
     @ObservationIgnored private let now: @Sendable () -> Date
+    @ObservationIgnored private let onHostReachable: @Sendable (URL) -> Void
     @ObservationIgnored private(set) var pendingPlaybackProgressWrite: Task<Void, Never>?
 
     init(
         openStore: @escaping @Sendable (URL) async throws -> MetadataStore = {
             try MetadataCache.open(at: $0)
         },
-        now: @escaping @Sendable () -> Date = Date.init
+        now: @escaping @Sendable () -> Date = Date.init,
+        onHostReachable: @escaping @Sendable (URL) -> Void = { ImagePipeline.shared.markHostReachable($0) }
     ) {
         self.openStore = openStore
         self.now = now
+        self.onHostReachable = onHostReachable
+    }
+
+    /// 任意媒体 API 网络刷新成功时通知图片管道复位同宿主熔断并唤醒此前失败的视图。
+    private func notifyHostReachable(for server: (any MediaServer)?) {
+        guard let baseURL = server?.profile.baseURL else { return }
+        onHostReachable(baseURL)
     }
 
     /// 当前仓储时钟（供详情页等新鲜度判定与仓储写入共用同一时钟源，测试可推进）。
@@ -137,7 +147,14 @@ final class MetadataCoordinator {
     }
 
     func refreshHome() async -> MediaHomeRefresh? {
-        await currentRepository()?.refreshHome()
+        let server = activeServer
+        guard let refreshed = await currentRepository()?.refreshHome() else { return nil }
+        let homeParts = ["libraries", "resume", "nextUp", "latest"]
+        if refreshed.failures["repository"] == nil,
+           homeParts.contains(where: { refreshed.failures[$0] == nil }) {
+            notifyHostReachable(for: server)
+        }
+        return refreshed
     }
 
     func verifySupplementedResume() async -> [MediaItem.ID] {
@@ -149,7 +166,10 @@ final class MetadataCoordinator {
     }
 
     func refreshItem(itemID: MediaItem.ID) async throws -> MediaItem? {
-        try await currentRepository()?.refreshItem(itemID: itemID)
+        let server = activeServer
+        guard let item = try await currentRepository()?.refreshItem(itemID: itemID) else { return nil }
+        notifyHostReachable(for: server)
+        return item
     }
 
     func cachedDetail(itemID: MediaItem.ID) async -> MediaSnapshot<MediaDetailContent>? {
@@ -160,7 +180,11 @@ final class MetadataCoordinator {
         itemID: MediaItem.ID,
         kindHint: MediaItem.Kind?
     ) async throws -> MediaDetailRefresh? {
-        try await currentRepository()?.refreshDetail(itemID: itemID, kindHint: kindHint)
+        let server = activeServer
+        guard let refreshed = try await currentRepository()?.refreshDetail(
+            itemID: itemID, kindHint: kindHint) else { return nil }
+        notifyHostReachable(for: server)
+        return refreshed
     }
 
     func prefetchDetail(itemID: MediaItem.ID, kindHint: MediaItem.Kind?) async {
@@ -178,7 +202,11 @@ final class MetadataCoordinator {
         seriesID: MediaItem.ID,
         seasonID: MediaItem.ID
     ) async throws -> [MediaItem]? {
-        try await currentRepository()?.refreshEpisodes(seriesID: seriesID, seasonID: seasonID)
+        let server = activeServer
+        guard let episodes = try await currentRepository()?.refreshEpisodes(
+            seriesID: seriesID, seasonID: seasonID) else { return nil }
+        notifyHostReachable(for: server)
+        return episodes
     }
 
     func cachedPage(
@@ -193,8 +221,11 @@ final class MetadataCoordinator {
         startIndex: Int,
         limit: Int
     ) async throws -> MediaSnapshot<MediaPageContent>? {
-        try await currentRepository()?.refreshPage(
-            descriptor, startIndex: startIndex, limit: limit)
+        let server = activeServer
+        guard let page = try await currentRepository()?.refreshPage(
+            descriptor, startIndex: startIndex, limit: limit) else { return nil }
+        notifyHostReachable(for: server)
+        return page
     }
 
     func cachedCollectionMembers(
@@ -207,12 +238,19 @@ final class MetadataCoordinator {
         itemID: MediaItem.ID,
         startIndex: Int = 0
     ) async throws -> MediaSnapshot<MediaPageContent>? {
-        try await currentRepository()?.refreshCollectionMembers(
-            itemID: itemID, startIndex: startIndex)
+        let server = activeServer
+        guard let members = try await currentRepository()?.refreshCollectionMembers(
+            itemID: itemID, startIndex: startIndex) else { return nil }
+        notifyHostReachable(for: server)
+        return members
     }
 
     func similar(itemID: MediaItem.ID, limit: Int) async throws -> [MediaItem] {
-        try await currentRepository()?.similar(itemID: itemID, limit: limit) ?? []
+        let server = activeServer
+        guard let repo = await currentRepository() else { return [] }
+        let items = try await repo.similar(itemID: itemID, limit: limit)
+        notifyHostReachable(for: server)
+        return items
     }
 
     // MARK: - 写入口

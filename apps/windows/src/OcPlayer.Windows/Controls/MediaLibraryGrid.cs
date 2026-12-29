@@ -237,24 +237,67 @@ internal sealed class MediaLibraryGrid : GridView
         async Task Load()
         {
             var token = cts.Token;
+            const int maxRecoveryRetries = 3;
             try
             {
                 var source = item;
                 if (item.Kind == "boxSet" && !App.DemoMode && App.Core is { Server: { } server } core)
                     source = await core.Tmdb.Enrich(item, server.Profile.Id, token);
-                var path = await Services.ImageDiskCache.Resolve(source.PosterPath, token);
-                if (!token.IsCancellationRequested && ReferenceEquals(image.Tag, state) && Uri.TryCreate(path, UriKind.Absolute, out var resolvedUri))
+                var targetPath = source.PosterPath;
+                if (!Uri.TryCreate(targetPath, UriKind.Absolute, out var targetUri)) return;
+                if (targetUri.Scheme is not ("http" or "https"))
                 {
-                    var bitmap = CreatePosterBitmap(resolvedUri);
-                    bitmap.ImageFailed += (_, _) => { if (ReferenceEquals(image.Tag, state)) { state.Completed = false; image.Tag = null; image.Source = null; } };
-                    state.Completed = true;
-                    image.Source = bitmap;
+                    if (!token.IsCancellationRequested && ReferenceEquals(image.Tag, state))
+                    {
+                        var bitmap = CreatePosterBitmap(targetUri);
+                        bitmap.ImageFailed += (_, _) => { if (ReferenceEquals(image.Tag, state)) { state.Completed = false; image.Tag = null; image.Source = null; } };
+                        state.Completed = true;
+                        image.Source = bitmap;
+                    }
+                    return;
+                }
+                var recoveryRetries = 0;
+                while (!token.IsCancellationRequested && ReferenceEquals(image.Tag, state))
+                {
+                    var epochBefore = Services.ImageDiskCache.HostRecoveryEpoch(targetPath);
+                    var outcome = await Services.ImageDiskCache.ResolveDetailed(targetPath, token);
+                    if (token.IsCancellationRequested || !ReferenceEquals(image.Tag, state)) return;
+                    if (outcome.ResolvedToFile && Uri.TryCreate(outcome.Path, UriKind.Absolute, out var resolvedUri))
+                    {
+                        var bitmap = CreatePosterBitmap(resolvedUri);
+                        bitmap.ImageFailed += (_, _) => { if (ReferenceEquals(image.Tag, state)) { state.Completed = false; image.Tag = null; image.Source = null; } };
+                        state.Completed = true;
+                        image.Source = bitmap;
+                        return;
+                    }
+                    if (!Services.ImageDiskCache.HasOriginAuthorization(targetUri))
+                    {
+                        var settled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        var bitmap = CreatePosterBitmap(targetUri);
+                        bitmap.ImageOpened += (_, _) => settled.TrySetResult(true);
+                        bitmap.ImageFailed += (_, _) =>
+                        {
+                            if (ReferenceEquals(image.Tag, state)) { state.Completed = false; image.Source = null; }
+                            settled.TrySetResult(false);
+                        };
+                        state.Completed = true;
+                        image.Source = bitmap;
+                        using var cancelFallback = token.Register(() => settled.TrySetCanceled(token));
+                        if (await settled.Task) return;
+                        state.Completed = false;
+                        if (token.IsCancellationRequested || !ReferenceEquals(image.Tag, state)) return;
+                    }
+                    if (!outcome.RetryableFailure || recoveryRetries >= maxRecoveryRetries) return;
+                    recoveryRetries++;
+                    if (!await Services.ImageDiskCache.WaitForHostRecovery(targetPath, epochBefore, token)) return;
                 }
             }
             catch (OperationCanceledException) { }
             catch (Exception)
             {
-                if (!token.IsCancellationRequested && ReferenceEquals(image.Tag, state) && Uri.TryCreate(item.PosterPath, UriKind.Absolute, out var fallbackUri))
+                if (!token.IsCancellationRequested && ReferenceEquals(image.Tag, state)
+                    && Uri.TryCreate(item.PosterPath, UriKind.Absolute, out var fallbackUri)
+                    && !Services.ImageDiskCache.HasOriginAuthorization(fallbackUri))
                 {
                     var bitmap = CreatePosterBitmap(fallbackUri);
                     bitmap.ImageFailed += (_, _) => { if (ReferenceEquals(image.Tag, state)) { state.Completed = false; image.Tag = null; image.Source = null; } };

@@ -67,6 +67,14 @@ public final class ImagePipeline: @unchecked Sendable {
     /// 内存命中在它之前返回，磁盘字节命中也在它之前返回，所以「断网但有缓存」
     /// 照常出图，熔断不会把离线能力一起关掉。
     private let breaker: ImageHostFailureBreaker
+    /// 按 host 单调递增的恢复代次，以及正在等待该宿主恢复的失败视图（仅在网络/熔断失败时注册）。
+    private var hostRecoveryEpochs: [String: UInt64] = [:]
+    private var hostRecoveryWaiters: [String: [UUID: RecoveryWaiterSlot]] = [:]
+
+    private final class RecoveryWaiterSlot: @unchecked Sendable {
+        var continuation: CheckedContinuation<Bool, Never>?
+        var settled = false
+    }
 
     /// - Parameter protocolClasses: 额外的 `URLProtocol`（供测试挡掉真实网络）。
     ///
@@ -357,6 +365,127 @@ public final class ImagePipeline: @unchecked Sendable {
         return blobStore.fileURL(forKey: key)
     }
 
+    /// 外部信号确认该 URL 对应宿主已可达（例如媒体 API 刷新成功、或用户手动刷新）：
+    /// 立即复位该 host 的图片熔断器，并唤醒正在等待恢复的失败图片视图重试。
+    public func markHostReachable(_ url: URL) {
+        breaker.resetHost(for: url)
+        notifyHostRecovered(for: url)
+    }
+
+    /// 该 URL 对应宿主当前的恢复代次。调用方在发起网络加载前采样一次，失败后传给
+    /// `waitForHostRecovery(for:after:)`，避免「加载失败前宿主刚刚恢复」的竞态漏唤醒。
+    public func hostRecoveryEpoch(for url: URL) -> UInt64 {
+        guard let host = ImageHostFailureBreaker.hostKey(for: url) else { return 0 }
+        lock.lock()
+        defer { lock.unlock() }
+        return hostRecoveryEpochs[host] ?? 0
+    }
+
+    /// 等待该 URL 对应宿主推进到比 `epoch` 更高的恢复代次。
+    /// - Returns: `true` 表示宿主已恢复可重试；`false` 表示无宿主或任务被取消。
+    public func waitForHostRecovery(for url: URL, after epoch: UInt64) async -> Bool {
+        guard let host = ImageHostFailureBreaker.hostKey(for: url) else { return false }
+        let waiterID = UUID()
+        let slot = RecoveryWaiterSlot()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                let immediateResult: Bool? = registerRecoveryWaiter(
+                    host: host, waiterID: waiterID, after: epoch, slot: slot, continuation: continuation)
+                if let immediateResult {
+                    continuation.resume(returning: immediateResult)
+                }
+            }
+        } onCancel: {
+            let continuation = cancelRecoveryWaiter(host: host, waiterID: waiterID, slot: slot)
+            continuation?.resume(returning: false)
+        }
+    }
+
+    private func registerRecoveryWaiter(
+        host: String,
+        waiterID: UUID,
+        after epoch: UInt64,
+        slot: RecoveryWaiterSlot,
+        continuation: CheckedContinuation<Bool, Never>
+    ) -> Bool? {
+        lock.lock()
+        defer { lock.unlock() }
+        if slot.settled {
+            return false
+        }
+        if (hostRecoveryEpochs[host] ?? 0) > epoch {
+            slot.settled = true
+            return true
+        }
+        slot.continuation = continuation
+        hostRecoveryWaiters[host, default: [:]][waiterID] = slot
+        return nil
+    }
+
+    private func cancelRecoveryWaiter(
+        host: String,
+        waiterID: UUID,
+        slot: RecoveryWaiterSlot
+    ) -> CheckedContinuation<Bool, Never>? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !slot.settled else { return nil }
+        slot.settled = true
+        let cont = slot.continuation
+        slot.continuation = nil
+        if hostRecoveryWaiters[host]?.removeValue(forKey: waiterID) != nil,
+           hostRecoveryWaiters[host]?.isEmpty == true {
+            hostRecoveryWaiters.removeValue(forKey: host)
+        }
+        return cont
+    }
+
+    private func notifyHostRecovered(for url: URL) {
+        guard let host = ImageHostFailureBreaker.hostKey(for: url) else { return }
+        let waiters = advanceRecoveryEpochAndDrainWaiters(for: host)
+        waiters.forEach { $0.resume(returning: true) }
+    }
+
+    private func advanceRecoveryEpochAndDrainWaiters(for host: String) -> [CheckedContinuation<Bool, Never>] {
+        lock.lock()
+        defer { lock.unlock() }
+        hostRecoveryEpochs[host, default: 0] &+= 1
+        guard let slots = hostRecoveryWaiters.removeValue(forKey: host) else { return [] }
+        var continuations: [CheckedContinuation<Bool, Never>] = []
+        continuations.reserveCapacity(slots.count)
+        for slot in slots.values {
+            guard !slot.settled else { continue }
+            slot.settled = true
+            if let cont = slot.continuation {
+                slot.continuation = nil
+                continuations.append(cont)
+            }
+        }
+        return continuations
+    }
+
+    /// 申请熔断闸门许可：冷却期内立刻抛 `OpenCircuit`；半开态已有探针在途时等待探针出结论再重判，
+    /// 避免同屏并发图片被瞬时误杀成永久占位。
+    private func acquireBreakerPermit(for url: URL) async throws -> ImageHostFailureBreaker.Admission {
+        while true {
+            try Task.checkCancellation()
+            switch breaker.admitRequest(for: url) {
+            case .allowed:
+                return .allowed
+            case .probe:
+                return .probe
+            case .openCircuit:
+                Self.logger.info("图片宿主熔断：跳过网络请求", fields: [
+                    "url": .string(url.absoluteString),
+                    "host": .string(url.host ?? ""),
+                ], throttle: Self.failureThrottle)
+                throw ImageHostFailureBreaker.OpenCircuit(host: url.host ?? url.absoluteString)
+            case .waitForProbe:
+                await breaker.waitForProbeResolution(for: url)
+            }
+        }
+    }
+
     /// 加载一张图。返回 `nil` = 真正失败（下次可重试）。
     ///
     /// 同一 URL 的并发调用共享同一个网络任务（列表滚动反复出现同一张图时不重复拉）；
@@ -394,19 +523,14 @@ public final class ImagePipeline: @unchecked Sendable {
                 //
                 // 宿主连续失败到阈值之后，这里**立刻失败**而不是让每张图各自等一次
                 // 15 秒超时——那正是「服务器掉线 → 一墙海报排队超时」的成因。
-                // 位置很关键：放在磁盘检查之前会把离线出图一起掐掉，放在 fetch 里面
-                // 则会先构造请求、多走一层取消语义。半开探针的许可也由它发放。
-                guard self.breaker.shouldAllowRequest(for: url) else {
-                    Self.logger.info("图片宿主熔断：跳过网络请求", fields: [
-                        "url": .string(url.absoluteString),
-                        "host": .string(url.host ?? ""),
-                    ], throttle: Self.failureThrottle)
-                    throw ImageHostFailureBreaker.OpenCircuit(host: url.host ?? url.absoluteString)
-                }
+                // 冷却到期后仅放行一条半开探针，同一拍并发进来的其余请求会等待该探针出结论
+                // 再重判（探针成功即放行，失败则一起短路），不再把同屏其他卡片误杀。
+                let admission = try await self.acquireBreakerPermit(for: url)
 
                 let request = self.makeRequest(url, authHeader: authHeader, cacheScope: cacheScope)
                 do {
-                    let image = try await self.fetch(request, cacheKey: key, maxPixelSize: maxPixelSize)
+                    let image = try await self.fetch(
+                        request, cacheKey: key, maxPixelSize: maxPixelSize, isProbe: admission == .probe)
                     try Task.checkCancellation()
                     guard self.accept(image, forKey: key, generation: generation) else {
                         self.cache.removeCachedResponse(for: request)
@@ -513,9 +637,9 @@ public final class ImagePipeline: @unchecked Sendable {
         Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
             defer { self.endRevalidation(cacheKey: cacheKey) }
-            // 熔断打开时后台刷新也一并让路：它本就可以跳过，没有理由在宿主故障时
-            // 还去排队领一次超时。半开探针的许可同样走这道闸门。
-            guard self.breaker.shouldAllowRequest(for: url) else { return }
+            // 熔断打开时后台刷新也一并让路：它本就可以跳过，既不该在宿主故障时排队领超时，
+            // 也不该抢占可见缺失卡片的半开探针位。
+            guard !self.breaker.isOpen(for: url) else { return }
             // 刷新失败（离线）完全静默：图已经在屏幕上，这不是错误。
             // 也别用它替换内存缓存——那会让用户眼前的图突然跳变。
             var request = self.makeRequest(url, authHeader: authHeader, cacheScope: cacheScope)
@@ -690,14 +814,21 @@ public final class ImagePipeline: @unchecked Sendable {
         return nil
     }
 
-    private func fetch(_ request: URLRequest, cacheKey: String, maxPixelSize: Int? = nil) async throws -> PlatformImage? {
+    private func fetch(
+        _ request: URLRequest,
+        cacheKey: String,
+        maxPixelSize: Int? = nil,
+        isProbe: Bool = false
+    ) async throws -> PlatformImage? {
         // 最后一个订阅者离开（视图消失 / 换 URL）或 clearCache 会取消底层任务，
         // 从这里抛 CancellationError，由调用方区分处理，别当成真正的失败。
         let data: Data
         let response: URLResponse
+        var usedURLCache = false
         do {
             if request.cachePolicy != .reloadIgnoringLocalCacheData,
                let cached = cache.cachedResponse(for: request) {
+                usedURLCache = true
                 (data, response) = (cached.data, cached.response)
             } else {
                 (data, response) = try await session.data(for: request)
@@ -716,8 +847,15 @@ public final class ImagePipeline: @unchecked Sendable {
         }
         // 宿主**应答了**：哪怕是非 200、哪怕字节解不出位图，也说明主机是活的，
         // 必须复位连续失败计数——否则一次网络抖动之后要等满整个冷却窗口才恢复。
+        // 若命中的是本地 URLCache 且本次拿了探针位，仅归还探针位而不误报网络恢复。
         if let url = request.url {
-            breaker.recordSuccess(for: url)
+            if usedURLCache {
+                if isProbe {
+                    breaker.releaseProbe(for: url)
+                }
+            } else if breaker.recordSuccess(for: url) {
+                notifyHostRecovered(for: url)
+            }
         }
         guard let httpResponse = response as? HTTPURLResponse else {
             Self.logger.warning("图片请求失败：无 HTTP 响应", fields: [
