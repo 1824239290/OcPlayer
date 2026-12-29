@@ -292,6 +292,10 @@ internal sealed partial class MediaServer(OcpCoreClient core, ServerProfile prof
         }
         if (!response.Ok && response.Code == 2001 && !string.IsNullOrEmpty(Profile.Token)) AuthenticationExpired?.Invoke(this);
         var result = Require(response, token, method);
+        // browse.home 即使四路全失败也会 ok=true 并把错误收在 failures 字段里，
+        // 其宿主可达判定放在 Refresh 内（至少一路成功才唤醒失败图片视图）。
+        if (method != "browse.home")
+            ImageDiskCache.MarkHostReachable(Profile.BaseUrl);
         if ((method is "server.markPlayed" or "server.markUnplayed") && result.TryGetProperty("playState", out var state))
             PlaybackSession.Require(await core.CallAsync("cache.updatePlayState", new { tenantId = ProgressTenant,
                 itemId = node["itemId"]!.GetValue<string>(), state, now = (DateTimeOffset.UtcNow - DateTimeOffset.UnixEpoch).TotalSeconds }, token));
@@ -347,6 +351,8 @@ internal sealed partial class MediaServer(OcpCoreClient core, ServerProfile prof
         }));
         token.ThrowIfCancellationRequested();
         bool Failed(string key) => failures.Any(x => x.Name == key);
+        if (!Failed("libraries") || !Failed("latest") || !Failed("resume") || !Failed("nextUp"))
+            ImageDiskCache.MarkHostReachable(Profile.BaseUrl);
         if (!Failed("libraries")) { Libraries.Clear(); Libraries.AddRange(libraries); }
         if (!Failed("latest")) { Latest.Clear(); Latest.AddRange(latest); }
         if (!Failed("resume")) { Resume.Clear(); Resume.AddRange(resume); }

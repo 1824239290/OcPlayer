@@ -73,26 +73,65 @@ internal static class DemoUi
         if (uri.Scheme is not ("http" or "https")) { image.Source = CreateBitmap(uri); return image; }
         CancellationTokenSource? load = null;
         var loaded = false;
-        void AttachBitmap(Uri source)
+        const int maxRecoveryRetries = 3;
+        void AttachBitmap(Uri source, TaskCompletionSource<bool>? settled = null)
         {
             var bitmap = CreateBitmap(source);
-            bitmap.ImageOpened += (_, _) => { if (ReferenceEquals(image.Source, bitmap)) loaded = true; };
-            bitmap.ImageFailed += (_, _) => { if (ReferenceEquals(image.Source, bitmap)) { loaded = false; image.Source = null; } };
+            bitmap.ImageOpened += (_, _) =>
+            {
+                if (ReferenceEquals(image.Source, bitmap)) loaded = true;
+                settled?.TrySetResult(true);
+            };
+            bitmap.ImageFailed += (_, _) =>
+            {
+                if (ReferenceEquals(image.Source, bitmap)) { loaded = false; image.Source = null; }
+                settled?.TrySetResult(false);
+            };
             image.Source = bitmap;
         }
         image.Loaded += async (_, _) =>
         {
             if (loaded && image.Source is not null) return;
             load?.Cancel(); load?.Dispose(); load = new CancellationTokenSource(); var token = load.Token;
-            try
+            var recoveryRetries = 0;
+            while (!token.IsCancellationRequested && image.IsLoaded)
             {
-                var cached = await Services.ImageDiskCache.Resolve(path, token);
-                if (!token.IsCancellationRequested && image.IsLoaded) AttachBitmap(new Uri(cached));
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception)
-            {
-                if (!token.IsCancellationRequested && image.IsLoaded) AttachBitmap(uri);
+                var epochBefore = Services.ImageDiskCache.HostRecoveryEpoch(path);
+                try
+                {
+                    var outcome = await Services.ImageDiskCache.ResolveDetailed(path, token);
+                    if (token.IsCancellationRequested || !image.IsLoaded) return;
+                    if (outcome.ResolvedToFile)
+                    {
+                        AttachBitmap(new Uri(outcome.Path));
+                        return;
+                    }
+                    // 对依赖 Authorization 头的服务（如飞牛影视），BitmapImage 无法携带鉴权头，
+                    // 跳过注定 401 的裸 URL 回退请求；普通可重试故障则等宿主恢复后原地重拉。
+                    if (!Services.ImageDiskCache.HasOriginAuthorization(uri))
+                    {
+                        var settled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        AttachBitmap(uri, settled);
+                        using var cancelFallback = token.Register(() => settled.TrySetCanceled(token));
+                        if (await settled.Task) return;
+                        if (token.IsCancellationRequested || !image.IsLoaded) return;
+                    }
+                    if (!outcome.RetryableFailure || recoveryRetries >= maxRecoveryRetries) return;
+                    recoveryRetries++;
+                    if (!await Services.ImageDiskCache.WaitForHostRecovery(path, epochBefore, token)) return;
+                }
+                catch (OperationCanceledException) { return; }
+                catch (Exception)
+                {
+                    if (token.IsCancellationRequested || !image.IsLoaded) return;
+                    if (recoveryRetries >= maxRecoveryRetries) return;
+                    recoveryRetries++;
+                    try
+                    {
+                        if (!await Services.ImageDiskCache.WaitForHostRecovery(path, epochBefore, token)) return;
+                    }
+                    catch (OperationCanceledException) { return; }
+                }
             }
         };
         image.Unloaded += (_, _) => { load?.Cancel(); load?.Dispose(); load = null; };
