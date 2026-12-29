@@ -43,6 +43,15 @@ struct MyHomeView: View {
         let subjects = overview.broadcastWatching.map(\.id).sorted().map(String.init).joined(separator: ",")
         return "\(bangumiScope):\(sourceScope):broadcast:\(subjects)"
     }
+    private var persistentCatalogKey: String? {
+        if let server = app.server { return ServerViewingHistory.sourceID(for: server.profile) }
+        if let sourceID = app.activeFileSourceID { return "file-library:\(sourceID)" }
+        return nil
+    }
+    private var calendarDiskCacheKey: String? {
+        guard !isPreview, let bangumiScope, let persistentCatalogKey else { return nil }
+        return "\(bangumiScope):\(persistentCatalogKey)"
+    }
     private var activeCatalogScope: String? {
         if let historyScope { return historyScope }
         guard let sourceID = app.activeFileSourceID else { return nil }
@@ -139,7 +148,7 @@ struct MyHomeView: View {
                 } label: { Image(systemName: "ellipsis.circle") }
                 .accessibilityLabel("观影页面操作")
                 Button {
-                    Task { await refreshAll() }
+                    Task { await refreshAll(forceScheduleRefresh: true) }
                 } label: {
                     if model.isLoading { ProgressView().controlSize(.small) }
                     else { Image(systemName: "arrow.clockwise") }
@@ -149,7 +158,7 @@ struct MyHomeView: View {
                 .disabled(model.isLoading || isPreview)
             }
         }
-        .refreshable { await refreshAll() }
+        .refreshable { await refreshAll(forceScheduleRefresh: true) }
         .task(id: bangumiScope) { await loadBangumi(synchronize: true) }
         .task(id: calendarScope) { await loadCalendar() }
         .task(id: moviepilotScope) { await loadMoviePilot() }
@@ -162,6 +171,9 @@ struct MyHomeView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .bangumiLinkDidChange)) { _ in
             Task { await loadCalendar() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: MyBroadcastDataStore.didUpdateNotification)) { _ in
+            Task { await loadCalendar(forceScheduleRefresh: false) }
         }
         .onReceive(NotificationCenter.default.publisher(for: AppPlaybackHistoryStore.changed)) { _ in
             Task { await loadLocalHistory() }
@@ -472,17 +484,27 @@ struct MyHomeView: View {
         }
     }
 
-    private func loadCalendar() async {
+    private func loadCalendar(forceScheduleRefresh: Bool = false) async {
         guard !isPreview else { return }
         let scope = calendarScope
+        let diskKey = calendarDiskCacheKey
         guard app.hasActiveMediaSource, let watching = overview?.broadcastWatching else {
             model.calendar.reset()
             return
         }
-        await model.calendar.load(scope: calendarScope, currentScope: { calendarScope }) {
-            guard !watching.isEmpty else { return [] }
+        if model.calendar.snapshot(for: scope) == nil, let diskKey, !watching.isEmpty {
+            let watchingIDs = Set(watching.map(\.id))
+            if let cached = await MyBroadcastEntryCache.shared.read(key: diskKey, allowedSubjectIDs: watchingIDs) {
+                await model.calendar.load(scope: scope, currentScope: { calendarScope }) { cached }
+            }
+        }
+        await model.calendar.load(scope: scope, currentScope: { calendarScope }) {
+            guard !watching.isEmpty else {
+                if let diskKey { await MyBroadcastEntryCache.shared.save([], key: diskKey) }
+                return []
+            }
             async let days = BangumiCalendarService.getCalendar()
-            async let timing = try? MyBroadcastDataStore.shared.load()
+            async let timing = try? MyBroadcastDataStore.shared.loadDataset(forceRefresh: forceScheduleRefresh)
             let library: [MediaItem]
             if let server = app.server {
                 library = try await server.items(parentID: nil, kinds: [.series, .season], recursive: true, limit: 200)
@@ -508,14 +530,23 @@ struct MyHomeView: View {
             } else {
                 library = []
             }
-            let (calendar, records) = try await (days, timing)
+            let (calendar, dataset) = try await (days, timing)
             try Task.checkCancellation()
             guard calendarScope == scope else { throw CancellationError() }
             let links = Dictionary(library.compactMap { item in
                 BangumiMatcher.linkedSubjectID(forJellyfinItemID: item.id).map { (item.id, $0) }
             }, uniquingKeysWith: { first, _ in first })
-            return MyBroadcastTimeline.build(watching: watching, calendar: calendar, records: records ?? [],
-                                             library: library, links: links, now: Date())
+            let entries = MyBroadcastTimeline.build(
+                watching: watching,
+                calendar: calendar,
+                records: dataset?.items ?? [],
+                inactiveSubjectIDs: dataset?.inactiveSubjectIDs ?? [],
+                library: library,
+                links: links,
+                now: Date()
+            )
+            if let diskKey { await MyBroadcastEntryCache.shared.save(entries, key: diskKey) }
+            return entries
         }
     }
 
@@ -530,10 +561,10 @@ struct MyHomeView: View {
         _ = await (subscriptions, downloads)
     }
 
-    private func refreshAll() async {
+    private func refreshAll(forceScheduleRefresh: Bool = false) async {
         guard !isPreview else { return }
         async let bgm: Void = loadBangumi(synchronize: true)
-        async let calendar: Void = loadCalendar()
+        async let calendar: Void = loadCalendar(forceScheduleRefresh: forceScheduleRefresh)
         async let mp: Void = loadMoviePilot()
         async let viewing: Void = loadHistory()
         _ = await (bgm, calendar, mp, viewing)
