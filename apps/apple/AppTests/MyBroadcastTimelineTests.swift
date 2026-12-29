@@ -153,6 +153,7 @@ final class MyBroadcastDataStoreTests: XCTestCase {
         let bytes = Data(#"{"items":[{"title":"作品","type":"tv","begin":"2026-10-03T15:00:00Z","broadcast":"R/2026-10-03T15:00:00Z/P7D","end":"","sites":[{"site":"bangumi","id":"42"}]}]}"#.utf8)
         MockURLProtocol.handler = { request in
             XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
             return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, bytes)
         }
         let store = MyBroadcastDataStore(directory: directory, session: session)
@@ -165,15 +166,95 @@ final class MyBroadcastDataStoreTests: XCTestCase {
         let relaunched = MyBroadcastDataStore(directory: directory, session: session)
         let offline = try await relaunched.load(now: now.addingTimeInterval(7 * 3_600))
         XCTAssertEqual(offline, first)
+
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _value = 0
+            var value: Int { lock.withLock { _value } }
+            func increment() { lock.withLock { _value += 1 } }
+        }
+        let attempts = Counter()
         MockURLProtocol.handler = { _ in
+            attempts.increment()
             Thread.sleep(forTimeInterval: 0.1)
             throw URLError(.notConnectedToInternet)
         }
-        async let a = relaunched.load(now: now.addingTimeInterval(8 * 3_600))
-        async let b = relaunched.load(now: now.addingTimeInterval(8 * 3_600))
+        let expired = now.addingTimeInterval(13 * 3_600)
+        async let a = relaunched.loadDataset(now: expired, forceRefresh: true)
+        async let b = relaunched.loadDataset(now: expired, forceRefresh: true)
         let concurrent = try await (a, b)
-        XCTAssertEqual(concurrent.0, first)
-        XCTAssertEqual(concurrent.1, first)
+        XCTAssertEqual(concurrent.0.items, first)
+        XCTAssertEqual(concurrent.1.items, first)
+        XCTAssertEqual(attempts.value, MyBroadcastDataStore.defaultSourceURLs.count)
+    }
+
+    func testLegacySnapshotMigratesOfflineToCompactFormat() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory); MockURLProtocol.handler = nil }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        struct LegacyDiskSnapshot: Encodable {
+            var fetchedAt: Date
+            var items: [MyBroadcastRecord]
+        }
+        let t0 = MyBroadcastSchedule.date("2026-11-07T10:00:00Z")!
+        let legacyItems = [
+            MyBroadcastRecord(
+                title: "活跃番剧",
+                type: "tv",
+                begin: "2026-10-03T15:00:00Z",
+                broadcast: "R/2026-10-03T15:00:00Z/P7D",
+                end: "",
+                sites: [
+                    .init(site: "bangumi", id: "42"),
+                    .init(site: "tmdb", id: "tv/100"),
+                    .init(site: "bilibili", id: "999")
+                ]
+            ),
+            MyBroadcastRecord(
+                title: "已完结老番",
+                type: "tv",
+                begin: "2020-01-01T15:00:00Z",
+                broadcast: "R/2020-01-01T15:00:00Z/P7D",
+                end: "2020-04-01T00:00:00Z",
+                sites: [.init(site: "bangumi", id: "99")]
+            ),
+            MyBroadcastRecord(
+                title: "剧场版",
+                type: "movie",
+                begin: "2026-10-03T15:00:00Z",
+                broadcast: nil,
+                end: nil,
+                sites: [.init(site: "bangumi", id: "100")]
+            )
+        ]
+        let fileURL = directory.appending(path: "bangumi-data.json")
+        let encoded = try JSONEncoder().encode(LegacyDiskSnapshot(fetchedAt: t0, items: legacyItems))
+        try encoded.write(to: fileURL, options: .atomic)
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        MockURLProtocol.handler = { _ in
+            XCTFail("Legacy offline migration should not make network requests within freshness window")
+            throw URLError(.notConnectedToInternet)
+        }
+
+        let store = MyBroadcastDataStore(directory: directory, session: session)
+        let migrated = try await store.loadDataset(now: t0.addingTimeInterval(2 * 3_600))
+        XCTAssertEqual(migrated.items.map(\.subjectID), [42])
+        XCTAssertEqual(migrated.items.first?.sites.map(\.site), ["bangumi", "tmdb"])
+        XCTAssertEqual(migrated.inactiveSubjectIDs, [99, 100])
+
+        let rewritten = try Data(contentsOf: fileURL)
+        let rawObject = try XCTUnwrap(JSONSerialization.jsonObject(with: rewritten) as? [String: Any])
+        XCTAssertEqual(rawObject["version"] as? Int, 2)
+        XCTAssertEqual(rawObject["inactiveSubjectIDs"] as? [Int], [99, 100])
+
+        let relaunched = MyBroadcastDataStore(directory: directory, session: session)
+        let reloaded = try await relaunched.loadDataset(now: t0.addingTimeInterval(3 * 3_600))
+        XCTAssertEqual(reloaded, migrated)
     }
 
     func testETag304StaleWhileRevalidateFallbackCooldownAndEntryCache() async throws {
@@ -208,6 +289,7 @@ final class MyBroadcastDataStoreTests: XCTestCase {
         }
         let state = MockState()
         MockURLProtocol.handler = { request in
+            XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
             let ifNoneMatch = request.value(forHTTPHeaderField: "If-None-Match")
             let currentMode = state.recordRequest(ifNoneMatch: ifNoneMatch)
 
@@ -233,6 +315,22 @@ final class MyBroadcastDataStoreTests: XCTestCase {
             throw URLError(.notConnectedToInternet)
         }
 
+        final class NotificationCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _count = 0
+            var count: Int { lock.withLock { _count } }
+            func increment() { lock.withLock { _count += 1 } }
+        }
+        let updateNotifications = NotificationCounter()
+        let observer = NotificationCenter.default.addObserver(
+            forName: MyBroadcastDataStore.didUpdateNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            updateNotifications.increment()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
         let store = MyBroadcastDataStore(
             directory: directory,
             session: session,
@@ -243,25 +341,34 @@ final class MyBroadcastDataStoreTests: XCTestCase {
         )
         let t0 = MyBroadcastSchedule.date("2026-11-07T10:00:00Z")!
 
-        // 1. 主源失败自动回退备选源，并精简已完结条目到 inactiveSubjectIDs。
+        // 1. 主源失败自动回退备选源，并精简已完结条目到 inactiveSubjectIDs（首次冷拉取不发更新通知）。
         let initial = try await store.loadDataset(now: t0)
         XCTAssertEqual(initial.items.map(\.subjectID), [42])
         XCTAssertEqual(initial.items.first?.sites.map(\.site), ["bangumi"])
         XCTAssertEqual(initial.inactiveSubjectIDs, [99])
+        await Task.yield()
+        XCTAssertEqual(updateNotifications.count, 0)
 
-        // 2. 过期后强制刷新发送 ETag，收到 304 续命且保留数据。
+        // 2. 过期后强制刷新发送 ETag，收到 304 续命且保留数据、不发更新通知。
         state.setMode("304")
         let renewed = try await store.loadDataset(now: t0.addingTimeInterval(13 * 3_600), forceRefresh: true)
         XCTAssertEqual(renewed, initial)
         XCTAssertEqual(state.lastIfNoneMatch, "\"v1\"")
+        await Task.yield()
+        XCTAssertEqual(updateNotifications.count, 0)
 
-        // 3. Stale-While-Revalidate：过期非强制读取立即返回旧数据，后台静默更新生效。
+        // 3. Stale-While-Revalidate：过期非强制读取立即返回旧数据，后台静默更新生效并发送更新通知。
         state.setMode("swr-v2")
         let staleImmediate = try await store.loadDataset(now: t0.addingTimeInterval(26 * 3_600), forceRefresh: false)
         XCTAssertEqual(staleImmediate.items.map(\.subjectID), [42])
         await store.waitForBackgroundRefresh()
         let updated = try await store.loadDataset(now: t0.addingTimeInterval(26 * 3_600 + 5), forceRefresh: false)
         XCTAssertEqual(updated.items.map(\.subjectID), [42, 43])
+        let deadline = Date().addingTimeInterval(1)
+        while updateNotifications.count < 1, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(updateNotifications.count, 1)
 
         // 4. 全源失败进入 15 分钟冷却期，冷却期内不再重复发起网络请求。
         state.setMode("down")

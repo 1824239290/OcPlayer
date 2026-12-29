@@ -328,7 +328,8 @@ internal sealed class BroadcastScheduleStore
                 using var document = await JsonDocument.ParseAsync(stream, cancellationToken: attempt.Token).ConfigureAwait(false);
                 var next = BroadcastScheduleIndex.Compact(document.RootElement, now, now, now, url, etag, lastModified);
                 if (next.IsEmpty) continue;
-                var changed = current is null || !next.ContentEquals(current);
+                // 首次冷下载由调用方直接等待返回结果，仅在已有旧缓存且内容变化时广播后台更新事件。
+                var changed = current is not null && !next.ContentEquals(current);
                 await Task.Run(() => WriteIndex(indexPath, next)).ConfigureAwait(false);
                 TryDeleteLegacy(Path.Combine(directory, LegacyFileName));
                 lock (_gate) _lastFailure.Remove(directory);

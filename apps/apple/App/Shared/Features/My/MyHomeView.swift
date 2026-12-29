@@ -173,7 +173,11 @@ struct MyHomeView: View {
             Task { await loadCalendar() }
         }
         .onReceive(NotificationCenter.default.publisher(for: MyBroadcastDataStore.didUpdateNotification)) { _ in
-            Task { await loadCalendar(forceScheduleRefresh: false) }
+            if model.calendar.isLoading {
+                model.pendingCalendarScheduleReload = true
+            } else {
+                Task { await loadCalendar(forceScheduleRefresh: false) }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: AppPlaybackHistoryStore.changed)) { _ in
             Task { await loadLocalHistory() }
@@ -489,6 +493,7 @@ struct MyHomeView: View {
         let scope = calendarScope
         let diskKey = calendarDiskCacheKey
         guard app.hasActiveMediaSource, let watching = overview?.broadcastWatching else {
+            model.pendingCalendarScheduleReload = false
             model.calendar.reset()
             return
         }
@@ -498,55 +503,64 @@ struct MyHomeView: View {
                 await model.calendar.load(scope: scope, currentScope: { calendarScope }) { cached }
             }
         }
-        await model.calendar.load(scope: scope, currentScope: { calendarScope }) {
-            guard !watching.isEmpty else {
-                if let diskKey { await MyBroadcastEntryCache.shared.save([], key: diskKey) }
-                return []
-            }
-            async let days = BangumiCalendarService.getCalendar()
-            async let timing = try? MyBroadcastDataStore.shared.loadDataset(forceRefresh: forceScheduleRefresh)
-            let library: [MediaItem]
-            if let server = app.server {
-                library = try await server.items(parentID: nil, kinds: [.series, .season], recursive: true, limit: 200)
-            } else if let sourceID = app.activeFileSourceID {
-                let page = try await app.fileLibrary.page(.init(
-                    sourceId: sourceID,
-                    type: .tvshows,
-                    parentId: nil,
-                    limit: 200
-                ))
-                var projected = page.items.map { FileLibraryProjection.mediaItem($0) }
-                // 季级 Bangumi 绑定挂在 season.id 上，一并拉取各剧的子季供追番日历匹配。
-                for series in page.items where series.kind == .series {
-                    if let seasons = try? await app.fileLibrary.page(.init(
-                        sourceId: sourceID,
-                        parentId: series.itemId,
-                        limit: 100
-                    )) {
-                        projected.append(contentsOf: seasons.items.map { FileLibraryProjection.mediaItem($0) })
-                    }
+        var shouldForceScheduleRefresh = forceScheduleRefresh
+        while true {
+            let forceThisPass = shouldForceScheduleRefresh
+            var didRun = false
+            await model.calendar.load(scope: scope, currentScope: { calendarScope }) {
+                didRun = true
+                model.pendingCalendarScheduleReload = false
+                guard !watching.isEmpty else {
+                    if let diskKey { await MyBroadcastEntryCache.shared.save([], key: diskKey) }
+                    return []
                 }
-                library = projected
-            } else {
-                library = []
+                async let days = BangumiCalendarService.getCalendar()
+                async let timing = try? MyBroadcastDataStore.shared.loadDataset(forceRefresh: forceThisPass)
+                let library: [MediaItem]
+                if let server = app.server {
+                    library = try await server.items(parentID: nil, kinds: [.series, .season], recursive: true, limit: 200)
+                } else if let sourceID = app.activeFileSourceID {
+                    let page = try await app.fileLibrary.page(.init(
+                        sourceId: sourceID,
+                        type: .tvshows,
+                        parentId: nil,
+                        limit: 200
+                    ))
+                    var projected = page.items.map { FileLibraryProjection.mediaItem($0) }
+                    // 季级 Bangumi 绑定挂在 season.id 上，一并拉取各剧的子季供追番日历匹配。
+                    for series in page.items where series.kind == .series {
+                        if let seasons = try? await app.fileLibrary.page(.init(
+                            sourceId: sourceID,
+                            parentId: series.itemId,
+                            limit: 100
+                        )) {
+                            projected.append(contentsOf: seasons.items.map { FileLibraryProjection.mediaItem($0) })
+                        }
+                    }
+                    library = projected
+                } else {
+                    library = []
+                }
+                let (calendar, dataset) = try await (days, timing)
+                try Task.checkCancellation()
+                guard calendarScope == scope else { throw CancellationError() }
+                let links = Dictionary(library.compactMap { item in
+                    BangumiMatcher.linkedSubjectID(forJellyfinItemID: item.id).map { (item.id, $0) }
+                }, uniquingKeysWith: { first, _ in first })
+                let entries = MyBroadcastTimeline.build(
+                    watching: watching,
+                    calendar: calendar,
+                    records: dataset?.items ?? [],
+                    inactiveSubjectIDs: dataset?.inactiveSubjectIDs ?? [],
+                    library: library,
+                    links: links,
+                    now: Date()
+                )
+                if let diskKey { await MyBroadcastEntryCache.shared.save(entries, key: diskKey) }
+                return entries
             }
-            let (calendar, dataset) = try await (days, timing)
-            try Task.checkCancellation()
-            guard calendarScope == scope else { throw CancellationError() }
-            let links = Dictionary(library.compactMap { item in
-                BangumiMatcher.linkedSubjectID(forJellyfinItemID: item.id).map { (item.id, $0) }
-            }, uniquingKeysWith: { first, _ in first })
-            let entries = MyBroadcastTimeline.build(
-                watching: watching,
-                calendar: calendar,
-                records: dataset?.items ?? [],
-                inactiveSubjectIDs: dataset?.inactiveSubjectIDs ?? [],
-                library: library,
-                links: links,
-                now: Date()
-            )
-            if let diskKey { await MyBroadcastEntryCache.shared.save(entries, key: diskKey) }
-            return entries
+            guard didRun, model.pendingCalendarScheduleReload, !Task.isCancelled, calendarScope == scope else { break }
+            shouldForceScheduleRefresh = false
         }
     }
 

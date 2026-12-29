@@ -434,7 +434,7 @@ internal static partial class Program
         clock = clock.AddHours(7);
         mode = "304";
         var notModified = await store.LoadAsync(root, default, forceRefresh: true);
-        Assert(requests.Last().IfNoneMatch == "\"etag-v1\"" && notModified.Active.Length == 2 && notModified.CheckedAt == clock && updatedNotifications == 1,
+        Assert(requests.Last().IfNoneMatch == "\"etag-v1\"" && notModified.Active.Length == 2 && notModified.CheckedAt == clock && updatedNotifications == 0,
             "conditional ETag request renews freshness on HTTP 304 without rewriting content or firing update event");
 
         // 4. Stale-While-Revalidate：过期非强制读取立即返回旧缓存，后台静默更新完成后通知并生效。
@@ -446,7 +446,7 @@ internal static partial class Program
         swrGate.TrySetResult();
         await store.WaitForInFlightAsync(root);
         var afterSwr = await store.LoadAsync(root, default, forceRefresh: false);
-        Assert(afterSwr.Active.Select(x => x.BangumiId).SequenceEqual(new long[] { 101, 102 }) && updatedNotifications == 2,
+        Assert(afterSwr.Active.Select(x => x.BangumiId).SequenceEqual(new long[] { 101, 102 }) && updatedNotifications == 1,
             "background SWR refresh updates compact index and raises Updated notification");
 
         // 5. 全线路失败时返回旧缓存，并进入 15 分钟失败冷却期避免反复重试。

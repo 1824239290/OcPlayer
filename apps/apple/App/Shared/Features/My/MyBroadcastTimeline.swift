@@ -70,11 +70,15 @@ struct MyBroadcastDataset: Equatable, Sendable {
             case inactive
         }
         let inactiveCutoff = now.addingTimeInterval(-86_400)
+        let fractionalFormatter = ISO8601DateFormatter()
+        fractionalFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let plainFormatter = ISO8601DateFormatter()
+        plainFormatter.formatOptions = [.withInternetDateTime]
         var byID: [Int: Entry] = [:]
         byID.reserveCapacity(records.count)
         for record in records {
             guard let id = record.subjectID else { continue }
-            let endDate = MyBroadcastSchedule.date(record.end)
+            let endDate = MyBroadcastSchedule.date(record.end, fractional: fractionalFormatter, plain: plainFormatter)
             let permanentlyInactive = (record.type != "tv" && record.type != "web")
                 || (record.broadcast?.hasSuffix("/P0D") ?? false)
                 || (endDate.map { $0 < inactiveCutoff } ?? false)
@@ -125,6 +129,11 @@ struct MyBroadcastSchedule: Codable, Equatable, Sendable {
         if let date = formatter.date(from: raw) { return date }
         formatter.formatOptions = [.withInternetDateTime]
         return formatter.date(from: raw)
+    }
+
+    static func date(_ raw: String?, fractional: ISO8601DateFormatter, plain: ISO8601DateFormatter) -> Date? {
+        guard let raw, !raw.isEmpty else { return nil }
+        return fractional.date(from: raw) ?? plain.date(from: raw)
     }
 
     /// Source recurrence is in UTC; render occurrences in the user's calendar/time zone.
@@ -369,6 +378,7 @@ actor MyBroadcastDataStore {
             for url in urls {
                 do {
                     var request = URLRequest(url: url)
+                    request.cachePolicy = .reloadIgnoringLocalCacheData
                     request.timeoutInterval = timeout
                     request.setValue("OcPlayer/0.3.0 (broadcast schedule)", forHTTPHeaderField: "User-Agent")
                     if let current, current.sourceURL == url.absoluteString {
