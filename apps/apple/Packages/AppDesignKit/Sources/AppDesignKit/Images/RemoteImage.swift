@@ -252,25 +252,36 @@ public struct RemoteImage: View {
             // 推进代次并声明要求。返回 nil = 屏幕上已经是这张图（首帧同步缓存命中 /
             // 同键重入），不必再加载；返回代次 = 这次加载的结果要带着它回来。
             //
-            // 失败不记「已加载」：视图再次出现时还能重试——瞬时断网不该让这张图
-            // 永远停在占位上。复合键（URL + 凭证 + 目标尺寸）一致才跳过重载，否则
-            // 会一直显示错误尺寸 / 别的账号的旧位图。
-            guard let generation = state.represent(loadKeyValue) else { return }
-            do {
-                let loaded = try await effectivePipeline.load(
-                    url, authHeader: authHeader, cacheScope: cacheScope, maxPixelSize: maxPixelSize)
-                guard !Task.isCancelled else { return }   // 换 URL / 消失：新任务会接手，别写旧图
-                guard let loaded else {
-                    // 失败：只置 `failed`，旧帧原样留着（从未有图时才会落占位）。
-                    state.fail(key: loadKeyValue, generation: generation)
+            // 网络/熔断失败时先落占位，并订阅该宿主的恢复代次（例如冷启动本地网络权限放行、
+            // 媒体 API 刷新成功、半开探针恢复或用户手动刷新），恢复后原地自动重拉，不再要求
+            // 用户切 Tab 重建视图；非 200（404 等）与解码失败返回 nil，不重试。
+            let maxRecoveryRetries = 3
+            var recoveryRetries = 0
+            while !Task.isCancelled {
+                guard let generation = state.represent(loadKeyValue) else { return }
+                let epochBeforeLoad = effectivePipeline.hostRecoveryEpoch(for: url)
+                do {
+                    let loaded = try await effectivePipeline.load(
+                        url, authHeader: authHeader, cacheScope: cacheScope, maxPixelSize: maxPixelSize)
+                    guard !Task.isCancelled else { return }   // 换 URL / 消失：新任务会接手，别写旧图
+                    guard let loaded else {
+                        // 服务端已应答但无图（例如 404）或解码失败：只置 `failed`，不等待宿主恢复。
+                        state.fail(key: loadKeyValue, generation: generation)
+                        return
+                    }
+                    apply(loaded, key: loadKeyValue, generation: generation)
                     return
+                } catch {
+                    // 只把真正的失败当失败：任务取消（视图消失 / 换 URL）不算，
+                    // 下次出现时 `.task(id:)` 会重新走一遍。
+                    guard !Task.isCancelled else { return }
+                    state.fail(key: loadKeyValue, generation: generation)
+                    guard recoveryRetries < maxRecoveryRetries else { return }
+                    recoveryRetries += 1
+                    let recovered = await effectivePipeline.waitForHostRecovery(
+                        for: url, after: epochBeforeLoad)
+                    guard recovered, !Task.isCancelled else { return }
                 }
-                apply(loaded, key: loadKeyValue, generation: generation)
-            } catch {
-                // 只把真正的失败当失败：任务取消（视图消失 / 换 URL）不算，
-                // 下次出现时 `.task(id:)` 会重新走一遍。
-                guard !Task.isCancelled else { return }
-                state.fail(key: loadKeyValue, generation: generation)
             }
         }
     }

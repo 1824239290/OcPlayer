@@ -171,4 +171,57 @@ final class ImageHostFailureBreakerTests: XCTestCase {
         breaker.recordFailure(for: URL(string: "https://Media.Example.COM/a.png")!)
         XCTAssertFalse(breaker.shouldAllowRequest(for: URL(string: "https://media.example.com/b.png")!))
     }
+
+    /// `admitRequest` 必须把「冷却中短路」与「半开探针在途等待」区分开。
+    func testAdmitRequestDistinguishesOpenCircuitProbeAndWait() {
+        let breaker = ImageHostFailureBreaker(failureThreshold: 1, cooldown: 30)
+        XCTAssertEqual(breaker.admitRequest(for: host, at: start), .allowed)
+
+        breaker.recordFailure(for: host, at: start)
+        XCTAssertEqual(breaker.admitRequest(for: host, at: start.addingTimeInterval(10)), .openCircuit)
+
+        let afterCooldown = start.addingTimeInterval(31)
+        XCTAssertEqual(breaker.admitRequest(for: host, at: afterCooldown), .probe)
+        XCTAssertEqual(breaker.admitRequest(for: otherPath, at: afterCooldown), .waitForProbe)
+    }
+
+    /// 外部确认宿主可达时，`resetHost` 必须立刻关闭熔断并唤醒等待半开探针的并发请求。
+    func testResetHostClosesOpenCircuitAndWakesProbeWaiters() async {
+        let breaker = ImageHostFailureBreaker(failureThreshold: 1, cooldown: 600)
+        XCTAssertFalse(breaker.resetHost(for: host), "干净宿主复位应返回 false")
+
+        breaker.recordFailure(for: host, at: start)
+        XCTAssertTrue(breaker.isOpen(for: host))
+
+        // 让探针进入在途，再挂一个等待者。
+        XCTAssertEqual(breaker.admitRequest(for: host, at: start.addingTimeInterval(601)), .probe)
+        let target = otherPath
+        let waiter = Task {
+            await breaker.waitForProbeResolution(for: target)
+        }
+        await Task.yield()
+
+        XCTAssertTrue(breaker.resetHost(for: host), "有故障态的宿主复位应返回 true")
+        await waiter.value
+        XCTAssertFalse(breaker.isOpen(for: host))
+        XCTAssertEqual(breaker.admitRequest(for: otherPath, at: start), .allowed)
+    }
+
+    /// 等待半开探针的任务被取消时应立即退出，且不能干扰在途探针。
+    func testCancelledProbeWaiterReturnsWithoutReleasingProbe() async {
+        let breaker = ImageHostFailureBreaker(failureThreshold: 1, cooldown: 30)
+        breaker.recordFailure(for: host, at: start)
+        let probeAt = start.addingTimeInterval(31)
+        XCTAssertEqual(breaker.admitRequest(for: host, at: probeAt), .probe)
+
+        let target = otherPath
+        let waiter = Task {
+            await breaker.waitForProbeResolution(for: target)
+        }
+        await Task.yield()
+        waiter.cancel()
+        await waiter.value
+
+        XCTAssertTrue(breaker.snapshot(for: host, at: probeAt).probeInFlight, "等待者取消不该释放正在进行的探针")
+    }
 }

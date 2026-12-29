@@ -313,20 +313,32 @@ struct ItemTitleLogoView: View {
                 loadedKey = key
                 return
             }
-            do {
-                if let loaded = try await ImagePipeline.shared.load(url, authHeader: target.authHeader, cacheScope: target.cacheScope, maxPixelSize: maxPixel) {
+            let maxRecoveryRetries = 3
+            var recoveryRetries = 0
+            while !Task.isCancelled {
+                let epochBeforeLoad = ImagePipeline.shared.hostRecoveryEpoch(for: url)
+                do {
+                    if let loaded = try await ImagePipeline.shared.load(url, authHeader: target.authHeader, cacheScope: target.cacheScope, maxPixelSize: maxPixel) {
+                        guard !Task.isCancelled else { return }
+                        logoImage = loaded
+                        loadFailed = false
+                        loadedKey = key
+                        return
+                    } else {
+                        loadFailed = true
+                        loadedKey = key
+                        return
+                    }
+                } catch {
                     guard !Task.isCancelled else { return }
-                    logoImage = loaded
-                    loadFailed = false
-                    loadedKey = key
-                } else {
                     loadFailed = true
                     loadedKey = key
+                    guard recoveryRetries < maxRecoveryRetries else { return }
+                    recoveryRetries += 1
+                    let recovered = await ImagePipeline.shared.waitForHostRecovery(
+                        for: url, after: epochBeforeLoad)
+                    guard recovered, !Task.isCancelled else { return }
                 }
-            } catch {
-                guard !Task.isCancelled else { return }
-                loadFailed = true
-                loadedKey = key
             }
         }
     }
