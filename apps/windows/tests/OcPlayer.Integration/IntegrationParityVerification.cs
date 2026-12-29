@@ -1,3 +1,5 @@
+using System.Net;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using OcPlayer.CoreAdapter;
@@ -110,6 +112,7 @@ internal static partial class Program
         try { await network.ConnectBangumi(fixture.Url, "fixture", default); await network.Bgm("updateEpisode", new { episodeId = 12, collectionType = 3 }, default); Assert(true, "Core permits Bangumi chapter dropped=3 over the actual request path"); }
         finally { await network.Logout("bangumi"); }
         await VerifyBangumiV0Fallback();
+        await VerifyBroadcastScheduleStore(data);
     }
 
     private static async Task VerifyBangumiV0Fallback()
@@ -263,6 +266,231 @@ internal static partial class Program
             Assert(v0.Count == fallbackCount, "Bangumi 4xx does not issue a v0 fallback request");
         }
         finally { await service.Logout("bangumi"); }
+    }
+
+    private sealed class StubHttpHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            handler(request, cancellationToken);
+    }
+
+    private static async Task VerifyBroadcastScheduleStore(string data)
+    {
+        static JsonElement J(object value) => JsonSerializer.SerializeToElement(value);
+        var baseNow = new DateTimeOffset(2026, 11, 7, 10, 0, 0, TimeSpan.Zero);
+        var clock = baseNow;
+        var root = Path.Combine(data, "broadcast-store-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+
+        var rawV1 = JsonSerializer.Serialize(new
+        {
+            items = new object[]
+            {
+                new
+                {
+                    title = "活跃番剧",
+                    titleTranslate = new Dictionary<string, string[]> { ["zh-Hans"] = ["测试番剧"] },
+                    type = "tv",
+                    begin = "2026-10-03T15:00:00Z",
+                    broadcast = "R/2026-10-03T15:00:00Z/P7D",
+                    end = "",
+                    sites = new[] { new { site = "bangumi", id = "101" }, new { site = "tmdb", id = "tv/42" }, new { site = "bilibili", id = "99999" } }
+                },
+                new
+                {
+                    title = "已完结老番",
+                    type = "tv",
+                    begin = "2020-01-01T15:00:00Z",
+                    broadcast = "R/2020-01-01T15:00:00Z/P7D",
+                    end = "2020-04-01T15:00:00Z",
+                    sites = new[] { new { site = "bangumi", id = "201" } }
+                },
+                new
+                {
+                    title = "剧场版",
+                    type = "movie",
+                    begin = "2026-10-03T15:00:00Z",
+                    end = "",
+                    sites = new[] { new { site = "bangumi", id = "202" } }
+                },
+                new
+                {
+                    title = "一次性特别篇",
+                    type = "tv",
+                    begin = "2026-10-03T15:00:00Z",
+                    broadcast = "R/2026-10-03T15:00:00Z/P0D",
+                    end = "",
+                    sites = new[] { new { site = "bangumi", id = "203" } }
+                },
+                new
+                {
+                    title = "下季新番",
+                    type = "tv",
+                    begin = "2027-01-01T15:00:00Z",
+                    broadcast = "R/2027-01-01T15:00:00Z/P7D",
+                    end = "",
+                    sites = new[] { new { site = "bangumi", id = "204" } }
+                },
+                new
+                {
+                    title = "无 Bangumi 编号",
+                    type = "tv",
+                    begin = "2026-10-03T15:00:00Z",
+                    end = "",
+                    sites = new[] { new { site = "bilibili", id = "777" } }
+                }
+            }
+        });
+        var rawV2 = JsonSerializer.Serialize(new
+        {
+            items = new object[]
+            {
+                new
+                {
+                    title = "活跃番剧",
+                    type = "tv",
+                    begin = "2026-10-03T15:00:00Z",
+                    broadcast = "R/2026-10-03T15:00:00Z/P7D",
+                    end = "",
+                    sites = new[] { new { site = "bangumi", id = "101" } }
+                },
+                new
+                {
+                    title = "新增活跃番剧",
+                    type = "web",
+                    begin = "2026-10-04T12:00:00Z",
+                    broadcast = "R/2026-10-04T12:00:00Z/P7D",
+                    end = "",
+                    sites = new[] { new { site = "bangumi", id = "102" } }
+                }
+            }
+        });
+
+        var requests = new List<(string Url, string? IfNoneMatch)>();
+        var mode = "v1-primary";
+        var swrGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var client = new HttpClient(new StubHttpHandler(async (req, ct) =>
+        {
+            var etag = req.Headers.TryGetValues("If-None-Match", out var vals) ? vals.FirstOrDefault() : null;
+            lock (requests) requests.Add((req.RequestUri!.ToString(), etag));
+            if (mode == "v1-primary")
+            {
+                if (req.RequestUri!.Host == "primary.example")
+                {
+                    var res = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(rawV1, Encoding.UTF8, "application/json") };
+                    res.Headers.TryAddWithoutValidation("ETag", "\"etag-v1\"");
+                    return res;
+                }
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            }
+            if (mode == "304")
+            {
+                if (etag == "\"etag-v1\"") return new HttpResponseMessage(HttpStatusCode.NotModified);
+                return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+            }
+            if (mode == "swr-v2")
+            {
+                await swrGate.Task.WaitAsync(ct);
+                var res = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(rawV2, Encoding.UTF8, "application/json") };
+                res.Headers.TryAddWithoutValidation("ETag", "\"etag-v2\"");
+                return res;
+            }
+            if (mode == "fallback-only")
+            {
+                if (req.RequestUri!.Host == "primary.example") return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+                var res = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(rawV1, Encoding.UTF8, "application/json") };
+                res.Headers.TryAddWithoutValidation("ETag", "\"etag-fb\"");
+                return res;
+            }
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        }));
+
+        var urls = new[] { "https://primary.example/data.json", "https://fallback.example/data.json" };
+        var store = new BroadcastScheduleStore(client, urls, () => clock, TimeSpan.FromHours(12), TimeSpan.FromMinutes(15), TimeSpan.FromSeconds(5));
+        var updatedNotifications = 0;
+        store.Updated += _ => Interlocked.Increment(ref updatedNotifications);
+
+        // 1. 首次拉取：精简索引、保留活跃+未开播、丢弃无关站点、已完结折叠为 ID 集合。
+        var first = await store.LoadAsync(root, default);
+        Assert(first.Active.Select(x => x.BangumiId).SequenceEqual(new long[] { 101, 204 })
+            && first.Active[0].Sites.Select(x => x.Site).SequenceEqual(new[] { "tmdb" })
+            && first.InactiveBangumiIds.SequenceEqual(new long[] { 201, 202, 203 }),
+            "schedule compaction keeps only active/upcoming entries with relevant sites and folds ended items into inactive IDs");
+
+        // 1b. Match 通过 InactiveBangumiIds 准确排除已完结/剧场版/一次性条目，不误判为时间待定。
+        var watching = new[] { J(new { id = 101, name = "测试番剧" }), J(new { id = 201, name = "已完结老番" }), J(new { id = 202, name = "剧场版" }), J(new { id = 203, name = "一次性特别篇" }), J(new { id = 204, name = "下季新番" }) };
+        var calendar = new[] { J(new { weekday = new { id = 6 }, items = watching }) };
+        var library = new[] { J(new { id = "s1", name = "测试番剧", kind = "series", childCount = 1 }), J(new { id = "s2", name = "已完结老番", kind = "series", childCount = 1 }), J(new { id = "s3", name = "剧场版", kind = "series", childCount = 1 }), J(new { id = "s4", name = "一次性特别篇", kind = "series", childCount = 1 }), J(new { id = "s5", name = "下季新番", kind = "series", childCount = 1 }) };
+        var matched = BroadcastTimeline.Match(watching, calendar, library, first, now: baseNow);
+        Assert(matched.Length == 1 && (long)Json.Number(matched[0].Subject, "id") == 101,
+            "compacted schedule excludes inactive IDs and future items while matching active entries");
+
+        // 2. 新鲜期内不再发网络请求。
+        clock = clock.AddHours(6);
+        var fresh = await store.LoadAsync(root, default);
+        Assert(requests.Count == 1 && fresh.Active.Length == 2, "schedule stays cached within 12-hour freshness window");
+
+        // 3. 过期后强制刷新发送 ETag，收到 304 Not Modified 后 0 字节续命且不触发内容变更通知。
+        clock = clock.AddHours(7);
+        mode = "304";
+        var notModified = await store.LoadAsync(root, default, forceRefresh: true);
+        Assert(requests.Last().IfNoneMatch == "\"etag-v1\"" && notModified.Active.Length == 2 && notModified.CheckedAt == clock && updatedNotifications == 0,
+            "conditional ETag request renews freshness on HTTP 304 without rewriting content or firing update event");
+
+        // 4. Stale-While-Revalidate：过期非强制读取立即返回旧缓存，后台静默更新完成后通知并生效。
+        clock = clock.AddHours(13);
+        mode = "swr-v2";
+        var staleImmediate = await store.LoadAsync(root, default, forceRefresh: false);
+        Assert(staleImmediate.Active.Select(x => x.BangumiId).SequenceEqual(new long[] { 101, 204 }),
+            "stale non-forced load returns cached schedule immediately without blocking on network");
+        swrGate.TrySetResult();
+        await store.WaitForInFlightAsync(root);
+        var afterSwr = await store.LoadAsync(root, default, forceRefresh: false);
+        Assert(afterSwr.Active.Select(x => x.BangumiId).SequenceEqual(new long[] { 101, 102 }) && updatedNotifications == 1,
+            "background SWR refresh updates compact index and raises Updated notification");
+
+        // 5. 全线路失败时返回旧缓存，并进入 15 分钟失败冷却期避免反复重试。
+        clock = clock.AddHours(13);
+        mode = "all-down";
+        var beforeFailCount = requests.Count;
+        var staleOnFail = await store.LoadAsync(root, default, forceRefresh: false);
+        await store.WaitForInFlightAsync(root);
+        var afterFailCount = requests.Count;
+        Assert(staleOnFail.Active.Length == 2 && afterFailCount == beforeFailCount + 2,
+            "stale refresh tries all configured CDN mirrors and keeps previous schedule when all fail");
+        clock = clock.AddMinutes(5);
+        _ = await store.LoadAsync(root, default, forceRefresh: false);
+        await store.WaitForInFlightAsync(root);
+        Assert(requests.Count == afterFailCount, "failure cooldown suppresses repeated network retries within 15 minutes");
+
+        // 6. 多 CDN 回退：主源 503 时自动切换备选源成功。
+        var fallbackDir = Path.Combine(root, "fallback");
+        Directory.CreateDirectory(fallbackDir);
+        mode = "fallback-only";
+        var fallbackStore = new BroadcastScheduleStore(client, urls, () => clock);
+        var fallbackIndex = await fallbackStore.LoadAsync(fallbackDir, default);
+        Assert(fallbackIndex.SourceUrl == "https://fallback.example/data.json" && fallbackIndex.Active.Length == 2,
+            "schedule store falls back to secondary CDN mirror when primary mirror fails");
+
+        // 7. 兼容旧版 bangumi-data.json：自动原地精简迁移并清理 8 MB 旧文件，无需联网。
+        var legacyDir = Path.Combine(root, "legacy");
+        Directory.CreateDirectory(legacyDir);
+        var legacyFile = Path.Combine(legacyDir, BroadcastScheduleStore.LegacyFileName);
+        File.WriteAllText(legacyFile, rawV1);
+        File.SetLastWriteTimeUtc(legacyFile, baseNow.UtcDateTime);
+        var legacyRequestsBefore = requests.Count;
+        var legacyStore = new BroadcastScheduleStore(client, urls, () => baseNow.AddHours(2));
+        var migrated = await legacyStore.LoadAsync(legacyDir, default);
+        Assert(requests.Count == legacyRequestsBefore && migrated.Active.Length == 2
+            && File.Exists(Path.Combine(legacyDir, BroadcastScheduleStore.IndexFileName)) && !File.Exists(legacyFile),
+            "legacy bangumi-data.json migrates offline into compact index and removes oversized raw file");
+
+        // 8. BroadcastEntry[] 页面缓存：落盘后跨缓存读取与相等性对比正确。
+        var cacheKey = "jellyfin:user|bgmuser";
+        BroadcastTimeline.SaveCachedEntries(root, cacheKey, matched);
+        var cachedEntries = BroadcastTimeline.TryGetCachedEntries(root, cacheKey);
+        Assert(BroadcastTimeline.EntriesEqual(matched, cachedEntries),
+            "broadcast dashboard entries cache persists and restores matched subjects accurately");
     }
 
     private sealed class ManualTimeProvider : TimeProvider

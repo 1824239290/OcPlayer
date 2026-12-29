@@ -66,16 +66,26 @@ try {
 $appPath = Join-Path $stagedDirectory 'OcPlayer.Windows.exe'
 if ($PrepareOnly) { Write-Output $appPath; return }
 
+$appsParent = Split-Path -Parent $workspaceDirectory
+$repoRoot = if ($appsParent) { Split-Path -Parent $appsParent } else { $null }
 $dotnetCommand = Get-Command dotnet -ErrorAction SilentlyContinue
 $runtimeCandidates = @(
     [Environment]::GetEnvironmentVariable("DOTNET_ROOT_$($Platform.ToUpperInvariant())"),
     $env:DOTNET_ROOT,
+    $(if ($repoRoot) { Join-Path $repoRoot 'artifacts\tools\dotnet-sdk' }),
+    (Join-Path $workspaceDirectory 'artifacts\tools\dotnet-sdk'),
     $(if ($dotnetCommand) { Split-Path -Parent $dotnetCommand.Source }),
     (Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet'),
     (Join-Path $env:ProgramFiles 'dotnet')
 )
-$runtimeDirectory = $runtimeCandidates | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'dotnet.exe')) } | Select-Object -First 1
-if (-not $runtimeDirectory) { throw 'Cannot locate .NET 10. Install the SDK or set DOTNET_ROOT.' }
+function Test-DotNet10Runtime([string]$Directory) {
+    if (-not $Directory -or -not (Test-Path -LiteralPath (Join-Path $Directory 'dotnet.exe'))) { return $false }
+    $shared = Join-Path $Directory 'shared\Microsoft.NETCore.App'
+    if (-not (Test-Path -LiteralPath $shared)) { return $false }
+    return [bool](Get-ChildItem -LiteralPath $shared -Directory -Filter '10.*' -ErrorAction SilentlyContinue | Select-Object -First 1)
+}
+$runtimeDirectory = $runtimeCandidates | Where-Object { Test-DotNet10Runtime $_ } | Select-Object -First 1
+if (-not $runtimeDirectory) { throw 'Cannot locate .NET 10 runtime. Install .NET 10 SDK/Runtime or set DOTNET_ROOT.' }
 
 # Use the staged apphost for WinUI; launching the UI DLL through dotnet is not
 # equivalent to running its apphost and can crash Windows App SDK startup.

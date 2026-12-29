@@ -8,13 +8,64 @@ public partial class App : Application
     private Window? _window;
     internal static CoreRuntime? Core { get; private set; }
     internal static string? CoreError { get; private set; }
+    internal static string? StartupWarning { get; private set; }
     internal static bool DemoMode { get; private set; } = Environment.GetCommandLineArgs().Any(x => x.StartsWith("--demo-"));
+
+    internal static bool IsLowIntegrityProcess()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        if (!OpenProcessToken(GetCurrentProcess(), 0x0008 /* TOKEN_QUERY */, out var token)) return false;
+        try
+        {
+            GetTokenInformation(token, 25 /* TokenIntegrityLevel */, nint.Zero, 0, out var length);
+            if (length <= 0) return false;
+            var buffer = System.Runtime.InteropServices.Marshal.AllocHGlobal((int)length);
+            try
+            {
+                if (!GetTokenInformation(token, 25, buffer, length, out _)) return false;
+                var sid = System.Runtime.InteropServices.Marshal.ReadIntPtr(buffer);
+                var count = System.Runtime.InteropServices.Marshal.ReadByte(GetSidSubAuthorityCount(sid));
+                if (count == 0) return false;
+                var rid = (uint)System.Runtime.InteropServices.Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)(count - 1)));
+                return rid < 0x2000; // Below SECURITY_MANDATORY_MEDIUM_RID
+            }
+            finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(buffer); }
+        }
+        finally { CloseHandle(token); }
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern nint GetCurrentProcess();
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(nint processHandle, uint desiredAccess, out nint tokenHandle);
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(nint tokenHandle, int tokenInformationClass, nint tokenInformation, uint tokenInformationLength, out uint returnLength);
+    [System.Runtime.InteropServices.DllImport("advapi32.dll")]
+    private static extern nint GetSidSubAuthorityCount(nint pSid);
+    [System.Runtime.InteropServices.DllImport("advapi32.dll")]
+    private static extern nint GetSidSubAuthority(nint pSid, uint nSubAuthority);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(nint handle);
 
     internal static CoreRuntime EnsureCore(string credentialResource = "OcPlayer.Windows")
     {
         if (Core is not null) return Core;
-        try { Core = new CoreRuntime(credentialResource); CoreError = null; return Core; }
-        catch (Exception ex) { CoreError = ex.Message; throw; }
+        try
+        {
+            Core = new CoreRuntime(credentialResource);
+            CoreError = null;
+            StartupWarning = IsLowIntegrityProcess() && Core.Server is null && Core.Servers.Items.Count > 0
+                ? "当前进程处于低完整性/受限目录，系统阻止读取已保存的账号凭据。请通过 scripts\\start-windows.ps1 启动或从正常安装目录运行。"
+                : null;
+            return Core;
+        }
+        catch (Exception ex)
+        {
+            CoreError = IsLowIntegrityProcess() && ex is UnauthorizedAccessException or IOException
+                ? $"{ex.Message}（当前进程处于低完整性/受限目录，无法访问本机数据目录与凭据库，请通过 scripts\\start-windows.ps1 启动）"
+                : ex.Message;
+            throw;
+        }
     }
 
     /// Close the main window through the normal AppWindow.Closing path so playback

@@ -50,6 +50,48 @@ internal sealed partial class IntegrationPages
         identity.Children.Add(name); page.Body.Children.Add(identity);
 
         var calendar = Stack(10); var statistics = Stack(14); var recent = Stack(10); var counters = Stack(10); var resume = Stack(10);
+        var calendarCacheKey = $"{source}|{Service.Bangumi?.UserName ?? ""}";
+        BroadcastEntry[]? calendarEntries = null;
+        var calendarPosters = Stack(8);
+        var calendarButtons = new List<Button>();
+        var calendarError = DashboardMuted("", 12); calendarError.Tag = "dashboard-error"; calendarError.Visibility = Visibility.Collapsed;
+        void RenderCalendarDay(int day)
+        {
+            selection.Weekday = day;
+            for (var i = 0; i < calendarButtons.Count; i++) calendarButtons[i].Background = DashboardNeutral(i == day ? 45 : 0);
+            calendarPosters.Children.Clear();
+            if (calendarEntries is null)
+            {
+                calendarPosters.Children.Add(DashboardEmpty(server is null ? "连接媒体库，查看在看番剧的更新安排" : "正在加载…"));
+                return;
+            }
+            var today = ((int)DateTime.Today.DayOfWeek + 6) % 7;
+            var row = Row(14);
+            foreach (var (entry, time) in BroadcastTimeline.OnDay(calendarEntries, DateTime.Today.AddDays(day - today))) row.Children.Add(DashboardBroadcast(entry.Subject, time));
+            if (row.Children.Count == 0) calendarPosters.Children.Add(DashboardEmpty(server is null ? "连接媒体库，查看在看番剧的更新安排" : "这一天没有在看且媒体库已有的更新番剧"));
+            else calendarPosters.Children.Add(new HorizontalMediaRail(row, "番剧放送", 34));
+        }
+        if (hasBangumi)
+        {
+            calendar.Children.Add(DashboardMuted("在看 · 媒体库已有 · 按更新时间排序", 11));
+            var week = new Grid { ColumnSpacing = 8 };
+            for (var i = 0; i < 7; i++)
+            {
+                week.ColumnDefinitions.Add(new ColumnDefinition()); var day = i;
+                var button = DashboardAction(new[] { "一", "二", "三", "四", "五", "六", "日" }[i], () => RenderCalendarDay(day));
+                button.Height = 30; button.HorizontalAlignment = HorizontalAlignment.Stretch;
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, "番剧放送 星期" + button.Content);
+                Grid.SetColumn(button, i); week.Children.Add(button); calendarButtons.Add(button);
+            }
+            calendar.Children.Add(week);
+            calendar.Children.Add(calendarPosters);
+            calendar.Children.Add(calendarError);
+            var credit = DashboardLink("预计放送时间 · 本地时区 · bangumi-data", () => Browse("https://github.com/bangumi-data/bangumi-data"), false);
+            credit.FontSize = 10; ToolTipService.SetToolTip(credit, "没有准确时间时按 Bangumi 星期显示");
+            calendar.Children.Add(credit);
+            if (server is not null) calendarEntries = BroadcastTimeline.TryGetCachedEntries(core.DataDirectory, calendarCacheKey);
+            RenderCalendarDay(selection.Weekday);
+        }
         StackPanel? bangumiCollectionsHost = null;
         var historyQueued = 0;
         var historyDirty = 0;
@@ -168,46 +210,42 @@ internal sealed partial class IntegrationPages
             catch (OperationCanceledException) { }
             catch (Exception ex) { if (!page.Token.IsCancellationRequested) SetStatisticsError("bangumi-error", "片单加载失败：" + ex.Message); }
         }
-        Task CalendarLoad(Task<JsonElement[]> watchingTask, bool force) => Module(calendar, async content =>
+        async Task CalendarLoad(Task<JsonElement[]> watchingTask, bool force)
         {
-            BroadcastEntry[] entries = [];
-            if (server is not null)
+            try
             {
-                // 复用观影页已经发起的 Watching 请求，避免同一页拉两次。
-                var calendarTask = Service.Calendar(page.Token, force ? TimeSpan.Zero : null);
-                var libraryTask = BroadcastTimeline.Library(server, page.Token); var scheduleTask = BroadcastTimeline.Schedule(core.DataDirectory, page.Token);
-                await Task.WhenAll(watchingTask, calendarTask, libraryTask, scheduleTask); page.Token.ThrowIfCancellationRequested();
-                var watchingRows = await watchingTask;
-                var calendarRaw = await calendarTask;
-                var libraryRows = await libraryTask;
-                var scheduleRows = await scheduleTask;
-                var links = Service.Links();
-                entries = await Task.Run(() => BroadcastTimeline.Match(watchingRows, Json.Items(calendarRaw), libraryRows, scheduleRows, links, source), page.Token);
+                BroadcastEntry[] entries = [];
+                if (server is not null)
+                {
+                    // 复用观影页已经发起的 Watching 请求，避免同一页拉两次；bangumi-data 命中本地精简索引后秒返并在后台静默更新。
+                    var calendarTask = Service.Calendar(page.Token, force ? TimeSpan.Zero : null);
+                    var libraryTask = BroadcastTimeline.Library(server, page.Token);
+                    var scheduleTask = BroadcastTimeline.ScheduleIndex(core.DataDirectory, page.Token, forceRefresh: force);
+                    await Task.WhenAll(watchingTask, calendarTask, libraryTask, scheduleTask); page.Token.ThrowIfCancellationRequested();
+                    var watchingRows = await watchingTask;
+                    var calendarRaw = await calendarTask;
+                    var libraryRows = await libraryTask;
+                    var scheduleIndex = await scheduleTask;
+                    var links = Service.Links();
+                    entries = await Task.Run(() => BroadcastTimeline.Match(watchingRows, Json.Items(calendarRaw), libraryRows, scheduleIndex, links, source), page.Token);
+                    page.Token.ThrowIfCancellationRequested();
+                    BroadcastTimeline.SaveCachedEntries(core.DataDirectory, calendarCacheKey, entries);
+                }
+                calendarError.Text = ""; calendarError.Visibility = Visibility.Collapsed;
+                if (calendarEntries is null || !BroadcastTimeline.EntriesEqual(calendarEntries, entries))
+                {
+                    calendarEntries = entries;
+                    RenderCalendarDay(selection.Weekday);
+                }
             }
-            content.Children.Add(DashboardMuted("在看 · 媒体库已有 · 按更新时间排序", 11));
-            var week = new Grid { ColumnSpacing = 8 }; var posters = Stack(8); var buttons = new List<Button>();
-            var today = ((int)DateTime.Today.DayOfWeek + 6) % 7;
-            void Render(int day)
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
             {
-                selection.Weekday = day;
-                for (var i = 0; i < buttons.Count; i++) buttons[i].Background = DashboardNeutral(i == day ? 45 : 0);
-                posters.Children.Clear(); var row = Row(14);
-                foreach (var (entry, time) in BroadcastTimeline.OnDay(entries, DateTime.Today.AddDays(day - today))) row.Children.Add(DashboardBroadcast(entry.Subject, time));
-                if (row.Children.Count == 0) posters.Children.Add(DashboardEmpty(server is null ? "连接媒体库，查看在看番剧的更新安排" : "这一天没有在看且媒体库已有的更新番剧"));
-                else posters.Children.Add(new HorizontalMediaRail(row, "番剧放送", 34));
+                if (page.Token.IsCancellationRequested) return;
+                if (calendarEntries is null) calendarPosters.Children.Clear();
+                calendarError.Text = ex.Message; calendarError.Visibility = Visibility.Visible;
             }
-            for (var i = 0; i < 7; i++)
-            {
-                week.ColumnDefinitions.Add(new ColumnDefinition()); var day = i;
-                var button = DashboardAction(new[] { "一", "二", "三", "四", "五", "六", "日" }[i], () => Render(day));
-                button.Height = 30; button.HorizontalAlignment = HorizontalAlignment.Stretch;
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, "番剧放送 星期" + button.Content);
-                Grid.SetColumn(button, i); week.Children.Add(button); buttons.Add(button);
-            }
-            content.Children.Add(week); content.Children.Add(posters); Render(selection.Weekday);
-            var credit = DashboardLink("预计放送时间 · 本地时区 · bangumi-data", () => Browse("https://github.com/bangumi-data/bangumi-data"), false);
-            credit.FontSize = 10; ToolTipService.SetToolTip(credit, "没有准确时间时按 Bangumi 星期显示"); content.Children.Add(credit);
-        });
+        }
         Task Subscriptions() => Module(subscriptions, async content =>
         {
             var items = Json.Items(await Service.Mp("subscription.list", null, page.Token)); page.Token.ThrowIfCancellationRequested();
@@ -271,6 +309,23 @@ internal sealed partial class IntegrationPages
             }
         }
         core.ViewingHistory.Changed += Changed; page.Body.Unloaded += (_, _) => core.ViewingHistory.Changed -= Changed;
+        void OnScheduleUpdated(string updatedDirectory)
+        {
+            if (page.Token.IsCancellationRequested || !hasBangumi || server is null
+                || !string.Equals(updatedDirectory, core.DataDirectory, StringComparison.OrdinalIgnoreCase)) return;
+            page.Body.DispatcherQueue.TryEnqueue(async () =>
+            {
+                try
+                {
+                    if (page.Token.IsCancellationRequested) return;
+                    await CalendarLoad(Service.Watching(page.Token), force: false);
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception ex) { AppDiagnostics.Write("warn", "番剧放送刷新失败：" + ex.Message); }
+            });
+        }
+        BroadcastTimeline.ScheduleUpdated += OnScheduleUpdated;
+        page.Body.Unloaded += (_, _) => BroadcastTimeline.ScheduleUpdated -= OnScheduleUpdated;
         var active = IsForeground(); var activation = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         activation.Tick += async (_, _) => { var current = IsForeground() && IsVisible(page.Body); if (current && !active && DateTimeOffset.UtcNow - lastRefresh >= TimeSpan.FromMinutes(10)) await page.Run(() => Refresh(false)); active = current; };
         page.Body.Loaded += (_, _) => activation.Start(); page.Body.Unloaded += (_, _) => activation.Stop();

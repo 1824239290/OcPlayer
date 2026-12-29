@@ -124,6 +124,7 @@ final class MyDashboardModel {
     let downloads = MyDashboardSource<[MPDownloadTask]>()
     let history = MyDashboardSource<ServerViewingHistory>()
     let localHistory = MyDashboardSource<[AppPlaybackRecord]>()
+    @ObservationIgnored var pendingCalendarScheduleReload = false
 
     var isLoading: Bool {
         bangumi.isLoading || calendar.isLoading || subscriptions.isLoading || downloads.isLoading || history.isLoading || localHistory.isLoading

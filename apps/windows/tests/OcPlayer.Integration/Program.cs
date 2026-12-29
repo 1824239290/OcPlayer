@@ -57,6 +57,7 @@ internal static partial class Program
                 VerifyBrowsingParity(storageCore, data).GetAwaiter().GetResult();
                 VerifyServerPlayerMenus(storageCore, data).GetAwaiter().GetResult();
                 VerifyBangumiV0Fallback().GetAwaiter().GetResult();
+                VerifyBroadcastScheduleStore(data).GetAwaiter().GetResult();
                 File.WriteAllText(Path.Combine(output, "results.json"), JsonSerializer.Serialize(new { passed = true, suite = "storage", assertions = _assertions }, new JsonSerializerOptions { WriteIndented = true }));
                 Console.WriteLine($"Passed {_assertions} storage integration assertions."); return 0;
             }
