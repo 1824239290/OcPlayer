@@ -13,10 +13,10 @@ using static OcPlayer.Windows.Controls.DemoUi;
 namespace OcPlayer.Windows.Features;
 
 internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayout, Action<string> navigate, Action<DemoMedia> open,
-    Action<DemoMedia> play, Action<bool> themeChanged, Action<DemoMedia, bool>? markWatched = null,
+    Action<DemoMedia, PlaybackLaunchOrigin?> play, Action<bool> themeChanged, Action<DemoMedia, bool>? markWatched = null,
     Action<DemoMedia, DemoEpisode, bool>? markEpisodeWatched = null, Action? loadMore = null, Action? retryLibrary = null,
     Action? refreshHome = null, Action? configureHome = null, Action? retrySeason = null,
-    Action<DemoMedia, double>? playFrom = null)
+    Action<DemoMedia, double, PlaybackLaunchOrigin?>? playFrom = null)
 {
     private UIElement Libraries(MediaLibrary[]? supplied = null)
     {
@@ -190,6 +190,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
             button.SetProgress(current, model.SelectedEpisode, model.DemoMode);
             button.IsEnabled = current.Kind != "boxSet" && (current.Kind != "series" || current.Episodes?.Any(x => x.Available) == true);
         }
+        var lower = new DetailRegion(); Grid.SetRow(lower, 1);
         var playButton = new PlaybackProgressButton(() =>
         {
             if (media.IsSelectedUncollected(model.SelectedEpisode))
@@ -198,7 +199,9 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
                     navigate(model.DemoMode ? "settings:MoviePilot" : "viewing:moviepilot:" + Uri.EscapeDataString(media.Title));
                 return;
             }
-            play(media);
+            var captured = FindChild<EpisodePicker>(lower)?.CaptureSelectedLaunchOrigin()
+                ?? FindChild<MovieCollectionRail>(lower)?.CaptureSelectedLaunchOrigin();
+            play(media, WithMediaBackdropFallback(captured, media));
         });
         UpdatePlayButton(playButton, media);
         actions.Children.Add(playButton);
@@ -262,7 +265,6 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         content.Children.Add(actions);
         Grid.SetRow(content, 0);
         body.Children.Add(content);
-        var lower = new DetailRegion(); Grid.SetRow(lower,1);
         UIElement Picker()
         {
             if(media.Kind=="series")
@@ -499,7 +501,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
             : media.StillPath;
         var feature = new DemoEpisode(1, media.Title, artwork, !media.IsUncollected, media.IsUncollected ? null : media.Id, 1,
             media.PlaybackProgress(1, model.DemoMode), media.DurationSeconds, media.IsPlayed, media.Description);
-        return new EpisodePicker(heading, [feature], 1, static _ => { }, _ => { if (!media.IsUncollected) play(model.SelectedMedia); },
+        return new EpisodePicker(heading, [feature], 1, static _ => { }, (_, origin) => { if (!media.IsUncollected) play(model.SelectedMedia, WithMediaBackdropFallback(origin, model.SelectedMedia)); },
             (_, isWatched) => { if (!media.IsUncollected) toggleWatched(isWatched); }, expanded: expanded, featureFilm: true,
             allowUnavailableSelection: media.IsUncollected);
     }
@@ -544,7 +546,7 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         var allowUnavailable = CanInspectUncollected();
         host.Content = new EpisodePicker(controls, ordered.Skip(index * 30).Take(30).ToArray(), model.SelectedEpisode,
             episode => { model.SelectedEpisode = episode.Number; changed?.Invoke(); },
-            episode => { if (!episode.Available) return; model.SelectedEpisode = episode.Number; play(model.SelectedMedia); },
+            (episode, origin) => { if (!episode.Available) return; model.SelectedEpisode = episode.Number; play(model.SelectedMedia, WithMediaBackdropFallback(origin, model.SelectedMedia)); },
             (episode, watched) =>
             {
                 if (!episode.Available) return;
@@ -622,6 +624,11 @@ internal sealed partial class DemoPages(DemoViewModel model, PageLayout pageLayo
         grid.Children.Add(labels); Grid.SetColumn((FrameworkElement)control, 1); ((FrameworkElement)control).VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(control); return Panel(grid, new Thickness(22, 18, 22, 18));
     }
+    private static PlaybackLaunchOrigin WithMediaBackdropFallback(PlaybackLaunchOrigin? origin, DemoMedia media) =>
+        origin is { HasArtwork: true }
+            ? origin
+            : PlaybackLaunchOrigin.ForBackdrop(FirstNonEmpty(media.Backdrop, media.StillPath));
+
     private static ComboBox Combo(string[] options, string selected) => new() { ItemsSource = options, SelectedItem = selected, MinWidth = 120 };
     private static ScrollViewer Horizontal(UIElement content) => new() { Content = content, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
         VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Enabled, VerticalScrollMode = ScrollMode.Disabled };

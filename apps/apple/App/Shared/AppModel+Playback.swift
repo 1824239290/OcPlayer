@@ -27,7 +27,12 @@ extension AppModel {
 
     // MARK: - 播放串联（UI 只调这里，不自己拼 URL）
 
-    func play(_ item: MediaItem, resumeSeconds: Double?, assetID: String? = nil) {
+    func play(
+        _ item: MediaItem,
+        resumeSeconds: Double?,
+        assetID: String? = nil,
+        launchOrigin: PlaybackLaunchOrigin? = nil
+    ) {
         // 同一剧目重复点击：复用在飞的解析任务，不要 cancel 重来——
         // 否则每次点击都打断 PlaybackInfo 请求，越点越慢、永远跑不完。
         if case .loading = playbackPreparation, retryPlaybackItem?.id == item.id, assetID == nil {
@@ -41,6 +46,9 @@ extension AppModel {
         sourceFailoverAttempts = []
         retryPlaybackItem = item
         retryPlaybackAssetID = assetID
+        // 播放器已在屏上（自动连播下一集 / 播中重试）时不跑卡片放大，避免在视频之上重放全屏展开。
+        playbackLaunchOrigin = presentedPlayer == nil ? launchOrigin : nil
+        playbackLaunchStartedAt = ContinuousClock().now
         playbackPreparation = .loading(title: item.name)
         AppDiagnostics.logInfo("play() 进入加载态", fields: ["title": .string(item.name)])
         let generation = playbackOpenGeneration
@@ -74,6 +82,8 @@ extension AppModel {
         lateReportRefreshTask?.cancel()
         lateReportRefreshTask = nil
         playbackPreparation = nil
+        playbackLaunchOrigin = nil
+        playbackLaunchStartedAt = nil
         danmakuModel.danmaku.cancel()
     }
 
@@ -467,19 +477,23 @@ extension AppModel {
         deadline: Duration = AppModel.preparationDismissDeadline
     ) {
         preparationDismissTask?.cancel()
+        let launchOrigin = playbackLaunchOrigin
+        let launchStartedAt = playbackLaunchStartedAt
+        let reduceMotion = playbackReduceMotion
         preparationDismissTask = Task { @MainActor [weak self, weak playback] in
             let clock = ContinuousClock()
             let startTime = clock.now
+            let zoomStartTime = launchStartedAt ?? startTime
+            let minHold = PlaybackLaunchTiming.minimumHold(for: launchOrigin, reduceMotion: reduceMotion)
             var playingSince: ContinuousClock.Instant?
             while let self, !Task.isCancelled {
-                // 400 ms 保底：加载太快时 loading 闪现即消失会晃眼。这条要**先**判，
-                // 否则它会与下面的决策重复实现「已出帧」这件事。
+                // 仅当有卡片原位放大且未开减弱动态效果时，保底等满 220 ms（自用户点击起算），
+                // 让卡片放大贴合视窗后再交叉融出首帧；其余路径（剧照推入 / 本地文件 / 减弱动态）
+                // 为 0 ms，首帧一到立刻揭幕（转圈本身延迟 280 ms 才显现，不再有闪现问题）。
                 let hasFrame = playback?.engine?.hasRenderedFirstFrame == true
-                if hasFrame, clock.now - startTime < .milliseconds(400) {
-                    // 这个等待要响应取消（换片/关闭）：吞掉取消错误的话，任务会在
-                    // 别人已经接管 loading 之后醒来再改状态。
+                if hasFrame, minHold > .zero, clock.now - zoomStartTime < minHold {
                     do {
-                        try await Task.sleep(until: startTime + .milliseconds(400), clock: clock)
+                        try await Task.sleep(until: zoomStartTime + minHold, clock: clock)
                     } catch {
                         return
                     }
@@ -498,6 +512,7 @@ extension AppModel {
                 // 循环体只负责取状态 + 按决策执行 —— 这样**表驱动用例覆盖的就是
                 // 生产逻辑本身**，任何一条分支被删或改错都会被抓住。
                 // （第一版只抽了「是否超时」一条，导致把调用整段删掉测试仍全绿。）
+                let elapsed = clock.now - startTime
                 let decision = Self.preparationDismissDecision(
                     isCurrentRequest: self.presentedPlayer?.id == request.id,
                     hasPlayback: playback != nil,
@@ -505,7 +520,7 @@ extension AppModel {
                     state: state,
                     hasSetupError: playback?.setupError != nil,
                     playingSince: playingSince.map { $0 - startTime },
-                    elapsed: clock.now - startTime,
+                    elapsed: elapsed,
                     deadline: deadline
                 )
                 switch decision {
@@ -519,7 +534,7 @@ extension AppModel {
                 }
 
                 do {
-                    try await Task.sleep(for: .milliseconds(100))
+                    try await Task.sleep(for: PlaybackLaunchTiming.pollInterval(elapsed: elapsed))
                 } catch {
                     return
                 }
@@ -547,6 +562,8 @@ extension AppModel {
             uri: url.path,
             securityScopedURL: url
         )
+        playbackLaunchOrigin = nil
+        playbackLaunchStartedAt = ContinuousClock().now
         playbackPreparation = .loading(title: request.title)
         playback?.prepareForPresentation(request)
         playback?.startLocalViewingRecord(sourceID: AppPlaybackHistoryStore.localSourceID,
@@ -563,6 +580,8 @@ extension AppModel {
         retryPlaybackItem = nil
         retryPlaybackAssetID = nil
         finishReporting()
+        playbackLaunchOrigin = nil
+        playbackLaunchStartedAt = ContinuousClock().now
         playbackPreparation = .loading(title: request.title)
         playback?.prepareForPresentation(request)
         playback?.startLocalViewingRecord(sourceID: request.fileLibraryIdentity.map { "file-library:\($0.sourceID)" } ?? AppPlaybackHistoryStore.localSourceID,

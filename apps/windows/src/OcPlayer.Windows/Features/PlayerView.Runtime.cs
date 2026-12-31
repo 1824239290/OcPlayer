@@ -1,9 +1,11 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using OcPlayer.CoreAdapter;
 using OcPlayer.Windows.Services;
 using Windows.Media;
@@ -18,11 +20,16 @@ public sealed partial class PlayerView
     private double _captionHeight, _captionLeftInset, _captionRightInset;
     private PlaybackSystemSession? _systemSession;
     private bool _muted, _restoringPreferences, _preparing, _fastForward, _rightDown, _pointerHidden, _windowActive = true;
+    private bool _externalLaunchCurtain, _loadingChromeRevealed;
+    private long _preparationStartedTimestamp;
+    private Storyboard? _loadingChromeStoryboard, _loadingDismissStoryboard;
+    private readonly global::Windows.UI.ViewManagement.UISettings _runtimeUiSettings = new();
     private double _rightPressedAt, _bufferingAt = -1, _bufferShownAt, _lastSystemUpdate = -1, _stallPosition, _stallSince, _lastAccessibilityCheck, _lastPointerCheck;
     private bool _stallReported, _screenReader;
     private Func<bool> _readScreenReader = ReadScreenReaderState;
     private readonly DispatcherTimer _preferenceSave = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private Border _loadingLayer = null!, _fastForwardBadge = null!;
+    private StackPanel _loadingChrome = null!;
     private TextBlock _loadingTitle = null!;
     private ProgressRing _loadingRing = null!, _bufferingRing = null!;
     private PlayerPointerController? _pointerController;
@@ -33,6 +40,8 @@ public sealed partial class PlayerView
     public event EventHandler? RetryRequested;
     public event Action<PlaybackFailure>? PlaybackFailed;
     public event Action<uint, uint>? VideoDimensionsAvailable;
+    public event EventHandler? FirstFrameReady;
+    public event EventHandler? PreparationFailed;
     public double PositionSeconds => _session?.PositionSeconds ?? Timeline.Value;
 
     private void InitializeRuntime()
@@ -48,7 +57,8 @@ public sealed partial class PlayerView
         _rate = preferences.Rate; _muted = preferences.Muted; Volume.Value = preferences.Volume * 100;
         _restoringPreferences = false;
         _preferenceSave.Tick += (_, _) => FlushPlaybackPreferences();
-        var loading = new StackPanel { Spacing = 18, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 480 };
+        var loading = new StackPanel { Spacing = 18, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 480, Opacity = 0, IsHitTestVisible = false };
+        _loadingChrome = loading;
         _loadingRing = new ProgressRing { IsActive = false, Width = 42, Height = 42 };
         loading.Children.Add(_loadingRing);
         _loadingTitle = new TextBlock { TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, FontSize = 20 };
@@ -56,7 +66,7 @@ public sealed partial class PlayerView
         var cancel = new Button { Content = "取消准备", HorizontalAlignment = HorizontalAlignment.Center };
         cancel.Click += (_, _) => { CancelPreparation(); RequestClose(); };
         loading.Children.Add(cancel);
-        _loadingLayer = new Border { Child = loading, Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(215, 0, 0, 0)), Visibility = Visibility.Collapsed };
+        _loadingLayer = new Border { Child = loading, Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(230, 0, 0, 0)), Visibility = Visibility.Collapsed };
         PlayerRoot.Children.Add(_loadingLayer);
         _bufferingRing = new ProgressRing { IsActive = false, Width = 48, Height = 48, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, IsHitTestVisible = false };
         PlayerRoot.Children.Add(_bufferingRing);
@@ -147,10 +157,95 @@ public sealed partial class PlayerView
         Run(() => _session?.SetRate(_rate));
         _fastForwardBadge.Visibility = Visibility.Collapsed;
     }
-    private void SetLoadingVisible(bool visible)
+    private void StopLoadingAnimations()
     {
-        _loadingLayer.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        _loadingRing.IsActive = visible;
+        var chrome = _loadingChromeStoryboard;
+        _loadingChromeStoryboard = null;
+        chrome?.Stop();
+        var dismiss = _loadingDismissStoryboard;
+        _loadingDismissStoryboard = null;
+        dismiss?.Stop();
+    }
+
+    private void SetLoadingVisible(bool visible, bool immediate = false)
+    {
+        StopLoadingAnimations();
+        if (visible)
+        {
+            _loadingChromeRevealed = false;
+            _loadingLayer.Opacity = 1;
+            _loadingLayer.IsHitTestVisible = true;
+            _loadingLayer.Visibility = Visibility.Visible;
+            _loadingChrome.Opacity = 0;
+            _loadingChrome.IsHitTestVisible = false;
+            _loadingRing.IsActive = false;
+            return;
+        }
+
+        _loadingRing.IsActive = false;
+        _loadingChrome.IsHitTestVisible = false;
+        _loadingLayer.IsHitTestVisible = false;
+        if (immediate || !_runtimeUiSettings.AnimationsEnabled || _loadingLayer.Visibility != Visibility.Visible)
+        {
+            _loadingLayer.Visibility = Visibility.Collapsed;
+            _loadingLayer.Opacity = 1;
+            _loadingChrome.Opacity = 0;
+            _loadingChromeRevealed = false;
+            return;
+        }
+
+        var fade = new DoubleAnimation
+        {
+            From = _loadingLayer.Opacity,
+            To = 0,
+            Duration = new Duration(PlaybackLaunchTiming.CurtainDismissDuration),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        Storyboard.SetTarget(fade, _loadingLayer);
+        Storyboard.SetTargetProperty(fade, "Opacity");
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(fade);
+        storyboard.Completed += (_, _) =>
+        {
+            if (!ReferenceEquals(_loadingDismissStoryboard, storyboard)) return;
+            _loadingDismissStoryboard = null;
+            _loadingLayer.Visibility = Visibility.Collapsed;
+            _loadingLayer.Opacity = 1;
+            _loadingChrome.Opacity = 0;
+            _loadingChromeRevealed = false;
+        };
+        _loadingDismissStoryboard = storyboard;
+        storyboard.Begin();
+    }
+
+    private void RevealLoadingChrome()
+    {
+        if (_loadingChromeRevealed || !_preparing || _externalLaunchCurtain) return;
+        _loadingChromeRevealed = true;
+        _loadingChrome.IsHitTestVisible = true;
+        _loadingRing.IsActive = true;
+        if (!_runtimeUiSettings.AnimationsEnabled)
+        {
+            _loadingChrome.Opacity = 1;
+            return;
+        }
+
+        var chrome = _loadingChromeStoryboard;
+        _loadingChromeStoryboard = null;
+        chrome?.Stop();
+        var fade = new DoubleAnimation
+        {
+            From = _loadingChrome.Opacity,
+            To = 1,
+            Duration = new Duration(PlaybackLaunchTiming.SpinnerRevealDuration),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        Storyboard.SetTarget(fade, _loadingChrome);
+        Storyboard.SetTargetProperty(fade, "Opacity");
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(fade);
+        _loadingChromeStoryboard = storyboard;
+        storyboard.Begin();
     }
 
     private void SchedulePlaybackPreferences() { if (!_restoringPreferences) { _preferenceSave.Stop(); _preferenceSave.Start(); } }
@@ -165,12 +260,16 @@ public sealed partial class PlayerView
     {
         if (_session is { Ready: true }) Run(() => _session.Stop());
         _playing = false; _systemSession?.SetAwake(false);
-        _preparing = true; _loadingTitle.Text = "正在准备播放\n" + title;
-        SetLoadingVisible(true); PlaybackError.IsOpen = false; _bufferingAt = -1;
+        _preparing = true;
+        _preparationStartedTimestamp = Stopwatch.GetTimestamp();
+        _loadingTitle.Text = "正在准备播放\n" + title;
+        if (_externalLaunchCurtain) SetLoadingVisible(false, immediate: true);
+        else SetLoadingVisible(true);
+        PlaybackError.IsOpen = false; _bufferingAt = -1;
         KeepRenderingActive();
     }
     public void ShowPreparationFailure(string message) => ShowError(message);
-    public void CancelPreparation() { _preparing = false; SetLoadingVisible(false); Run(() => _session?.Stop()); UpdatePlaybackClock(); }
+    public void CancelPreparation() { _preparing = false; _externalLaunchCurtain = false; SetLoadingVisible(false, immediate: true); Run(() => _session?.Stop()); UpdatePlaybackClock(); }
     public void RetryPlayback(PlaybackSource? source = null)
     {
         if (_closed) return;
@@ -213,8 +312,20 @@ public sealed partial class PlayerView
                 _bufferingRing.Visibility = wantBuffer ? Visibility.Visible : Visibility.Collapsed;
                 _bufferingRing.IsActive = wantBuffer;
             }
+            if (_preparing && !_externalLaunchCurtain && !_loadingChromeRevealed
+                && PlaybackLaunchTiming.ShouldRevealSpinner(Stopwatch.GetElapsedTime(_preparationStartedTimestamp)))
+            {
+                RevealLoadingChrome();
+            }
             if (_preparing && _session is { Ready: true } && (_session.HasFirstFrame || _session.VideoWidth == 0 && !HasVideoTrack()))
-            { _preparing = false; SetLoadingVisible(false); }
+            {
+                _preparing = false;
+                _lastInteraction = DateTime.UtcNow;
+                var hadExternal = _externalLaunchCurtain;
+                _externalLaunchCurtain = false;
+                if (!hadExternal) SetLoadingVisible(false);
+                FirstFrameReady?.Invoke(this, EventArgs.Empty);
+            }
         }
         if (seconds - _lastAccessibilityCheck >= 2)
         { _lastAccessibilityCheck = seconds; _screenReader = _readScreenReader(); }
@@ -388,6 +499,7 @@ public sealed partial class PlayerView
     }
     private void DisposeRuntime()
     {
+        StopLoadingAnimations();
         EndFastForward(); FlushPlaybackPreferences();
         RuntimeSettings.Changed -= RuntimeSettingsChanged;
         _window.Activated -= RuntimeWindowActivated;

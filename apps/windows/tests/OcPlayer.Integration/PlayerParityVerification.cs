@@ -48,6 +48,7 @@ internal static partial class Program
                 $"playback {expected} failures use the matching recovery route");
         }
         VerifyPlaybackWindowGeometry();
+        VerifyPlaybackLaunchTransition();
     }
 
     private static void VerifyPlaybackWindowGeometry()
@@ -96,6 +97,62 @@ internal static partial class Program
         Assert(!PlaybackWindowGeometry.HasExternalBoundsChange(fit16x9, new RectInt32(fit16x9.X + 2, fit16x9.Y - 2, fit16x9.Width, fit16x9.Height))
             && PlaybackWindowGeometry.HasExternalBoundsChange(fit16x9, new RectInt32(fit16x9.X + 24, fit16x9.Y, fit16x9.Width, fit16x9.Height)),
             "external drag detection ignores minor DWM rounding while cancelling on real user moves");
+    }
+
+    private static void VerifyPlaybackLaunchTransition()
+    {
+        var container = new LaunchSize(1280, 800);
+        var card = new LaunchRect(60, 520, 210, 118);
+
+        Assert(PlaybackLaunchTiming.TryClampCardRect(card, container) == card,
+            "in-bounds playback launch card rect is preserved verbatim");
+
+        var partiallyVisible = new LaunchRect(1200, 520, 210, 118); // 80 / 210 = 38.1% visible
+        Assert(PlaybackLaunchTiming.TryClampCardRect(partiallyVisible, container) == partiallyVisible,
+            "partially visible playback card with at least 25% area keeps card-zoom origin");
+
+        var mostlyOffscreen = new LaunchRect(1240, 520, 210, 118); // 40 / 210 = 19.0% visible
+        Assert(PlaybackLaunchTiming.TryClampCardRect(mostlyOffscreen, container) is null,
+            "mostly offscreen playback card degrades away from card zoom");
+
+        Assert(PlaybackLaunchTiming.TryClampCardRect(new LaunchRect(10, 10, 16, 16), container) is null
+            && PlaybackLaunchTiming.TryClampCardRect(new LaunchRect(double.NaN, 10, 200, 112), container) is null
+            && PlaybackLaunchTiming.TryClampCardRect(card, new LaunchSize(0, 800)) is null,
+            "tiny, non-finite, or empty-container launch rects are rejected");
+
+        var cardOrigin = PlaybackLaunchOrigin.ForCard(card, container, 8, "https://example.test/thumb.jpg");
+        Assert(cardOrigin.IsCardZoom && cardOrigin.SourceRect == card && cardOrigin.CornerRadius == 8 && cardOrigin.HasArtwork,
+            "valid card rect with artwork produces a card-zoom launch origin");
+
+        var degraded = PlaybackLaunchOrigin.ForCard(mostlyOffscreen, container, 8, "https://example.test/thumb.jpg");
+        Assert(!degraded.IsCardZoom && degraded.Kind == PlaybackLaunchKind.Backdrop && degraded.HasArtwork,
+            "offscreen card rect degrades cleanly to backdrop push-in");
+
+        var noArt = PlaybackLaunchOrigin.ForCard(card, container, 8, "   ");
+        Assert(noArt.Kind == PlaybackLaunchKind.Dark && !noArt.IsCardZoom && !noArt.HasArtwork,
+            "missing artwork degrades cleanly to dark curtain");
+
+        Assert(PlaybackLaunchTiming.MinimumHold(cardOrigin, animationsEnabled: true) == PlaybackLaunchTiming.CardZoomMinimumHold
+            && PlaybackLaunchTiming.MinimumHold(cardOrigin, animationsEnabled: false) == TimeSpan.Zero
+            && PlaybackLaunchTiming.MinimumHold(degraded, animationsEnabled: true) == TimeSpan.Zero
+            && PlaybackLaunchTiming.MinimumHold(PlaybackLaunchOrigin.Dark, animationsEnabled: true) == TimeSpan.Zero
+            && PlaybackLaunchTiming.MinimumHold(null, animationsEnabled: true) == TimeSpan.Zero,
+            "minimum hold applies only to animated card-zoom launches");
+
+        Assert(!PlaybackLaunchTiming.ShouldRevealSpinner(TimeSpan.FromMilliseconds(279))
+            && PlaybackLaunchTiming.ShouldRevealSpinner(TimeSpan.FromMilliseconds(280)),
+            "loading spinner stays hidden for instant launches under 280ms");
+
+        Assert(PlaybackLaunchTiming.EaseOutQuart(0) == 0 && PlaybackLaunchTiming.EaseOutQuart(1) == 1
+            && Math.Abs(PlaybackLaunchTiming.EaseOutQuart(0.5) - 0.9375) < 1e-9,
+            "quartic ease-out curve matches expected endpoints and fast initial expansion");
+
+        var full = new LaunchRect(0, 0, container.Width, container.Height);
+        var mid = PlaybackLaunchTiming.InterpolateRect(card, full, 0.5);
+        Assert(PlaybackLaunchTiming.InterpolateRect(card, full, 0) == card
+            && PlaybackLaunchTiming.InterpolateRect(card, full, 1) == full
+            && mid.Width > card.Width && mid.Width < full.Width && mid.X < card.X && mid.Y < card.Y,
+            "launch rect interpolation expands smoothly from card frame to full window");
     }
 
     private static void VerifySubtitleRemoval(PlaybackSession session, OcpCoreClient core, string directory)

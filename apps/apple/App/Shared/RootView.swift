@@ -100,6 +100,7 @@ struct RootView: View {
                 .frame(width: 0, height: 0)
         }
         #endif
+        .coordinateSpace(name: PlaybackLaunchSpace.name)
         .overlay {
             if let request = app.presentedPlayer {
                 PlayerScreen(request: request, chromeInsets: chromeInsets)
@@ -111,11 +112,11 @@ struct RootView: View {
                     #endif
                     .transition(.cinematic)
             }
-            // 准备态 loading 盖在 PlayerScreen 之上，一直盖到内核真正出帧
-            // （ready/playing）才由 AppModel 撤除——全程一段 loading，不再
-            // 「loading 退出后还要再等内核 open」。
+            // 起播幕布盖在 PlayerScreen 之上：带源卡片时原位放大铺满窗口，
+            // 一直盖到首帧真正上屏才撤除——280 ms 内出帧全程零转圈。
             if let prep = app.playbackPreparation {
                 PlayerLoadingLayer(preparation: prep,
+                                   launchOrigin: app.playbackLaunchOrigin,
                                    onCancel: app.cancelPlaybackOpening,
                                    onRetry: app.retryPlayback)
                     .ignoresSafeArea()
@@ -125,9 +126,8 @@ struct RootView: View {
             }
         }
         .motion(Motion.standard, value: app.presentedPlayer)
-        // loading 淡出（首帧已上屏后）稍长一点：黑屏 loading 与画面交叉融化，
-        // 出画面是"浮现"而不是"闪现"。
-        .motion(Motion.slide, value: app.playbackPreparation)
+        // 首帧已上屏后短交叉融出：配合 150 ms 秒播与原位放大，收尾干脆不拖泥带水。
+        .motion(Motion.playbackCurtainDismiss, value: app.playbackPreparation)
         .onOpenURL { url in
             if url.scheme?.lowercased() == "ocplayer", url.host?.lowercased() == "oauth" {
                 // 错误由 BangumiCoordinator.authError 承接，登录页会显示出来。
@@ -156,6 +156,7 @@ struct RootView: View {
             app.handleAuthenticationRequired(profileID: profileID)
         }
         .onAppear {
+            app.playbackReduceMotion = reduceMotion
             beginLaunchWhenSceneActive()
             // 氛围池/首页可能在挂载前就已就绪（缓存命中）：onChange 不为初始值
             // 触发，补一拍（两个信号 presenter 内部都会先存后补，早到不丢）。
@@ -174,6 +175,7 @@ struct RootView: View {
             #endif
         }
         .onChange(of: reduceMotion) { _, newValue in
+            app.playbackReduceMotion = newValue
             launch.updateReduceMotion(newValue)
         }
         .onChange(of: app.phase) { _, phase in

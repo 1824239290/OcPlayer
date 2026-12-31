@@ -75,6 +75,11 @@ struct DetailView: View {
     /// 媒体信息、剧照与相似推荐），避免在 360ms 进页擦除转场窗口内阻塞主线程；
     /// 一旦翻到第二页即锁存为 `true`，翻回第一页后保持挂载以保留滚动位置与状态。
     @State private var hasMountedBody = false
+    /// 当前选中剧集/电影卡的实时起播锚点表（非观察容器，滚动零重排），
+    /// 让主「播放 / 继续观看」按钮在选中卡可见时也能直接从该卡原位放大展开。
+    @State private var selectedLaunchAnchors = SelectedLaunchAnchorRegistry()
+    /// 详情页根视窗尺寸（供校验选中卡是否落在可见区内）。
+    @State private var detailViewportSize: CGSize = .zero
 
     /// iPhone 使用竖向封面和模糊遮罩。
     private var isPhoneDevice: Bool {
@@ -232,9 +237,9 @@ struct DetailView: View {
             onTogglePlayed: { Task { await togglePlayed() } },
             onSelectEpisode: { model.selectEpisode($0) },
             onSelectPlaceholderEpisode: { model.selectPlaceholder($0) },
-            onPlayEpisode: { episode in
+            onPlayEpisode: { episode, origin in
                 model.selectEpisode(episode)
-                app.play(episode, resumeSeconds: episode.playState?.positionSeconds)
+                app.play(episode, resumeSeconds: episode.playState?.positionSeconds, launchOrigin: origin)
             },
             onSelectMovie: { item in
                 guard item.id != model.shown.id else { return }
@@ -245,14 +250,20 @@ struct DetailView: View {
                 guard target.id != model.shown.id else { return }
                 _ = app.replaceDetail(with: target)
             },
-            onPlayMovie: { item in
+            onPlayMovie: { item, origin in
                 if item.id != model.shown.id {
                     _ = app.replaceDetail(with: item)
                 }
-                app.play(item, resumeSeconds: item.playState?.positionSeconds)
-            }
+                app.play(item, resumeSeconds: item.playState?.positionSeconds, launchOrigin: origin)
+            },
+            onPlayPrimaryWithOrigin: { origin in
+                playCurrent(launchOrigin: origin)
+            },
+            anchorRegistry: selectedLaunchAnchors
         )
         .frame(width: size.width, height: size.height)
+        .onAppear { detailViewportSize = size }
+        .onChange(of: size) { _, newSize in detailViewportSize = newSize }
         // 空白区也要接住点击：否则点在标题下方会穿到被盖住的正文滚动区上
         .contentShape(Rectangle())
     }
@@ -277,6 +288,11 @@ struct DetailView: View {
                         .ignoresSafeArea()
                     }
             }
+        }
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { newSize in
+            detailViewportSize = newSize
         }
         .contentMargins(.top, 0, for: .scrollContent)
         .ignoresSafeArea(edges: .top)
@@ -458,7 +474,8 @@ struct DetailView: View {
             // 区块本来就会整块不渲染，没必要为它白打一次请求。
             DetailMediaInfoSection(
                 item: model.shown.kind == .boxSet ? nil : playableItem,
-                horizontalInset: detailHorizontalInset
+                horizontalInset: detailHorizontalInset,
+                launchBackdropTarget: detailLaunchBackdropTarget
             )
             if model.hasStills { stillsRail }
             if !model.similar.isEmpty { similarRail }
@@ -1147,9 +1164,11 @@ struct DetailView: View {
                         ? model.backdropTarget(width: 400)
                         : model.shown.homeStillImageTarget(app.server, width: 400),
                     isSelected: true,
+                    anchorRegistry: selectedLaunchAnchors,
+                    anchorSlotKey: "body",
                     // 电影自身已是当前播放条目，无需切换选择。
                     onSelect: {},
-                    onPlay: playCurrent
+                    onPlay: { origin in playCurrent(launchOrigin: origin) }
                 )
                 .padding(.horizontal, detailHorizontalInset)
             }
@@ -1172,15 +1191,17 @@ struct DetailView: View {
                 displayOverview: model.movieCollectionOverview(for: entry),
                 thumbTarget: model.movieCollectionThumbTarget(for: entry, width: 400),
                 isSelected: isSelected,
+                anchorRegistry: selectedLaunchAnchors,
+                anchorSlotKey: "body",
                 onSelect: {
                     guard !isSelected else { return }
                     _ = app.replaceDetail(with: item)
                 },
-                onPlay: {
+                onPlay: { origin in
                     if !isSelected {
                         _ = app.replaceDetail(with: item)
                     }
-                    app.play(item, resumeSeconds: item.playState?.positionSeconds)
+                    app.play(item, resumeSeconds: item.playState?.positionSeconds, launchOrigin: origin)
                 }
             )
         } else {
@@ -1219,7 +1240,7 @@ struct DetailView: View {
                 DetailChapterCard(
                     chapter: chapter,
                     thumbTarget: model.chapterThumbTarget(for: chapter, width: 400),
-                    onPlay: { playMovieChapter(chapter) }
+                    onPlay: { origin in playMovieChapter(chapter, launchOrigin: origin) }
                 )
             }
         }
@@ -1229,9 +1250,13 @@ struct DetailView: View {
 
     /// 点章节卡 = 从该章节起点开播（不是只选中）。章节起点是媒体时间，直接交给
     /// 播放器的 `resumeSeconds`；电影的正片条目就是当前详情条目。
-    private func playMovieChapter(_ chapter: DetailChapter) {
+    private func playMovieChapter(_ chapter: DetailChapter, launchOrigin: PlaybackLaunchOrigin? = nil) {
         guard model.shown.kind == .movie else { return }
-        app.play(model.shown, resumeSeconds: chapter.startSeconds)
+        app.play(
+            model.shown,
+            resumeSeconds: chapter.startSeconds,
+            launchOrigin: launchOrigin ?? .backdrop(artwork: detailLaunchBackdropTarget)
+        )
     }
 
     // MARK: - 剧照（TMDB）
@@ -1459,10 +1484,12 @@ struct DetailView: View {
                     // 剧照同样按「能用 TMDB 就用」的策略解析（含 still_path）。
                     thumbTarget: model.episodeThumbTarget(for: episode, width: 400),
                     isSelected: episode.id == model.selectedEpisodeID,
+                    anchorRegistry: selectedLaunchAnchors,
+                    anchorSlotKey: "body",
                     onSelect: { model.selectEpisode(episode) },
-                    onPlay: {
+                    onPlay: { origin in
                         model.selectEpisode(episode)
-                        app.play(episode, resumeSeconds: episode.playState?.positionSeconds)
+                        app.play(episode, resumeSeconds: episode.playState?.positionSeconds, launchOrigin: origin)
                     }
                 )
             case .placeholder(let placeholder):
@@ -1639,7 +1666,7 @@ struct DetailView: View {
     }
 
     /// 电影直接播；剧集只播横向选集中的当前选中集。
-    private func playCurrent() {
+    private func playCurrent(launchOrigin: PlaybackLaunchOrigin? = nil) {
         guard let playableItem else { return }
         let resume: Double?
         if let state = playableItem.playState,
@@ -1649,7 +1676,22 @@ struct DetailView: View {
         } else {
             resume = nil
         }
-        app.play(playableItem, resumeSeconds: resume)
+        let resolvedOrigin = launchOrigin
+            ?? selectedLaunchAnchors.bestOrigin(
+                for: playableItem.id,
+                preferredSlot: pager.page == .art ? "art" : "body",
+                viewportSize: detailViewportSize
+            )
+            ?? (detailLaunchBackdropTarget.url != nil ? .backdrop(artwork: detailLaunchBackdropTarget) : nil)
+        app.play(playableItem, resumeSeconds: resume, launchOrigin: resolvedOrigin)
+    }
+
+    /// 详情页兜底起播剧照：优先复用当前条目的高清背景图，没有则回落到横版剧照。
+    private var detailLaunchBackdropTarget: (url: URL?, authHeader: String?) {
+        if model.hasBackdrop {
+            return model.backdropTarget(width: 1600)
+        }
+        return model.shown.homeStillImageTarget(app.server, width: 800)
     }
 
     /// 切换当前可播条目（电影 / 选中集）的已看状态，并写回本地详情与选集列表。

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using OcPlayer.CoreAdapter;
@@ -166,14 +167,16 @@ public sealed partial class MainWindow
         if (_model.SelectedMedia.Episodes?.Any(x => x.Number == episode) == true) _model.SelectedEpisode = episode;
         RefreshPlaybackPage(_model.Route);
     }
-    private async Task PrepareFilePlayback(DemoMedia media, int episode, bool retry = false, double? startOverride = null)
+    private async Task PrepareFilePlayback(DemoMedia media, int episode, bool retry = false, double? startOverride = null, PlaybackLaunchOrigin? launchOrigin = null, long? launchTimestamp = null)
     {
         _afterPlayback?.Cancel();
+        var startedAt = launchTimestamp ?? Stopwatch.GetTimestamp();
+        var wasPlaying = _player is not null;
         var resume = retry ? _player?.PositionSeconds ?? 0 : 0;
         // A fresh native presenter lets us retire the old bridge only after destroy.
         DismissPlayer(false, restoreWindow: false);
         _playPrepare = new CancellationTokenSource(); var token = _playPrepare.Token;
-        PresentPlayer(media); var observed = _player; _playingMedia = media; _playingEpisode = episode; _nextEpisode = null;
+        PresentPlayer(media, launchOrigin: (wasPlaying || retry) ? null : launchOrigin, launchTimestamp: startedAt); var observed = _player; _playingMedia = media; _playingEpisode = episode; _nextEpisode = null;
         PlaybackSource? source = null;
         try
         {
@@ -200,6 +203,7 @@ public sealed partial class MainWindow
             if (media.Episodes?.FirstOrDefault(x => x.Number == episode) is { } selected)
                 media = media with { EpisodeLabel = $"S{selected.SeasonNumber}E{episode}", EpisodeNumber = episode, SeasonNumber = selected.SeasonNumber, DurationSeconds = selected.DurationSeconds };
             _playingMedia = media; _playingEpisode = episode; _playingSource = source;
+            _launchCurtain.UpdateTitle(media.Title);
             _player!.SetMedia(media, source); source = null; // PlayerView owns the lease through native destruction.
             _nextEpisode = PrefetchFileNext(files, media, episode, token);
         }

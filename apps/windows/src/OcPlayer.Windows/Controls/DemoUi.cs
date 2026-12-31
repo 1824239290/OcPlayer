@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using OcPlayer.Windows.Preview;
+using OcPlayer.Windows.Services;
 using Windows.UI;
 
 namespace OcPlayer.Windows.Controls;
@@ -250,13 +251,15 @@ internal static class DemoUi
         HoverScaleEffect.Attach(button);
         return button;
     }
-    public static UIElement StillCard(DemoMedia media, Action<DemoMedia> open, Action<DemoMedia> play, bool resume, bool showProgress = true)
+    public static UIElement StillCard(DemoMedia media, Action<DemoMedia> open, Action<DemoMedia, PlaybackLaunchOrigin?> play, bool resume, bool showProgress = true)
     {
         var width = resume ? 328d : 230d;
         var stack = Stack(7);
         var image = new Grid { Width = width, Height = width * 9 / 16 };
-        image.Children.Add(Image(media.StillPath, decodePixelWidth: (int)Math.Ceiling(width)));
-        var artwork = new Button { Content = new Border { Child = image, CornerRadius = new CornerRadius(10) },
+        var stillImage = Image(media.StillPath, decodePixelWidth: (int)Math.Ceiling(width));
+        image.Children.Add(stillImage);
+        var artworkFrame = new Border { Child = image, CornerRadius = new CornerRadius(10) };
+        var artwork = new Button { Content = artworkFrame,
             Padding = new Thickness(0), BorderThickness = new Thickness(0), Background = new SolidColorBrush(Colors.Transparent),
             HorizontalContentAlignment = HorizontalAlignment.Stretch };
         KeepCardBackgroundTransparent(artwork);
@@ -278,7 +281,9 @@ internal static class DemoUi
             : string.Join(" · ", new[] { media.Year, media.Category.Split(" / ")[0] }.Where(x => !string.IsNullOrEmpty(x))), 12);
         subtitle.Opacity = .75; stack.Children.Add(subtitle);
         var menu = new MenuFlyout();
-        var watch = new MenuFlyoutItem { Text = resume ? "继续观看" : "播放" }; watch.Click += (_, _) => play(media); menu.Items.Add(watch);
+        var watch = new MenuFlyoutItem { Text = resume ? "继续观看" : "播放" };
+        watch.Click += (_, _) => play(media, PlaybackLaunchCapture.FromElement(artworkFrame, 10, media.StillPath, stillImage.Source));
+        menu.Items.Add(watch);
         artwork.ContextFlyout = menu;
         stack.Width = width;
         HoverScaleEffect.Attach(stack);

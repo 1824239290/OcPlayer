@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.UI.Windowing;
 using OcPlayer.CoreAdapter;
 using OcPlayer.Windows.Preview;
@@ -21,25 +22,27 @@ public sealed partial class MainWindow
     private static readonly TimeSpan PlaybackOverlayExitDuration = TimeSpan.FromMilliseconds(160);
     private sealed record NextEpisodeResult((DemoMedia Media, int Episode)? Next, bool Failed = false);
     private Task<NextEpisodeResult>? _nextEpisode;
-    private async void PlayFrom(DemoMedia media, double startSeconds)
+    private async void PlayFrom(DemoMedia media, double startSeconds, PlaybackLaunchOrigin? launchOrigin = null)
     {
         if (media.IsSelectedUncollected(_model.SelectedEpisode)) return;
         if (!App.DemoMode && App.Core is null) { Notify(App.CoreError ?? "播放核心不可用。"); return; }
+        var startedAt = Stopwatch.GetTimestamp();
         var episodeNumber = _model.SelectedEpisode;
         if (!App.DemoMode && media.FileSourceId is not null)
-        { await PrepareFilePlayback(media, episodeNumber, startOverride: startSeconds); return; }
+        { await PrepareFilePlayback(media, episodeNumber, startOverride: startSeconds, launchOrigin: launchOrigin, launchTimestamp: startedAt); return; }
         if (!App.DemoMode && media.SourceUri is null && App.Core?.Server is { } server)
-        { await PrepareServerPlayback(media, episodeNumber, server, startOverride: startSeconds); return; }
-        Play(media);
+        { await PrepareServerPlayback(media, episodeNumber, server, startOverride: startSeconds, launchOrigin: launchOrigin, launchTimestamp: startedAt); return; }
+        Play(media, launchOrigin);
     }
-    private async Task PrepareServerPlayback(DemoMedia media, int episode, MediaServer server, bool retry = false, bool alternate = false, double? startOverride = null)
+    private async Task PrepareServerPlayback(DemoMedia media, int episode, MediaServer server, bool retry = false, bool alternate = false, double? startOverride = null, PlaybackLaunchOrigin? launchOrigin = null, long? launchTimestamp = null)
     {
         _afterPlayback?.Cancel();
+        var startedAt = launchTimestamp ?? Stopwatch.GetTimestamp();
         var resume = retry ? _player?.PositionSeconds ?? 0 : 0;
         _playPrepare?.Cancel(); _playPrepare?.Dispose(); _playPrepare = new CancellationTokenSource(); var token = _playPrepare.Token;
         if (!retry) { _sourceAttempt = 0; _nextEpisode = null; }
         if (alternate) _sourceAttempt++;
-        if (_player is null) PresentPlayer(media);
+        if (_player is null) PresentPlayer(media, launchOrigin: retry || alternate ? null : launchOrigin, launchTimestamp: startedAt);
         else { _player.CancelPreparation(); _player.ShowPreparation(media.Title); }
         _playingMedia = media; _playingEpisode = episode;
         var observed = _player;
@@ -54,6 +57,7 @@ public sealed partial class MainWindow
             if (media.Episodes?.FirstOrDefault(x => x.Number == episode) is { } selected)
                 media = media with { EpisodeLabel = $"S{selected.SeasonNumber}E{selected.Number}", EpisodeNumber = selected.Number, SeasonNumber = selected.SeasonNumber, Progress = selected.Progress, DurationSeconds = selected.DurationSeconds };
             _playingMedia = media; _playingEpisode = episode; _playingSource = source;
+            _launchCurtain.UpdateTitle(media.Title);
             _player!.SetMedia(media, source);
             _nextEpisode = PrefetchNext(server, media, episode, token);
         }
@@ -114,6 +118,11 @@ public sealed partial class MainWindow
     private void Player_VideoDimensionsAvailable(uint width, uint height)
     {
         if (width == 0 || height == 0 || _player is null || _dismissingPlayer || AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Restored } presenter) return;
+        if (_launchCurtain.IsBlockingWindowFit)
+        {
+            _pendingVideoDimensions = (width, height);
+            return;
+        }
         _player.UpdateLayout();
         var scale = _player.XamlRoot?.RasterizationScale ?? 1;
         var viewportWidth = (int)Math.Round(_player.ActualWidth * scale);

@@ -138,7 +138,12 @@ internal sealed partial class DemoPages
             if (thumbnail.Length == 0)
                 thumbnail = FirstNonEmpty(media.DetailArtwork, media.BackdropArtwork, media.StillArtwork, media.Artwork);
             var picture = new Grid { Width = width, Height = height };
-            if (thumbnail.Length > 0) picture.Children.Add(Image(thumbnail, decodePixelWidth: (int)Math.Ceiling(width * 2)));
+            Image? chapterImage = null;
+            if (thumbnail.Length > 0)
+            {
+                chapterImage = Image(thumbnail, decodePixelWidth: (int)Math.Ceiling(width * 2));
+                picture.Children.Add(chapterImage);
+            }
             var gradient = new LinearGradientBrush
             {
                 StartPoint = new global::Windows.Foundation.Point(0, 1),
@@ -175,7 +180,12 @@ internal sealed partial class DemoPages
             KeepCardBackgroundTransparent(button);
             HoverScaleEffect.Attach(button);
             var start = chapter.StartSeconds;
-            button.Click += (_, _) => { if (playFrom is not null) playFrom(model.SelectedMedia, start); else play(model.SelectedMedia); };
+            button.Click += (_, _) =>
+            {
+                var origin = PlaybackLaunchCapture.FromElement(frame, 8, thumbnail, chapterImage?.Source);
+                if (playFrom is not null) playFrom(model.SelectedMedia, start, origin);
+                else play(model.SelectedMedia, origin);
+            };
             AutomationProperties.SetName(button, $"{chapter.Name}，{PlaybackChapters.TimeLabel(start)}");
             ToolTipService.SetToolTip(button, $"从 {PlaybackChapters.TimeLabel(start)} 开始播放：{chapter.Name}");
             cards.Children.Add(button);

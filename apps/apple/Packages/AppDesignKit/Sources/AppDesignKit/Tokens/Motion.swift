@@ -45,6 +45,10 @@ public enum Motion {
     /// 指针驱动的景深跟随（登录页海报墙的 3D 倾斜）。要**明显慢于**指针本身，
     /// 否则墙像贴在光标上被拖着走，而不是「一面墙被倾斜」。
     public static let pointerTilt = Animation.smooth(duration: 0.42)
+    /// 起播原位放大展开：卡片缩略图平滑放大铺满播放视窗，高阻尼无回弹抖动。
+    public static let playbackZoom = Animation.spring(response: 0.28, dampingFraction: 0.88, blendDuration: 0.06)
+    /// 首帧上屏后撤除起播幕布的短交叉融出，配合秒播保持利落手感。
+    public static let playbackCurtainDismiss = Animation.easeOut(duration: 0.18)
 }
 
 private struct MotionModifier<V: Equatable>: ViewModifier {
