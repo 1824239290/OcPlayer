@@ -42,6 +42,7 @@ internal sealed class PlaybackLaunchCurtain : Grid, IDisposable
     private Storyboard? _dismissStoryboard;
 
     public bool IsActive { get; private set; }
+    public bool IsDismissing => _dismissing;
     public bool IsBlockingWindowFit => IsActive && _isCardZoom;
 
     public event EventHandler? PlayerHostRevealRequested;
@@ -157,7 +158,7 @@ internal sealed class PlaybackLaunchCurtain : Grid, IDisposable
             _cardFrame.Width = rect.Width;
             _cardFrame.Height = rect.Height;
             _cardFrame.Margin = new Thickness(rect.X, rect.Y, 0, 0);
-            _cardFrame.CornerRadius = new CornerRadius(rect.CornerRadius);
+            _cardFrame.CornerRadius = new CornerRadius(_sourceCornerRadius);
             _cardScale.ScaleX = 1;
             _cardScale.ScaleY = 1;
             _scrim.Opacity = 0;
@@ -188,7 +189,53 @@ internal sealed class PlaybackLaunchCurtain : Grid, IDisposable
         }
 
         SubscribeRendering();
-        Focus(FocusState.Programmatic);
+        if (!Focus(FocusState.Programmatic))
+        {
+            DispatcherQueue?.TryEnqueue(() =>
+            {
+                if (!_disposed && IsActive && !_dismissing)
+                    Focus(FocusState.Programmatic);
+            });
+        }
+    }
+
+    public void SetAnimationsEnabled(bool enabled)
+    {
+        if (_disposed) return;
+        _animationsEnabled = enabled;
+        if (enabled || !IsActive) return;
+
+        _minimumHold = TimeSpan.Zero;
+        _isCardZoom = false;
+        if (_dismissing || _playbackReady)
+        {
+            EnsurePlayerHostRevealed();
+            FinishDismiss();
+            return;
+        }
+
+        if (_animatingEntry)
+        {
+            _animatingEntry = false;
+            SnapCardToFullBounds();
+            _cardScale.ScaleX = 1;
+            _cardScale.ScaleY = 1;
+            _scrim.Opacity = 1;
+            EnsurePlayerHostRevealed();
+        }
+        if (_chromeRevealed)
+        {
+            StopChromeStoryboard();
+            _chrome.Opacity = 1;
+            _dimOverlay.Opacity = _origin.HasArtwork ? 0.52 : 0.0;
+        }
+    }
+
+    public bool TryHandleEscape()
+    {
+        if (_disposed || !IsActive || _dismissing) return false;
+        CancelRequested?.Invoke(this, EventArgs.Empty);
+        return true;
     }
 
     public void UpdateTitle(string title)

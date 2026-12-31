@@ -77,6 +77,11 @@ public sealed partial class MainWindow : Window
         Root.Children.Add(_launchExperience);
         _launchExperience.Begin(ShouldShowLaunchExperience(), LaunchAnimationsEnabled());
         WindowRoot.Children.Add(_launchCurtain);
+        WindowRoot.PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key == global::Windows.System.VirtualKey.Escape && _launchCurtain.TryHandleEscape())
+                args.Handled = true;
+        };
         _launchCurtain.PlayerHostRevealRequested += (_, _) => RevealPlayerHostAfterLaunchCurtain();
         _launchCurtain.Dismissed += (_, _) => OnLaunchCurtainDismissed();
         _launchCurtain.CancelRequested += (_, _) =>
@@ -969,6 +974,7 @@ public sealed partial class MainWindow : Window
         {
             if (!LaunchAnimationsEnabled()) _launchExperience.FinishImmediately();
             if (_windowBoundsAnimator.IsAnimating) _windowBoundsAnimator.Cancel(snapToTarget: true);
+            _launchCurtain.SetAnimationsEnabled(false);
             CompletePlayerOverlayTransition();
         }
     });
