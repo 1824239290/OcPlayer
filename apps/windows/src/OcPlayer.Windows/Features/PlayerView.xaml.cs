@@ -58,10 +58,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
     internal FrameworkElement DragRegion => PlayerTitleBar;
     internal bool IsDisposed => _closed;
 
-    public PlayerView(Window window, DemoMedia media, PlaybackSource? source = null)
+    public PlayerView(Window window, DemoMedia media, PlaybackSource? source = null, bool deferLoadingCurtain = false)
     {
         InitializeComponent();
         _window = window;
+        _externalLaunchCurtain = deferLoadingCurtain;
         _hudVisibility = new PlayerHudVisibilityController(Hud, UpdateWindowChrome);
         PlayerRoot.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(Player_PointerMoved), true);
         PlayerRoot.AddHandler(UIElement.PointerExitedEvent, new PointerEventHandler(Player_PointerExited), true);
@@ -73,7 +74,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             if (_hudVisibility.IsVisible) HideHud(userHidden: true);
             else ShowHud();
         };
-        PlayerRoot.Loaded += (_, _) => { UpdateWindowChrome(); UpdatePlaybackClock(); Focus(FocusState.Programmatic); QueueNativeAttach(); };
+        PlayerRoot.Loaded += (_, _) => { UpdateWindowChrome(); UpdatePlaybackClock(); if (!_externalLaunchCurtain) Focus(FocusState.Programmatic); QueueNativeAttach(); };
         PlayerRoot.SizeChanged += (_, _) => { UpdateWindowChrome(); ResizeNative(); };
         _window.AppWindow.Changed += WindowChanged;
         Unloaded += (_, _) => Dispose();
@@ -422,7 +423,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         session.ReportingFailed -= LogReportingFailure;
     }
     private void Run(Action action) { try { action(); } catch (Exception ex) { ShowError(ex.Message); } }
-    private void ShowError(string message) { if (_closed) return; EndFastForward(); _playing = false; _preparing = false; SetLoadingVisible(false); _systemSession?.SetAwake(false); var failure = PlaybackFailure.Classify(message); PlaybackError.Title = failure.Title; PlaybackError.Message = message; PlaybackError.IsOpen = true; ShowHud(); UpdatePlaybackClock(); }
+    private void ShowError(string message) { if (_closed) return; EndFastForward(); _playing = false; _preparing = false; _externalLaunchCurtain = false; SetLoadingVisible(false, immediate: true); _systemSession?.SetAwake(false); var failure = PlaybackFailure.Classify(message); PlaybackError.Title = failure.Title; PlaybackError.Message = message; PlaybackError.IsOpen = true; ShowHud(); UpdatePlaybackClock(); PreparationFailed?.Invoke(this, EventArgs.Empty); }
     private static string TimeLabel(double seconds)
     {
         var time = TimeSpan.FromSeconds(double.IsFinite(seconds) ? Math.Max(0, seconds) : 0);

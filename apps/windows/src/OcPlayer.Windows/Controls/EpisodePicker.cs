@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using OcPlayer.Windows.Preview;
+using OcPlayer.Windows.Services;
 using static OcPlayer.Windows.Controls.DemoUi;
 using Windows.UI;
 
@@ -28,9 +29,10 @@ internal sealed class EpisodePicker : StackPanel
     private readonly HorizontalMediaRail _cardRail;
     private bool _selecting;
     private ListViewItem? _selectedCard;
+    private readonly Dictionary<ListViewItem, (Border Frame, Image? Artwork, string ArtworkPath)> _cardAnchors = [];
 
     public EpisodePicker(UIElement seasonSelector, DemoEpisode[] episodes, int selectedNumber,
-        Action<DemoEpisode> select, Action<DemoEpisode> play, Action<DemoEpisode, bool> markWatched,
+        Action<DemoEpisode> select, Action<DemoEpisode, PlaybackLaunchOrigin?> play, Action<DemoEpisode, bool> markWatched,
         bool expanded = false, bool featureFilm = false, bool allowUnavailableSelection = false)
     {
         Spacing = expanded ? 16 : 10;
@@ -112,11 +114,13 @@ internal sealed class EpisodePicker : StackPanel
             _numbers.Items.Add(number);
 
             var frame = new Grid { Height = width * 9 / 16, Style = (Style)Application.Current.Resources["EpisodeThumbnailFrameStyle"] };
-            if (episode.Artwork.Length > 0)
+            Image? thumbnailImage = null;
+            var artworkPath = episode.Artwork.Length > 0 ? DemoMedia.AssetPath(episode.Artwork) : "";
+            if (artworkPath.Length > 0)
             {
-                var image = Image(DemoMedia.AssetPath(episode.Artwork), decodePixelWidth: (int)Math.Ceiling(width));
-                image.Opacity = episode.IsPlayed ? .55 : 1;
-                frame.Children.Add(image);
+                thumbnailImage = Image(artworkPath, decodePixelWidth: (int)Math.Ceiling(width));
+                thumbnailImage.Opacity = episode.IsPlayed ? .55 : 1;
+                frame.Children.Add(thumbnailImage);
             }
             if (!episode.Available)
             {
@@ -145,20 +149,22 @@ internal sealed class EpisodePicker : StackPanel
                 frame.Children.Add(watched);
             }
             else if (episode.Progress > 0) frame.Children.Add(Progress(episode.Progress, width));
+            var cardFrame = new Border { Child = frame, CornerRadius = new CornerRadius(8) };
             var card = new ListViewItem
             {
-                Content = new Border { Child = frame, CornerRadius = new CornerRadius(8) },
+                Content = cardFrame,
                 Tag = episode, Width = width + 8, Padding = new Thickness(4),
                 Margin = new Thickness(0, 0, 6, 0), CornerRadius = new CornerRadius(10),
                 IsEnabled = selectable, HorizontalContentAlignment = HorizontalAlignment.Stretch
             };
+            _cardAnchors[card] = (cardFrame, thumbnailImage, artworkPath);
             AutomationProperties.SetName(card, $"{episodeLabel}，{episode.Title}，{episode.WatchStatus}");
             HoverScaleEffect.Attach(card, () => card.IsSelected);
             var cardTooltip = featureFilm
                 ? $"正片 · {episode.Title} · {episode.WatchStatus}（双击播放）" + (string.IsNullOrWhiteSpace(episode.Overview) ? "" : $"\n{episode.Overview}")
                 : $"{episodeLabel} · {episode.Title} · {episode.WatchStatus}\n{episode.Overview}";
             ToolTipService.SetToolTip(card, cardTooltip);
-            card.DoubleTapped += (_, args) => { if (episode.Available) { Choose(episode); play(episode); args.Handled = true; } };
+            card.DoubleTapped += (_, args) => { if (episode.Available) { Choose(episode); play(episode, CaptureCardOrigin(card)); args.Handled = true; } };
             _cards.Items.Add(card);
 
             // The image and caption share the same rail but only the image is
@@ -178,7 +184,7 @@ internal sealed class EpisodePicker : StackPanel
                 Opacity = episode.Available ? 1 : allowUnavailableSelection ? .72 : .36
             };
             captionBox.Tapped += (_, _) => { if (selectable) Choose(episode); };
-            captionBox.DoubleTapped += (_, args) => { if (episode.Available) { Choose(episode); play(episode); args.Handled = true; } };
+            captionBox.DoubleTapped += (_, args) => { if (episode.Available) { Choose(episode); play(episode, CaptureCardOrigin(card)); args.Handled = true; } };
             ToolTipService.SetToolTip(captionBox, featureFilm
                 ? $"正片 · {episode.Title} · {episode.WatchStatus}（双击播放）"
                 : $"{episodeLabel} · {episode.Title} · {episode.WatchStatus}");
@@ -212,6 +218,14 @@ internal sealed class EpisodePicker : StackPanel
             RevealSelection();
         }
     }
+
+    internal PlaybackLaunchOrigin? CaptureSelectedLaunchOrigin() =>
+        _selectedCard is { } selected ? CaptureCardOrigin(selected) : null;
+
+    private PlaybackLaunchOrigin? CaptureCardOrigin(ListViewItem item) =>
+        _cardAnchors.TryGetValue(item, out var anchor)
+            ? PlaybackLaunchCapture.FromElement(anchor.Frame, 8, anchor.ArtworkPath, anchor.Artwork?.Source)
+            : null;
 
     private void RevealSelection()
     {

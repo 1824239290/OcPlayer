@@ -707,10 +707,12 @@ struct DetailPageArtScreen: View {
     let onTogglePlayed: () -> Void
     let onSelectEpisode: (MediaItem) -> Void
     let onSelectPlaceholderEpisode: (EpisodePlaceholder) -> Void
-    let onPlayEpisode: (MediaItem) -> Void
+    let onPlayEpisode: (MediaItem, PlaybackLaunchOrigin) -> Void
     let onSelectMovie: (MediaItem) -> Void
     let onSelectUncollectedMovie: (TMDbCollectionPart) -> Void
-    let onPlayMovie: (MediaItem) -> Void
+    let onPlayMovie: (MediaItem, PlaybackLaunchOrigin) -> Void
+    var onPlayPrimaryWithOrigin: ((PlaybackLaunchOrigin) -> Void)? = nil
+    var anchorRegistry: SelectedLaunchAnchorRegistry? = nil
 
     /// 本页选集带的分区浏览态（只影响这条带渲染哪一段）。
     @State private var chunkNav = EpisodeChunkNavigation()
@@ -860,10 +862,18 @@ struct DetailPageArtScreen: View {
                     progress: singleProgress,
                     isPlayable: singlePlayable,
                     isSelectable: singlePlayable,
+                    anchorRegistry: anchorRegistry,
+                    anchorSlotKey: "art",
+                    anchorItemID: model.shown.id,
                     // 正片始终选中；双击与剧集卡片一样开播（未入库条目不可播）。
                     onSelect: {},
-                    onPlay: {
-                        if singlePlayable { onPrimaryAction() }
+                    onPlay: { origin in
+                        guard singlePlayable else { return }
+                        if let onPlayPrimaryWithOrigin {
+                            onPlayPrimaryWithOrigin(origin)
+                        } else {
+                            onPrimaryAction()
+                        }
                     }
                 )
                 .padding(.vertical, 4)
@@ -915,11 +925,14 @@ struct DetailPageArtScreen: View {
                 progress: progress(of: item),
                 isPlayable: true,
                 isSelectable: true,
+                anchorRegistry: anchorRegistry,
+                anchorSlotKey: "art",
+                anchorItemID: item.id,
                 onSelect: {
                     guard !isSelected else { return }
                     onSelectMovie(item)
                 },
-                onPlay: { onPlayMovie(item) }
+                onPlay: { origin in onPlayMovie(item, origin) }
             )
         } else {
             let isSelected = entry.id == model.selectedMovieCollectionEntryID
@@ -938,7 +951,7 @@ struct DetailPageArtScreen: View {
                     guard canSelect, !isSelected else { return }
                     onSelectUncollectedMovie(entry.part)
                 },
-                onPlay: {}
+                onPlay: { _ in }
             )
         }
     }
@@ -1472,8 +1485,11 @@ struct DetailPageArtScreen: View {
                 progress: progress(of: episode),
                 isPlayable: true,
                 isSelectable: true,
+                anchorRegistry: anchorRegistry,
+                anchorSlotKey: "art",
+                anchorItemID: episode.id,
                 onSelect: { onSelectEpisode(episode) },
-                onPlay: { onPlayEpisode(episode) }
+                onPlay: { origin in onPlayEpisode(episode, origin) }
             )
         case .placeholder(let placeholder):
             let canSelect = model.canInspectUncollectedItems
@@ -1491,7 +1507,7 @@ struct DetailPageArtScreen: View {
                     guard canSelect else { return }
                     onSelectPlaceholderEpisode(placeholder)
                 },
-                onPlay: {}
+                onPlay: { _ in }
             )
         }
     }
@@ -1672,11 +1688,15 @@ private struct DetailHeroEpisodeThumb: View {
     let isPlayable: Bool
     /// 是否允许点击选中（已入库条目恒为 true；未入库条目在配置 TMDB API Key 后为 true）
     let isSelectable: Bool
+    var anchorRegistry: SelectedLaunchAnchorRegistry? = nil
+    var anchorSlotKey: String? = nil
+    var anchorItemID: MediaItem.ID? = nil
     let onSelect: () -> Void
-    let onPlay: () -> Void
+    let onPlay: (PlaybackLaunchOrigin) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
+    @State private var thumbRectBox = LaunchRectBox()
 
     private let cardWidth: CGFloat = 160
     private let cardHeight: CGFloat = 90
@@ -1686,7 +1706,14 @@ private struct DetailHeroEpisodeThumb: View {
             if isPlayable {
                 Button(action: onSelect) { card }
                     .buttonStyle(.plain)
-                    .simultaneousGesture(TapGesture(count: 2).onEnded { onPlay() })
+                    .simultaneousGesture(TapGesture(count: 2).onEnded {
+                        onPlay(.card(
+                            rect: thumbRectBox.rect,
+                            cornerRadius: 12,
+                            artwork: thumbTarget,
+                            maxPixelSize: 400
+                        ))
+                    })
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(accessibilityText)
                     .accessibilityHint("轻点以选中，双击直接播放")
@@ -1762,6 +1789,14 @@ private struct DetailHeroEpisodeThumb: View {
         }
         .frame(width: cardWidth, height: cardHeight)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .capturePlaybackLaunchRect(into: thumbRectBox) { rect in
+            syncSelectedAnchor(rect: rect)
+        }
+        .onChange(of: isSelected) { _, selected in
+            if selected {
+                syncSelectedAnchor(rect: thumbRectBox.rect)
+            }
+        }
         .overlay(alignment: .topTrailing) {
             if isPlayed { playedBadge.padding(6) }
         }
@@ -1776,6 +1811,18 @@ private struct DetailHeroEpisodeThumb: View {
         .scaleEffect(hovering && isSelectable ? 1.03 : 1)
         .motion(Motion.fast, value: hovering)
         .opacity(isPlayable || isSelected ? 1 : (isSelectable ? 0.85 : 0.72))
+    }
+
+    private func syncSelectedAnchor(rect: CGRect) {
+        guard isSelected, let anchorRegistry, let anchorSlotKey, let anchorItemID else { return }
+        anchorRegistry.update(
+            slotKey: anchorSlotKey,
+            itemID: anchorItemID,
+            rect: rect,
+            cornerRadius: 12,
+            artwork: thumbTarget,
+            maxPixelSize: 400
+        )
     }
 
     private var playBadge: some View {

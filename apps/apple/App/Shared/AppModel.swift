@@ -682,6 +682,12 @@ final class AppModel {
     var lateReportRefreshTask: Task<Void, Never>?
     /// 播放准备态：nil = 不在准备（空闲，或已呈现给 PlayerScreen）。
     var playbackPreparation: PlaybackPreparation?
+    /// 本轮起播的视觉锚点（卡片原位放大矩形 + 剧照；nil = 暗场推入或播放中切集）。
+    var playbackLaunchOrigin: PlaybackLaunchOrigin?
+    /// 本轮起播进入准备态的起点时刻：用于把卡片放大保底窗按「用户点击起算」而不是按「URI 解析完起算」。
+    @ObservationIgnored var playbackLaunchStartedAt: ContinuousClock.Instant?
+    /// 系统减弱动态效果状态（由 RootView 同步），起播保底时长据此跳过放大等待。
+    @ObservationIgnored var playbackReduceMotion = false
     /// 保留 Jellyfin 条目，重试请求期间 finishReporting 清掉 nowPlayingItem 后仍可安全重试。
     var retryPlaybackItem: MediaItem?
     /// 文件媒体库显式选中的多版本资产 ID，出错重试与后台恢复时保持原版本。

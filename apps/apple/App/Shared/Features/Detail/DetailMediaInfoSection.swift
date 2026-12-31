@@ -21,6 +21,8 @@ struct DetailMediaInfoSection: View {
     let item: MediaItem?
     /// 与上方「剧集」「Bangumi」等区块同一左缘。
     let horizontalInset: CGFloat
+    /// 播放多版本文件源时用作幕布推入的剧照底图（避免黑屏硬切）。
+    var launchBackdropTarget: (url: URL?, authHeader: String?) = (nil, nil)
 
     /// 本次停留期间的条目 → 媒体信息缓存：来回点选集不重拉、不闪 loading。
     @State private var cache: [MediaItem.ID: MediaFileInfo] = [:]
@@ -136,7 +138,15 @@ struct DetailMediaInfoSection: View {
                         Spacer(minLength: 0)
                         if assets.count > 1, asset.available {
                             Button("播放此版本") {
-                                app.play(item, resumeSeconds: item.playState?.positionSeconds, assetID: asset.assetId)
+                                let origin: PlaybackLaunchOrigin? = launchBackdropTarget.url != nil
+                                    ? .backdrop(artwork: launchBackdropTarget)
+                                    : nil
+                                app.play(
+                                    item,
+                                    resumeSeconds: item.playState?.positionSeconds,
+                                    assetID: asset.assetId,
+                                    launchOrigin: origin
+                                )
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)

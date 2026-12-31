@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -43,6 +44,8 @@ public sealed partial class MainWindow : Window
     private readonly Controls.ScrollEdgeFade _scrollEdgeFade;
     private readonly WindowBoundsAnimator _windowBoundsAnimator;
     private readonly LaunchExperienceView _launchExperience;
+    private readonly PlaybackLaunchCurtain _launchCurtain = new();
+    private (uint Width, uint Height)? _pendingVideoDimensions;
     private Storyboard? _playerOverlayStoryboard;
     private bool _dismissingPlayer;
     private readonly global::Windows.UI.ViewManagement.UISettings _uiSettings = new();
@@ -73,6 +76,15 @@ public sealed partial class MainWindow : Window
         Grid.SetRowSpan(_launchExperience, 2);
         Root.Children.Add(_launchExperience);
         _launchExperience.Begin(ShouldShowLaunchExperience(), LaunchAnimationsEnabled());
+        WindowRoot.Children.Add(_launchCurtain);
+        _launchCurtain.PlayerHostRevealRequested += (_, _) => RevealPlayerHostAfterLaunchCurtain();
+        _launchCurtain.Dismissed += (_, _) => OnLaunchCurtainDismissed();
+        _launchCurtain.CancelRequested += (_, _) =>
+        {
+            if (_closing) return;
+            _player?.CancelPreparation();
+            DismissPlayer(refresh: true);
+        };
         InitializeBrowserParity();
         Title = App.DemoMode ? "OcPlayer · WinUI Demo" : "OcPlayer";
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Branding", "OcPlayer.ico"));
@@ -121,6 +133,7 @@ public sealed partial class MainWindow : Window
             StopPlayerOverlayTransition();
             _windowBoundsAnimator.Dispose();
             _launchExperience.Dispose();
+            _launchCurtain.Dispose();
             if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) _uiSettings.AnimationsEnabledChanged -= AnimationsEnabledChanged;
             _ambient.Dispose();
             _transitions.Dispose();
@@ -393,16 +406,19 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void Play(DemoMedia media)
+    private void Play(DemoMedia media) => Play(media, null);
+
+    private async void Play(DemoMedia media, PlaybackLaunchOrigin? launchOrigin)
     {
         if (media.IsSelectedUncollected(_model.SelectedEpisode)) return;
         if (!App.DemoMode && App.Core is null) { Notify(App.CoreError ?? "播放核心不可用。"); return; }
+        var startedAt = Stopwatch.GetTimestamp();
         var episodeNumber = _model.SelectedEpisode;
-        if (!App.DemoMode && media.FileSourceId is not null) { await PrepareFilePlayback(media, episodeNumber); return; }
+        if (!App.DemoMode && media.FileSourceId is not null) { await PrepareFilePlayback(media, episodeNumber, launchOrigin: launchOrigin, launchTimestamp: startedAt); return; }
         PlaybackSource? source = null;
         if (!App.DemoMode && media.SourceUri is null && App.Core?.Server is { } server)
         {
-            await PrepareServerPlayback(media, episodeNumber, server); return;
+            await PrepareServerPlayback(media, episodeNumber, server, launchOrigin: launchOrigin, launchTimestamp: startedAt); return;
         }
         else if (!App.DemoMode && media.SourceUri is null) { Notify("此条目没有可播放的片源。"); return; }
         if (media.Kind == "series" && media.Episodes?.FirstOrDefault(x => x.Number == episodeNumber) is { } selected)
@@ -413,10 +429,10 @@ public sealed partial class MainWindow : Window
                 DurationSeconds = selected.DurationSeconds > 0 ? selected.DurationSeconds : media.DurationSeconds };
         }
         if (_closing) return;
-        PresentPlayer(media, source);
+        PresentPlayer(media, source, launchOrigin, startedAt);
     }
 
-    private void PresentPlayer(DemoMedia media, PlaybackSource? source = null)
+    private void PresentPlayer(DemoMedia media, PlaybackSource? source = null, PlaybackLaunchOrigin? launchOrigin = null, long? launchTimestamp = null)
     {
         _launchExperience.FinishImmediately();
         _afterPlayback?.Cancel();
@@ -425,6 +441,7 @@ public sealed partial class MainWindow : Window
         _playingMedia = media; _playingEpisode = media.EpisodeNumber ?? _model.SelectedEpisode; _playingSource = source;
         if (_player is not null) { _player.SetMedia(media, source); return; }
         StopPlayerOverlayTransition();
+        _pendingVideoDimensions = null;
         if (_boundsBeforePlayback is null)
         {
             if (_windowBoundsAnimator.IsRestoring && _windowBoundsAnimator.TargetBounds is { } pendingRestore)
@@ -436,24 +453,86 @@ public sealed partial class MainWindow : Window
         _windowBoundsAnimator.Cancel(notifyFinished: false);
         _focusBeforePlayback ??= Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(Root.XamlRoot) as Control;
         _presenterBeforePlayback ??= AppWindow.Presenter;
-        _player = new PlayerView(this, media, source);
+        var animationsEnabled = _uiSettings.AnimationsEnabled;
+        var effectiveOrigin = launchOrigin ?? PlaybackLaunchOrigin.Dark;
+        var useLaunchCurtain = animationsEnabled
+            && Root.Visibility == Visibility.Visible
+            && (effectiveOrigin.IsCardZoom || (!App.DemoMode && effectiveOrigin.HasArtwork));
+        _player = new PlayerView(this, media, source, deferLoadingCurtain: useLaunchCurtain);
         _player.CloseRequested += Player_CloseRequested;
         _player.PlaybackEnded += Player_PlaybackEnded;
         _player.RetryRequested += Player_RetryRequested;
         _player.PlaybackFailed += Player_PlaybackFailed;
         _player.VideoDimensionsAvailable += Player_VideoDimensionsAvailable;
+        _player.FirstFrameReady += Player_FirstFrameReady;
+        _player.PreparationFailed += Player_PreparationFailed;
         PlayerHost.Children.Add(_player);
-        PlayerHost.IsHitTestVisible = true;
         PlayerHost.Visibility = Visibility.Visible;
-        WindowRoot.Background = new SolidColorBrush(Microsoft.UI.Colors.Black);
         WindowRoot.RequestedTheme = ElementTheme.Dark;
-        // Retain the actual page tree: selection and scroll position survive playback.
-        StartPlayerEnterTransition();
+        if (useLaunchCurtain)
+        {
+            PlayerHost.Opacity = 0;
+            PlayerHost.IsHitTestVisible = false;
+            Root.IsHitTestVisible = false;
+            _launchCurtain.Begin(
+                media.Title,
+                effectiveOrigin,
+                animationsEnabled,
+                launchTimestamp ?? Stopwatch.GetTimestamp(),
+                WindowRoot.ActualWidth,
+                WindowRoot.ActualHeight);
+            if (App.DemoMode) _launchCurtain.MarkPlaybackReady();
+        }
+        else
+        {
+            PlayerHost.IsHitTestVisible = true;
+            WindowRoot.Background = new SolidColorBrush(Microsoft.UI.Colors.Black);
+            // Retain the actual page tree: selection and scroll position survive playback.
+            StartPlayerEnterTransition();
+        }
         _lastTitleBarRegions = null;
         SetTitleBar(_player.DragRegion);
         SetCaptionTheme();
         UpdateAmbientActivity();
         _coreEvents.Stop();
+    }
+
+    private void RevealPlayerHostAfterLaunchCurtain()
+    {
+        if (_closing || _player is null) return;
+        WindowRoot.Background = new SolidColorBrush(Microsoft.UI.Colors.Black);
+        PlayerHost.Opacity = 1;
+        PlayerHost.IsHitTestVisible = true;
+        Root.Visibility = Visibility.Collapsed;
+        Root.IsHitTestVisible = true;
+    }
+
+    private void OnLaunchCurtainDismissed()
+    {
+        if (_closing || _player is null) return;
+        _player.Focus(FocusState.Programmatic);
+        if (_pendingVideoDimensions is { } dimensions)
+        {
+            _pendingVideoDimensions = null;
+            Player_VideoDimensionsAvailable(dimensions.Width, dimensions.Height);
+        }
+    }
+
+    private void Player_FirstFrameReady(object? sender, EventArgs args)
+    {
+        if (!ReferenceEquals(sender, _player)) return;
+        _launchCurtain.MarkPlaybackReady();
+    }
+
+    private void Player_PreparationFailed(object? sender, EventArgs args)
+    {
+        if (!ReferenceEquals(sender, _player)) return;
+        _pendingVideoDimensions = null;
+        if (_launchCurtain.IsActive)
+        {
+            _launchCurtain.DismissImmediately(revealPlayerHost: true);
+            _player?.Focus(FocusState.Programmatic);
+        }
     }
 
     private void Player_CloseRequested(object? sender, EventArgs args) => RequestDismissPlayer();
@@ -513,6 +592,9 @@ public sealed partial class MainWindow : Window
         if (!refresh) _afterPlayback?.Cancel();
         _playPrepare?.Cancel(); _playPrepare?.Dispose(); _playPrepare = null;
         if (_player is not { } player) return;
+        var playerWasVisible = PlayerHost.Opacity > 0.01 && Root.Visibility != Visibility.Visible;
+        _pendingVideoDimensions = null;
+        _launchCurtain.DismissImmediately();
         StopPlayerOverlayTransition();
         _windowBoundsAnimator.Cancel(notifyFinished: false);
         player.CloseRequested -= Player_CloseRequested;
@@ -520,6 +602,8 @@ public sealed partial class MainWindow : Window
         player.RetryRequested -= Player_RetryRequested;
         player.PlaybackFailed -= Player_PlaybackFailed;
         player.VideoDimensionsAvailable -= Player_VideoDimensionsAvailable;
+        player.FirstFrameReady -= Player_FirstFrameReady;
+        player.PreparationFailed -= Player_PreparationFailed;
         // Detach the swap chain and finish progress reporting before removing its XAML surface.
         try { player.Dispose(); }
         catch (Exception ex) { Notify("停止播放时发生错误：" + ex.Message); }
@@ -578,7 +662,7 @@ public sealed partial class MainWindow : Window
             _lastTitleBarRegions = null;
             SetTitleBar(TitleBar);
             SetCaptionTheme();
-            StartPlayerExitTransition(animateRestore);
+            StartPlayerExitTransition(animateRestore && playerWasVisible);
             Root.UpdateLayout();
             UpdateTitleBarRegions();
             focusBefore?.Focus(FocusState.Programmatic);

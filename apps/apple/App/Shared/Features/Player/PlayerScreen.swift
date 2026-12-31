@@ -420,8 +420,17 @@ struct PlayerScreen: View {
         }
         #if os(macOS)
         .onChange(of: controller.state.videoParams) { _, params in
-            // 视频参数到达 / 换片 → 窗口贴合视频比例（重复同规格不抖动，见 Fitter）
+            // 视频参数到达 / 换片 → 窗口贴合视频比例（重复同规格不抖动，见 Fitter）。
+            // 卡片原位放大期间推迟贴合，等幕布撤除后再平滑调窗，避免展开中途窗口几何突变。
             if let params {
+                let deferForCardZoom = app.playbackPreparation != nil && app.playbackLaunchOrigin?.isCardZoom == true
+                if !deferForCardZoom {
+                    PlayerWindowFitter.fit(videoWidth: params.width, videoHeight: params.height)
+                }
+            }
+        }
+        .onChange(of: app.playbackPreparation) { oldValue, newValue in
+            if oldValue != nil, newValue == nil, let params = controller.state.videoParams {
                 PlayerWindowFitter.fit(videoWidth: params.width, videoHeight: params.height)
             }
         }

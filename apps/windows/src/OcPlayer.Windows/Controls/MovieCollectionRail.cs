@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using OcPlayer.Windows.Preview;
+using OcPlayer.Windows.Services;
 using static OcPlayer.Windows.Controls.DemoUi;
 using Windows.UI;
 
@@ -16,7 +17,11 @@ namespace OcPlayer.Windows.Controls;
 /// </summary>
 internal sealed class MovieCollectionRail : StackPanel
 {
-    public MovieCollectionRail(DemoMedia media, bool expanded, Action<DemoMedia> open, Action<DemoMedia> play,
+    private Border? _selectedFrame;
+    private Image? _selectedImage;
+    private string? _selectedArtworkPath;
+
+    public MovieCollectionRail(DemoMedia media, bool expanded, Action<DemoMedia> open, Action<DemoMedia, PlaybackLaunchOrigin?> play,
         bool allowUncollectedSelection = false)
     {
         Spacing = expanded ? 12 : 8;
@@ -40,24 +45,41 @@ internal sealed class MovieCollectionRail : StackPanel
             var isSelected = local is not null
                 ? !media.IsUncollected && local.Id == media.Id
                 : media.Id == DemoMedia.UncollectedTmdbMoviePrefix + entry.TmdbId;
-            var card = BuildCard(entry, local, isSelected, expanded, allowUncollectedSelection, open, play, media);
+            var card = BuildCard(entry, local, isSelected, expanded, allowUncollectedSelection, open, play, media, out var selectedAnchor);
             cards.Children.Add(card);
-            if (isSelected) current = card;
+            if (isSelected)
+            {
+                current = card;
+                (_selectedFrame, _selectedImage, _selectedArtworkPath) = selectedAnchor;
+            }
         }
         var rail = new HorizontalMediaRail(cards, "同系列电影");
         Children.Add(rail);
         if (current is not null) Loaded += (_, _) => rail.Reveal(current);
     }
 
+    internal PlaybackLaunchOrigin? CaptureSelectedLaunchOrigin() =>
+        _selectedFrame is not null
+            ? PlaybackLaunchCapture.FromElement(_selectedFrame, 8, _selectedArtworkPath, _selectedImage?.Source)
+            : null;
+
     private static FrameworkElement BuildCard(DemoMovieCollectionEntry entry, DemoMedia? local, bool selected,
-        bool expanded, bool allowUncollectedSelection, Action<DemoMedia> open, Action<DemoMedia> play, DemoMedia owner)
+        bool expanded, bool allowUncollectedSelection, Action<DemoMedia> open, Action<DemoMedia, PlaybackLaunchOrigin?> play,
+        DemoMedia owner, out (Border Frame, Image? Artwork, string ArtworkPath) anchor)
     {
         var width = expanded ? 210d : 160d;
         var stack = Stack(6);
         stack.Width = width;
         var picture = new Grid();
+        Image? thumbnail = null;
         if (entry.Artwork.Length > 0)
-            picture.Children.Add(Image(entry.Artwork, decodePixelWidth: (int)Math.Ceiling(width * 2)));
+        {
+            thumbnail = Image(entry.Artwork, decodePixelWidth: (int)Math.Ceiling(width * 2));
+            picture.Children.Add(thumbnail);
+        }
+        var artworkPath = !string.IsNullOrWhiteSpace(entry.Artwork)
+            ? entry.Artwork
+            : !string.IsNullOrWhiteSpace(local?.StillPath) ? local.StillPath : local?.Backdrop ?? "";
 
         if (local is null)
         {
@@ -105,6 +127,7 @@ internal sealed class MovieCollectionRail : StackPanel
             BorderThickness = new Thickness(selected ? 2 : 0),
             Child = picture
         };
+        anchor = (frame, thumbnail, artworkPath);
         var button = new Button
         {
             Content = frame, Padding = new Thickness(0), BorderThickness = new Thickness(0),
@@ -120,7 +143,11 @@ internal sealed class MovieCollectionRail : StackPanel
         if (local is not null)
         {
             button.Click += (_, _) => { if (!selected) open(local); };
-            button.DoubleTapped += (_, args) => { play(local); args.Handled = true; };
+            button.DoubleTapped += (_, args) =>
+            {
+                play(local, PlaybackLaunchCapture.FromElement(frame, 8, artworkPath, thumbnail?.Source));
+                args.Handled = true;
+            };
             HoverScaleEffect.Attach(button);
         }
         else if (canOpenUncollected)

@@ -81,11 +81,14 @@ struct EpisodeSelectCard: View {
     /// 已解析好的剧照取图目标（服务端 / TMDB 的 still_path，由调用方按策略定）。
     let thumbTarget: (url: URL?, authHeader: String?)
     let isSelected: Bool
+    var anchorRegistry: SelectedLaunchAnchorRegistry? = nil
+    var anchorSlotKey: String? = nil
     var onSelect: () -> Void
-    var onPlay: (() -> Void)? = nil
+    var onPlay: ((PlaybackLaunchOrigin) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
+    @State private var thumbRectBox = LaunchRectBox()
 
     private var cardWidth: CGFloat { Metrics.episodeCardWidth }
     private var thumbHeight: CGFloat { Metrics.episodeThumbHeight }
@@ -122,6 +125,14 @@ struct EpisodeSelectCard: View {
                 }
                 .frame(width: cardWidth, height: thumbHeight)
                 .clipShape(.rect(cornerRadius: Metrics.episodeCardRadius))
+                .capturePlaybackLaunchRect(into: thumbRectBox) { rect in
+                    syncSelectedAnchor(rect: rect)
+                }
+                .onChange(of: isSelected) { _, selected in
+                    if selected {
+                        syncSelectedAnchor(rect: thumbRectBox.rect)
+                    }
+                }
                 .overlay {
                     RoundedRectangle(cornerRadius: Metrics.episodeCardRadius)
                         .strokeBorder(
@@ -159,7 +170,7 @@ struct EpisodeSelectCard: View {
         .help(displayOverview ?? "")
         .simultaneousGesture(
             TapGesture(count: 2).onEnded {
-                onPlay?()
+                onPlay?(currentLaunchOrigin())
             }
         )
         .onHover { hovering = $0 }
@@ -193,6 +204,27 @@ struct EpisodeSelectCard: View {
         }
         guard let runtime = episode.runtimeSeconds, runtime > 0 else { return 0 }
         return min(max(state.positionSeconds / runtime, 0), 1)
+    }
+
+    private func currentLaunchOrigin() -> PlaybackLaunchOrigin {
+        .card(
+            rect: thumbRectBox.rect,
+            cornerRadius: Metrics.episodeCardRadius,
+            artwork: thumbTarget,
+            maxPixelSize: 400
+        )
+    }
+
+    private func syncSelectedAnchor(rect: CGRect) {
+        guard isSelected, let anchorRegistry, let anchorSlotKey else { return }
+        anchorRegistry.update(
+            slotKey: anchorSlotKey,
+            itemID: episode.id,
+            rect: rect,
+            cornerRadius: Metrics.episodeCardRadius,
+            artwork: thumbTarget,
+            maxPixelSize: 400
+        )
     }
 
     private var accessibilityLabelText: String {
@@ -538,10 +570,11 @@ struct EpisodeChunkBar: View {
 struct DetailChapterCard: View {
     let chapter: DetailChapter
     let thumbTarget: (url: URL?, authHeader: String?)
-    let onPlay: () -> Void
+    let onPlay: (PlaybackLaunchOrigin) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
+    @State private var thumbRectBox = LaunchRectBox()
 
     private var cardWidth: CGFloat { Metrics.episodeCardWidth }
     private var thumbHeight: CGFloat { Metrics.episodeThumbHeight }
@@ -551,7 +584,15 @@ struct DetailChapterCard: View {
     }
 
     var body: some View {
-        Button(action: onPlay) {
+        Button {
+            let origin = PlaybackLaunchOrigin.card(
+                rect: thumbRectBox.rect,
+                cornerRadius: Metrics.episodeCardRadius,
+                artwork: thumbTarget,
+                maxPixelSize: 400
+            )
+            onPlay(origin)
+        } label: {
             ZStack(alignment: .bottomLeading) {
                 RemoteImage(url: thumbTarget.url, authHeader: thumbTarget.authHeader,
                             maxPixelSize: 400)
@@ -579,6 +620,7 @@ struct DetailChapterCard: View {
             }
             .frame(width: cardWidth, height: thumbHeight)
             .clipShape(.rect(cornerRadius: Metrics.episodeCardRadius))
+            .capturePlaybackLaunchRect(into: thumbRectBox)
             .overlay(alignment: .bottomTrailing) {
                 Image(systemName: "play.fill")
                     .font(.system(size: 11, weight: .semibold))
