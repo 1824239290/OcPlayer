@@ -46,38 +46,26 @@ jobs:
         id: rust
         with:
           targets: x86_64-pc-windows-msvc
-      - name: Prepare native tools
+      - name: Prepare packaging tools
         run: |
-          choco install make nasm --no-progress -y
-          if ($LASTEXITCODE -ne 0) { throw 'Native tool installation failed' }
           if (!(Get-Command 'ISCC.exe' -ErrorAction SilentlyContinue) -and !(Test-Path -LiteralPath "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and !(Test-Path -LiteralPath "$env:ProgramFiles\Inno Setup 6\ISCC.exe")) {
             choco install innosetup --no-progress -y
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
           }
-          Import-Module "$env:ChocolateyInstall/helpers/chocolateyProfile.psm1"
-          Update-SessionEnvironment
-          $clang = 'C:\Program Files\LLVM\bin'
-          if (!(Test-Path -LiteralPath "$clang\libclang.dll")) { throw 'LLVM libclang.dll is required' }
-          "$clang" >> $env:GITHUB_PATH
-          "LIBCLANG_PATH=$clang" >> $env:GITHUB_ENV
-          if (Test-Path -LiteralPath 'C:\Program Files\NASM') { 'C:\Program Files\NASM' >> $env:GITHUB_PATH }
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
           arch: x64
-      - name: Check out and verify pinned liberika
-        run: ./scripts/prepare-kernel.ps1 -PrepareOnly
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             core/target
             apps/windows/artifacts/core-target
-            apps/windows/artifacts/kernel-target
-            apps/windows/artifacts/liberika-v0.3.9+win-hdr.1/third_party
-          key: monorepo-windows-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock', 'apps/windows/Config/Kernel.version.json', 'apps/windows/Scripts/patches/*.patch') }}
-      - name: Build pinned liberika dependencies
+            apps/windows/artifacts/liberika-v0.4.0/downloads
+          key: monorepo-windows-native-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock', 'apps/windows/Config/Kernel.version.json') }}
+      - name: Fetch and verify pinned liberika prebuilt bundle
         run: ./scripts/prepare-kernel.ps1
       - name: Build native Core and WinUI app
-        run: ./scripts/build-windows.ps1 -Configuration Release -LibClangPath $env:LIBCLANG_PATH
+        run: ./scripts/build-windows.ps1 -Configuration Release
       - name: Run isolated Windows storage, server and file library integration
         run: |
           dotnet run --project apps/windows/tests/OcPlayer.Integration -c Release -p:Platform=x64 -- --storage-only artifacts/verification/windows-storage

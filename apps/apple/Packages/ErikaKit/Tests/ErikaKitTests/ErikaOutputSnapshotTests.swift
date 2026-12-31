@@ -5,14 +5,14 @@ import Testing
 
 /// `ErikaOutputStatus` → `PlaybackOutputSnapshot` 的纯映射。
 ///
-/// 这块的价值全在「**别丢字段、别猜**」：内核承诺回退原因码只追加不重编号 0…8，
+/// 这块的价值全在「**别丢字段、别猜**」：内核承诺回退原因码只追加不重编号 0…11，
 /// 所以映射必须逐值对齐；超出范围（内核比 App 新）时回落 `.unknown` 而不是挑一个
 /// 最像的——猜错会让排查 HDR 问题时走错方向，比「未知」更坏。
 /// 纯函数、不实例化 presenter，所以无 GPU 的 CI 也能跑。
 @Suite("Erika 输出状态映射")
 struct ErikaOutputSnapshotTests {
 
-    @Test("回退原因码 0…8 逐个对齐内核枚举")
+    @Test("回退原因码 0…11 逐个对齐内核枚举")
     func mapsEveryFallbackReason() throws {
         let pairs: [(ErikaOutputFallbackReason, PlaybackOutputSnapshot.FallbackReason)] = [
             (ErikaOutputFallbackReason_None, .none),
@@ -27,6 +27,12 @@ struct ErikaOutputSnapshotTests {
              .scrgbDataSpaceVerificationFailed),
             (ErikaOutputFallbackReason_SurfaceConfigureFailed, .surfaceConfigureFailed),
             (ErikaOutputFallbackReason_LegacyAppleEdrUnsupported, .legacyAppleEdrUnsupported),
+            (ErikaOutputFallbackReason_Hdr10SurfaceFormatUnavailable,
+             .hdr10SurfaceFormatUnavailable),
+            (ErikaOutputFallbackReason_Bt2020PqDataSpaceVerificationFailed,
+             .bt2020PqDataSpaceVerificationFailed),
+            (ErikaOutputFallbackReason_Hdr10OpaqueSurfaceRequired,
+             .hdr10OpaqueSurfaceRequired),
         ]
         for (raw, expected) in pairs {
             #expect(
@@ -38,7 +44,7 @@ struct ErikaOutputSnapshotTests {
 
     @Test("不认识的回退码回落 unknown，不挑一个最像的")
     func unknownFallbackReasonIsNotGuessed() {
-        #expect(PlaybackOutputSnapshot.FallbackReason(9) == .unknown)
+        #expect(PlaybackOutputSnapshot.FallbackReason(12) == .unknown)
         #expect(PlaybackOutputSnapshot.FallbackReason(99) == .unknown)
         #expect(PlaybackOutputSnapshot.FallbackReason(-1) == .unknown)
     }

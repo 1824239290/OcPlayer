@@ -88,7 +88,7 @@ public final class ErikaPresenter {
                 http_read_ahead_bytes: source.readAheadBytes ?? 0,
                 http_back_buffer_bytes: source.backBufferBytes ?? 0,
                 start_position_micros: 0,
-                reserved: 0
+                http_proxy: nil
             )
             try withUnsafePointer(to: &options) { optionsPtr in
                 try ErikaError.check(

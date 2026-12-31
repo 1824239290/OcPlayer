@@ -22,9 +22,9 @@ extension PlaybackOutputSnapshot.SurfaceFormat {
 }
 
 extension PlaybackOutputSnapshot.FallbackReason {
-    /// `ErikaOutputFallbackReason`（0…8）→ 中立枚举。
+    /// `ErikaOutputFallbackReason`（0…11）→ 中立枚举。
     ///
-    /// 内核承诺 **只追加、不重编号 0…8**，所以这里可以按值硬映射；超出范围
+    /// 内核承诺 **只追加、不重编号 0…11**，所以这里可以按值硬映射；超出范围
     /// （内核比 App 新）一律 `.unknown`——把不认识的码猜成某个具体原因，
     /// 会让排查走错方向，比「未知」更坏。
     init(_ raw: Int32) {
@@ -46,6 +46,12 @@ extension PlaybackOutputSnapshot.FallbackReason {
             self = .surfaceConfigureFailed
         case Int32(ErikaOutputFallbackReason_LegacyAppleEdrUnsupported.rawValue):
             self = .legacyAppleEdrUnsupported
+        case Int32(ErikaOutputFallbackReason_Hdr10SurfaceFormatUnavailable.rawValue):
+            self = .hdr10SurfaceFormatUnavailable
+        case Int32(ErikaOutputFallbackReason_Bt2020PqDataSpaceVerificationFailed.rawValue):
+            self = .bt2020PqDataSpaceVerificationFailed
+        case Int32(ErikaOutputFallbackReason_Hdr10OpaqueSurfaceRequired.rawValue):
+            self = .hdr10OpaqueSurfaceRequired
         default: self = .unknown
         }
     }

@@ -146,7 +146,7 @@ public struct PlaybackOutputSnapshot: Sendable, Hashable {
     /// 请求的输出模式没能生效时的**稳定**原因码。
     ///
     /// rawValue 与内核的 `ErikaOutputFallbackReason` 一一对应（内核承诺只追加、
-    /// 不重编号 0…8），所以日志与诊断包里可以直接按字符串比对。
+    /// 不重编号 0…11），所以日志与诊断包里可以直接按字符串比对。
     public enum FallbackReason: String, Sendable, Hashable, CaseIterable {
         case none
         case displayHdrUnsupported = "display_hdr_unsupported"
@@ -157,6 +157,9 @@ public struct PlaybackOutputSnapshot: Sendable, Hashable {
         case scrgbDataSpaceVerificationFailed = "scrgb_dataspace_verification_failed"
         case surfaceConfigureFailed = "surface_configure_failed"
         case legacyAppleEdrUnsupported = "legacy_apple_edr_unsupported"
+        case hdr10SurfaceFormatUnavailable = "hdr10_surface_format_unavailable"
+        case bt2020PqDataSpaceVerificationFailed = "bt2020_pq_dataspace_verification_failed"
+        case hdr10OpaqueSurfaceRequired = "hdr10_opaque_surface_required"
         /// 内核报了一个本版本不认识的码（内核比 App 新）。**不猜语义**——
         /// 猜错会把「未知」显示成确切原因，比不显示更坏。
         ///

@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### 改动
+
+- **升级双端 liberika 内核至上游 v0.4.0，Windows 切为官方无补丁预编译内核**（2026-12-31）。Apple 与 Windows 统一钉到上游 `AimesSoft/liberika` 的 `v0.4.0`（commit `d943c8ee`），Windows 原先经自有 fork `1824239290/Erika` `v0.3.9+win-hdr.1` 承载的 D3D11 HDR10 显示器判定修复（`AimesSoft/liberika#315`）已合入上游。
+  - **Apple 端**：`Config/Erika.version` 升至 `v0.4.0`，新增 `Scripts/erika-v0.4.0.sha256` 固定 iOS 与 macOS arm64 / x64 / universal 四个上游归档 SHA-256，同步官方 `erika.h` 与 `ErikaVersion.swift`；适配 `ErikaOpenOptions` 原保留槽改为 `http_proxy`（传 `nil` 维持默认系统代理语义，布局仍 48 字节），并补齐 `ErikaOutputFallbackReason` 新增的 3 个 HDR10 回退码（9…11）映射与 HUD 文案。
+  - **Windows 端**：`Config/Kernel.version.json` 切回上游 `AimesSoft/liberika` `v0.4.0` 并固定 x64 / ARM64 官方预编译压缩包 SHA-256；`prepare-kernel.ps1`、`build-windows.ps1`、`generate-license-catalog.ps1` 与 `windows-build.yml` 改为直接下载校验官方无补丁 `erika-capi-windows-*.zip`（不再维护 Windows 内核源码补丁或从源码编译 FFmpeg/libass），同步更新开源许可目录与播放信息面板的 3 个新 HDR10 回退码文案。
+
 ## [0.5.0-preview.3] · 2026-12-30 · 应用内更新、未入库详情与缓存、性能及恢复体验升级
 
 ### 改动

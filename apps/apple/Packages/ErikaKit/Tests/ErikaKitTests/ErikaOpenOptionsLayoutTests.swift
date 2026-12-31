@@ -13,20 +13,20 @@ struct ErikaOpenOptionsLayoutTests {
     func layoutMatchesCHeader() {
         // C: { const ErikaHttpHeader *headers(8); uintptr_t header_count(8);
         //      uint64_t http_read_ahead_bytes(8); uint64_t http_back_buffer_bytes(8);
-        //      uint64_t start_position_micros(8); uint64_t reserved[1](8); }
+        //      uint64_t start_position_micros(8); const char *http_proxy(8); }
         // 总 48 字节、对齐 8。注意与旧头（reserved[3]）同尺寸：新字段吃的是
-        // reserved 槽位，read-ahead 偏移 16 不变，回退预算落在 24。
+        // reserved 槽位，read-ahead 偏移 16 不变，回退预算落在 24，http_proxy 落在 40。
         #expect(MemoryLayout<ErikaOpenOptions>.size == 48,
                 "size=\(MemoryLayout<ErikaOpenOptions>.size)")
         #expect(MemoryLayout<ErikaOpenOptions>.alignment == 8,
                 "alignment=\(MemoryLayout<ErikaOpenOptions>.alignment)")
         #expect(MemoryLayout<ErikaOpenOptions>.stride == 48)
 
-        // 成员偏移：headers 0、header_count 8、read-ahead 16、回退预算 24。
+        // 成员偏移：headers 0、header_count 8、read-ahead 16、回退预算 24、起播位置 32、http_proxy 40。
         var options = ErikaOpenOptions(
             headers: nil, header_count: 0,
             http_read_ahead_bytes: 0, http_back_buffer_bytes: 0,
-            start_position_micros: 0, reserved: 0
+            start_position_micros: 0, http_proxy: nil
         )
         withUnsafeBytes(of: &options) { bytes in
             func u64(at offset: Int) -> UInt64 {
@@ -35,7 +35,7 @@ struct ErikaOpenOptionsLayoutTests {
             #expect(u64(at: 16) == 0, "read-ahead 默认应为 0")
             #expect(u64(at: 24) == 0, "回退预算默认应为 0")
             #expect(u64(at: 32) == 0, "起播位置默认应为 0")
-            #expect(u64(at: 40) == 0, "保留字段默认应为 0")
+            #expect(u64(at: 40) == 0, "http_proxy 默认应为 NULL")
         }
         options.http_read_ahead_bytes = 16 * 1024 * 1024
         options.http_back_buffer_bytes = 32 * 1024 * 1024

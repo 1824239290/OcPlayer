@@ -1,6 +1,8 @@
 {
-  "repository": "https://github.com/1824239290/Erika.git",
-  "tag": "v0.3.9+win-hdr.1",
-  "version": "0.3.9+win-hdr.1",
-  "commit": "e73eaac1df482a93428200709741235a189d2d4c"
+  "repository": "https://github.com/AimesSoft/liberika.git",
+  "tag": "v0.4.0",
+  "version": "0.4.0",
+  "commit": "d943c8eef9fdf636f48e9db7260e488f768c9238",
+  "windowsX64ReleaseSha256": "ac284d3425ec59cd35c66f28c0672583c71ea30a469b5f48b959cb8869adf122",
+  "windowsArm64ReleaseSha256": "0038af81c8bce42ef38b8942d28c7857aab80372ed7b777594967307f34f3589"
 }
