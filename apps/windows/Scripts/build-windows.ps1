@@ -18,6 +18,13 @@ function Invoke-Checked([string]$Executable, [string[]]$Arguments) {
     & $Executable @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Executable failed ($LASTEXITCODE)." }
 }
+function Read-ManifestField([string]$ManifestPath, [string]$Key) {
+    if (!(Test-Path -LiteralPath $ManifestPath)) { return $null }
+    foreach ($line in [IO.File]::ReadAllLines($ManifestPath)) {
+        if ($line -match ("^\s*" + [regex]::Escape($Key) + ":\s*(\S+)\s*$")) { return $Matches[1] }
+    }
+    return $null
+}
 function Resolve-DotNet10Exe {
     $appsParent = Split-Path -Parent $workspace
     $repoRoot = if ($appsParent) { Split-Path -Parent $appsParent } else { $null }
@@ -46,20 +53,36 @@ if (!$SkipNative) {
     $pin = Get-Content -LiteralPath (Join-Path $workspace 'Config\Kernel.version.json') -Raw | ConvertFrom-Json
     if (!$KernelRoot) { throw "Pass -KernelRoot for liberika $($pin.tag) prepared with Scripts/prepare-kernel.ps1 (see docs/core-integration.md)." }
     $kernelSource = (Resolve-Path -LiteralPath $KernelRoot).Path
-    $kernelCommit = (& git -C $kernelSource rev-parse HEAD).Trim()
-    if ($kernelCommit -ne $pin.commit) { throw "Expected liberika $($pin.tag) at $($pin.commit). Run Scripts/prepare-kernel.ps1." }
-    $kernelPatchRelative = "Scripts/patches/liberika-$($pin.tag)-windows.patch"
-    $kernelPatch = Join-Path $PSScriptRoot "patches\liberika-$($pin.tag)-windows.patch"
-    $savedErrorActionPreference = $ErrorActionPreference
-    try {
-        $ErrorActionPreference = 'Continue'
-        & git -C $kernelSource apply --reverse --check $kernelPatch 2>$null
-        $kernelPatchApplied = $LASTEXITCODE -eq 0
-    } finally { $ErrorActionPreference = $savedErrorActionPreference }
-    if (!$kernelPatchApplied) {
-        Invoke-Checked git @('-C', $kernelSource, 'apply', '--check', $kernelPatch)
-        Invoke-Checked git @('-C', $kernelSource, 'apply', $kernelPatch)
+    $package = if ($Platform -eq 'ARM64') { 'erika-capi-windows-arm64' } else { 'erika-capi-windows-x64' }
+    $expectedSha256 = if ($Platform -eq 'ARM64') { [string]$pin.windowsArm64ReleaseSha256 } else { [string]$pin.windowsX64ReleaseSha256 }
+    if ([string]::IsNullOrWhiteSpace($expectedSha256)) {
+        throw "Missing pinned SHA-256 for $package in Config/Kernel.version.json."
     }
+    $expectedSha256 = $expectedSha256.Trim().ToLowerInvariant()
+    $bundleDir = if (Test-Path -LiteralPath (Join-Path $kernelSource "$package\MANIFEST.txt")) {
+        Join-Path $kernelSource $package
+    } elseif (Test-Path -LiteralPath (Join-Path $kernelSource 'MANIFEST.txt')) {
+        $kernelSource
+    } else {
+        throw "Prepared liberika $($pin.tag) bundle missing under $kernelSource. Run Scripts/prepare-kernel.ps1."
+    }
+    $manifestPath = Join-Path $bundleDir 'MANIFEST.txt'
+    $bundleName = Read-ManifestField $manifestPath 'bundle'
+    $kernelRef = Read-ManifestField $manifestPath 'ref'
+    $kernelCommit = Read-ManifestField $manifestPath 'commit'
+    if ($bundleName -ne $package -or $kernelRef -ne $pin.tag -or $kernelCommit -ne $pin.commit) {
+        throw "Expected liberika $package $($pin.tag) at $($pin.commit), got $bundleName $kernelRef at $kernelCommit. Run Scripts/prepare-kernel.ps1."
+    }
+    $cachedZip = Join-Path $kernelSource "downloads\$package-$($pin.tag).zip"
+    if (Test-Path -LiteralPath $cachedZip) {
+        $actualZipSha = (Get-FileHash -LiteralPath $cachedZip -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualZipSha -ne $expectedSha256) {
+            throw "Cached $package.zip SHA-256 mismatch: expected $expectedSha256, got $actualZipSha."
+        }
+    }
+    $prebuiltDll = Join-Path $bundleDir 'lib\erika_capi.dll'
+    if (!(Test-Path -LiteralPath $prebuiltDll)) { throw "Missing prebuilt erika_capi.dll in $bundleDir." }
+
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
     if (!$installation) { throw 'Visual Studio C++ Build Tools are required.' }
@@ -80,48 +103,25 @@ if (!$SkipNative) {
     if ($Configuration -eq 'Release') { $cargoOptions += '--release' }
     $coreTarget = Join-Path $workspace 'artifacts\core-target'
     Invoke-Checked cargo (@('build', '--manifest-path', "$coreSource\Cargo.toml", '--target-dir', $coreTarget, '-p', 'ocp-ffi') + $cargoOptions)
-    if (!$LibClangPath -or !(Test-Path -LiteralPath (Join-Path $LibClangPath 'libclang.dll'))) { throw 'Pass -LibClangPath containing libclang.dll.' }
-    $env:LIBCLANG_PATH = (Resolve-Path -LiteralPath $LibClangPath).Path
-    $env:PATH = $env:LIBCLANG_PATH + ';' + $env:PATH
-    $env:ERIKA_NATIVE_TARGET = $target
-    $env:ERIKA_NATIVE_PROFILE = 'lgpl'
-    $kernelTarget = Join-Path $workspace 'artifacts\kernel-target'
-    $savedCargoHome = $env:CARGO_HOME
-    $savedBindgenArgs = $env:BINDGEN_EXTRA_CLANG_ARGS
-    try {
-        if ($KernelCargoHome) { $env:CARGO_HOME = (Resolve-Path -LiteralPath $KernelCargoHome).Path }
-        # MSVC STL headers can require a newer Clang than the libclang installed on CI or dev machines;
-        # bindgen only parses headers while MSVC cl.exe still compiles the C/C++ sources.
-        $stlMismatchArg = '-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH'
-        if ([string]::IsNullOrWhiteSpace($env:BINDGEN_EXTRA_CLANG_ARGS)) {
-            $env:BINDGEN_EXTRA_CLANG_ARGS = $stlMismatchArg
-        } elseif ($env:BINDGEN_EXTRA_CLANG_ARGS -notmatch '(^|\s)-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH(=|\s|$)') {
-            $env:BINDGEN_EXTRA_CLANG_ARGS = "$($env:BINDGEN_EXTRA_CLANG_ARGS) $stlMismatchArg"
-        }
-        Invoke-Checked cargo (@('build', '--manifest-path', "$kernelSource\Cargo.toml", '--target-dir', $kernelTarget, '-p', 'erika_capi', '--no-default-features', '--features', 'libass,embedded-fallback-font,artcnn-r8f64') + $cargoOptions)
-    } finally {
-        $env:CARGO_HOME = $savedCargoHome
-        $env:BINDGEN_EXTRA_CLANG_ARGS = $savedBindgenArgs
-    }
+
     New-Item -ItemType Directory -Force -Path $nativeOutput | Out-Null
-    Copy-Item -LiteralPath "$coreTarget\$target\$profile\ocp_ffi.dll" -Destination $nativeOutput
-    Copy-Item -LiteralPath "$kernelTarget\$target\$profile\erika_capi.dll" -Destination $nativeOutput
+    Copy-Item -LiteralPath "$coreTarget\$target\$profile\ocp_ffi.dll" -Destination $nativeOutput -Force
+    Copy-Item -LiteralPath $prebuiltDll -Destination "$nativeOutput\erika_capi.dll" -Force
     [ordered]@{
         coreCommit = (& git -C $coreSource rev-parse HEAD).Trim()
-        kernelRoot = $kernelSource
+        kernelRoot = $bundleDir
         kernelRepository = $pin.repository
         kernelTag = $pin.tag
         kernelCommit = $kernelCommit
-        kernelFeatures = @('libass','embedded-fallback-font','artcnn-r8f64')
-        kernelVersion = ([regex]::Match([IO.File]::ReadAllText((Join-Path $kernelSource 'Cargo.toml')), '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"')).Groups[1].Value
+        kernelArchive = "$package.zip"
+        kernelArchiveSha256 = $expectedSha256
+        kernelFeatures = @('libass','wgpu','embedded-fallback-font','artcnn-r8f64')
+        kernelVersion = [string]$pin.version
         target = $target
         configuration = $Configuration
         coreSha256 = (Get-FileHash -LiteralPath "$nativeOutput\ocp_ffi.dll").Hash
         erikaSha256 = (Get-FileHash -LiteralPath "$nativeOutput\erika_capi.dll").Hash
-        kernelPatches = @([ordered]@{
-            path = $kernelPatchRelative
-            sha256 = (Get-FileHash -LiteralPath $kernelPatch).Hash
-        })
+        kernelPatches = @()
     } | ConvertTo-Json | Set-Content -LiteralPath "$nativeOutput\build-receipt.json" -Encoding utf8
     $metadataPath = Join-Path $workspace 'artifacts\core-license-metadata.json'
     $metadata = & cargo metadata --locked --manifest-path "$coreSource\Cargo.toml" --format-version 1 --filter-platform $target
@@ -129,7 +129,7 @@ if (!$SkipNative) {
     [IO.File]::WriteAllText($metadataPath, ($metadata -join "`n"))
     $nugetRoot = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }
     Invoke-Checked $dotnetExe @('restore', "$workspace\src\OcPlayer.Windows\OcPlayer.Windows.csproj", "-p:Platform=$Platform", "-p:OcpCoreRoot=$coreSource\")
-    & (Join-Path $PSScriptRoot 'generate-license-catalog.ps1') -Metadata $metadataPath -Kernel $kernelSource -Nuget $nugetRoot -Output "$workspace\src\OcPlayer.Windows\Services\OpenSourceCatalog.Generated.cs"
+    & (Join-Path $PSScriptRoot 'generate-license-catalog.ps1') -Metadata $metadataPath -Kernel $bundleDir -Nuget $nugetRoot -Output "$workspace\src\OcPlayer.Windows\Services\OpenSourceCatalog.Generated.cs"
 }
 if (!$SkipManaged) {
     Invoke-Checked $dotnetExe @('build', "$workspace\OcPlayer.sln", '-c', $Configuration, "-p:Platform=$Platform", "-p:OcpCoreRoot=$coreSource\", "-p:OcpNativeDirectory=$nativeOutput\")

@@ -235,7 +235,7 @@ public sealed partial class PlayerView
                 var fallback = output.GetProperty("fallbackReason").GetInt32();
                 var label = encoding switch { 0 => "SDR", 1 => "Apple EDR", 2 => "扩展线性", 3 => "HDR10 PQ", _ => "未知输出" };
                 label += " · " + (format switch { 0 => "8bit", 1 => "10bit", 2 => "16bit 浮点", _ => "未知格式" });
-                if (fallback > 0) label += "\n" + (fallback switch { 1 => "显示器不支持 HDR", 2 => "需要混合合成", 3 => "输出后端不支持", 4 => "16bit 浮点表面不可用", 5 => "系统色彩空间接口不可用", 6 => "scRGB 验证失败", 7 => "表面配置失败", 8 => "EDR 不受支持", _ => $"HDR 回退 {fallback}" });
+                if (fallback > 0) label += "\n" + (fallback switch { 1 => "显示器不支持 HDR", 2 => "需要混合合成", 3 => "输出后端不支持", 4 => "16bit 浮点表面不可用", 5 => "系统色彩空间接口不可用", 6 => "scRGB 验证失败", 7 => "表面配置失败", 8 => "EDR 不受支持", 9 => "HDR10 表面格式不可用", 10 => "BT.2020 PQ 色彩空间验证失败", 11 => "HDR10 需要不透明表面", _ => $"HDR 回退 {fallback}" });
                 SetInfo("output", label);
                 if (outputSession.DolbyVisionProfile > 0)
                     SetInfo("range", encoding == 0 ? "杜比视界（映射 SDR）" : encoding == 3 ? "杜比视界（HDR）" : "杜比视界");

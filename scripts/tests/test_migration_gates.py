@@ -33,18 +33,23 @@ class MigrationGateTests(unittest.TestCase):
         self.assertIn("needs: [source, build]", release)
         self.assertIn("uses: ./.github/workflows/windows-build.yml", release)
 
-    def test_pinned_kernel_checkout_precedes_dependency_cache_restore(self):
+    def test_pinned_kernel_prebuilt_bundle_is_cached_and_verified(self):
         workflow = (ROOT / ".github/workflows/windows-build.yml").read_text(encoding="utf-8")
-        checkout = workflow.index("run: ./scripts/prepare-kernel.ps1 -PrepareOnly")
         cache = workflow.index("      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830")
-        dependencies = workflow.index("run: ./scripts/prepare-kernel.ps1\n")
-        self.assertLess(checkout, cache)
-        self.assertLess(cache, dependencies)
+        prepare = workflow.index("run: ./scripts/prepare-kernel.ps1\n")
+        build = workflow.index("run: ./scripts/build-windows.ps1 -Configuration Release\n")
+        self.assertLess(cache, prepare)
+        self.assertLess(prepare, build)
         pin = json.loads((ROOT / "apps/windows/Config/Kernel.version.json").read_text(encoding="utf-8-sig"))
-        self.assertIn(f"apps/windows/artifacts/liberika-{pin['tag']}/third_party", workflow)
-        script = (ROOT / "apps/windows/Scripts/prepare-kernel.ps1").read_text(encoding="utf-8")
-        self.assertIn('if (Test-Path -LiteralPath $source) { throw "Choose a new kernel source directory: $source" }', script)
-        self.assertIn('if ((& git -C $source rev-parse HEAD).Trim() -ne $pin.commit)', script)
+        self.assertIn(f"apps/windows/artifacts/liberika-{pin['tag']}/downloads", workflow)
+        self.assertRegex(pin["windowsX64ReleaseSha256"], r"^[0-9a-f]{64}$")
+        self.assertRegex(pin["windowsArm64ReleaseSha256"], r"^[0-9a-f]{64}$")
+        prepare_script = (ROOT / "apps/windows/Scripts/prepare-kernel.ps1").read_text(encoding="utf-8")
+        self.assertIn("SHA-256 mismatch", prepare_script)
+        self.assertIn("(Read-ManifestField $manifest 'commit') -eq $pin.commit", prepare_script)
+        build_script = (ROOT / "apps/windows/Scripts/build-windows.ps1").read_text(encoding="utf-8")
+        self.assertIn("$kernelCommit -ne $pin.commit", build_script)
+        self.assertIn("kernelPatches = @()", build_script)
 
     def test_apple_migration_packages_do_not_publish(self):
         workflow = (ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")

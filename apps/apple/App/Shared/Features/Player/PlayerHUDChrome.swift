@@ -419,6 +419,9 @@ enum PlayerVideoColorLabel {
         case .scrgbDataSpaceVerificationFailed: "scRGB 数据空间校验失败"
         case .surfaceConfigureFailed: "输出面配置失败"
         case .legacyAppleEdrUnsupported: "后端不支持 Apple EDR"
+        case .hdr10SurfaceFormatUnavailable: "缺 HDR10 面格式"
+        case .bt2020PqDataSpaceVerificationFailed: "BT.2020 PQ 数据空间校验失败"
+        case .hdr10OpaqueSurfaceRequired: "HDR10 需要不透明输出面"
         case .unknown: "原因未识别"
         }
     }

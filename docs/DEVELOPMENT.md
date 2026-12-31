@@ -27,13 +27,13 @@ git config core.longpaths true
 
 ```powershell
 .\scripts\prepare-kernel.ps1
-.\scripts\build-windows.ps1 -Configuration Release -LibClangPath 'C:\path\to\LLVM\bin'
+.\scripts\build-windows.ps1 -Configuration Release
 .\scripts\verify-core.ps1 -Configuration release
 .\scripts\start-windows.ps1 -Configuration Release -Demo
 .\scripts\package-windows.ps1 -Version 1.0.0
 ```
 
-默认内核位于 `apps/windows/artifacts/liberika-v0.3.9+win-hdr.1`；`-KernelRoot`、`-NativeArchiveCache`、`-KernelCargoHome`、`-CoreRoot` 和 MSBuild `-p:OcpCoreRoot=` 仍可显式覆盖。默认 Core 必须来自本仓库 `core`，不能用旧工作区 DLL 代替本次构建验证。
+默认预编译内核位于 `apps/windows/artifacts/liberika-v0.4.0`（由 `prepare-kernel.ps1` 拉取并校验官方 SHA-256）；`-KernelRoot`、`-NativeArchiveCache`、`-CoreRoot` 和 MSBuild `-p:OcpCoreRoot=` 仍可显式覆盖。默认 Core 必须来自本仓库 `core`，不能用旧工作区 DLL 代替本次构建验证。
 
 Windows 集成测试入口：
 
