@@ -57,10 +57,50 @@ internal static partial class Program
             "recreated sessions overlay persistent progress onto older browser caches");
         Assert(ReferenceEquals(PlaybackSession.GetReportQueue(core), PlaybackSession.GetReportQueue(core)),
             "recreated player sessions share one ordered report queue for the same Core client");
-        await VerifyPlaybackReportQueue();
+        await VerifyPlaybackReportQueue(data);
+        await VerifyResumeResolutionAndProjection(core, fixture, server);
         await VerifyDeletedAndConfirmedResume(core, fixture, server, profile);
         VerifyNativeServerProgress(core, server, profile);
         Evidence.Add(new { stage = "playback-progress", cacheAliases = 2, sharedReconciliation = true });
+    }
+
+    private static async Task VerifyResumeResolutionAndProjection(OcpCoreClient core, BrowsingFixture fixture, MediaServer server)
+    {
+        var projectedFallback = server.Project(JsonSerializer.SerializeToElement(new
+        {
+            id = "fallback-ep",
+            name = "Fallback Ep",
+            kind = "episode",
+            runtimeSeconds = 200d,
+            playState = new { played = false, percentage = 0d, positionSeconds = 50d }
+        }));
+        Assert(Math.Abs(projectedFallback.Progress - 25d) < 1e-6,
+            "Project derives progress from playState.positionSeconds when percentage is 0");
+
+        var freshServer = new MediaServer(core, server.Profile with { UserId = "resume-resolve-user" });
+        fixture.EpisodePlayed = false;
+        fixture.EpisodePosition = 47.5;
+        fixture.OmitPlayedPercentage = true;
+        fixture.OmitItemUserData = false;
+        try
+        {
+            var detail = await freshServer.Detail(new DemoMedia("series", "Series", "", "", "", "", "", Kind: "series"), default);
+            var resolved = await freshServer.Resolve(detail, 2, default);
+            Assert(Math.Abs(resolved.ResumeSeconds - 47.5) < 0.01,
+                "Resolve preserves episode resume position when PlayedPercentage is omitted");
+            Assert(fixture.Queries.Any(x => x.Contains("/Items/e2") && x.Contains("enableUserData=true")),
+                "single item detail request explicitly includes enableUserData=true");
+
+            fixture.OmitItemUserData = true;
+            var fallbackResolved = await freshServer.Resolve(detail, 2, default);
+            Assert(Math.Abs(fallbackResolved.ResumeSeconds - 47.5) < 0.01,
+                "Resolve falls back to selected episode progress when item detail omits UserData");
+        }
+        finally
+        {
+            fixture.OmitPlayedPercentage = false;
+            fixture.OmitItemUserData = false;
+        }
     }
 
     private static async Task VerifyDeletedAndConfirmedResume(OcpCoreClient core, BrowsingFixture fixture, MediaServer server, ServerProfile profile)
@@ -164,11 +204,27 @@ internal static partial class Program
             record = PlaybackSession.Require(core.Call("progress.get", new { tenantId = server.ProgressTenant, itemId = source.Id })).GetProperty("progress");
             Assert(record.GetProperty("completed").GetBoolean(), "actual native EOF records completion through the shared progress path");
             session.Stop(); session.ReportingCompleted.GetAwaiter().GetResult(); session.ReportingRepairsCompleted.GetAwaiter().GetResult();
+            record = PlaybackSession.Require(core.Call("progress.get", new { tenantId = server.ProgressTenant, itemId = source.Id })).GetProperty("progress");
+            Assert(record.GetProperty("confirmedAt").ValueKind == JsonValueKind.Number,
+                "stopping after natural EOF does not overwrite recordedAt before report.stopped confirmation");
+
+            // Verify native resume seek lands at the requested position and emits diagnostics.
+            var diagnostics = new List<string>();
+            session.Diagnostic += message => diagnostics.Add(message);
+            var resumeSource = new PlaybackSource("native-resume", "Native resume", Path.Combine(AppContext.BaseDirectory, "Fixtures", "playback-three-seconds.mp4"),
+                server.ProgressTenant, ResumeSeconds: 1.5);
+            session.Open(resumeSource);
+            Pump(session, core, () => session.Ready && session.PositionSeconds >= 1.2 && diagnostics.Any(x => x.Contains("FirstPosition")), () => error);
+            Assert(session.PositionSeconds >= 1.2, "native resume playback starts near the requested resume position");
+            Assert(diagnostics.Any(x => x.Contains("PlaybackSession.Open") && x.Contains("origin=source"))
+                && diagnostics.Any(x => x.Contains("FirstPosition")),
+                "resume playback emits Open and FirstPosition diagnostic records");
+            session.Stop();
         }
         finally { DestroyWindow(hwnd); }
     }
 
-    private static async Task VerifyPlaybackReportQueue()
+    private static async Task VerifyPlaybackReportQueue(string data)
     {
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var position = 0;
@@ -251,5 +307,43 @@ internal static partial class Program
         await racing.Completed; repairRelease.SetResult();
         await racing.RepairsCompleted.WaitAsync(TimeSpan.FromSeconds(3));
         Assert(position == 80, "a repair already in flight at same-item restart cannot replace the new final position");
+
+        // Verify repair-tracking predicate does not falsely report pending repairs on normal completion.
+        var previousData = Environment.GetEnvironmentVariable("OCP_DATA_DIRECTORY");
+        var repairData = Path.Combine(data, "repair-tracking");
+        Directory.CreateDirectory(repairData);
+        Environment.SetEnvironmentVariable("OCP_DATA_DIRECTORY", repairData);
+        try
+        {
+            using var runtime = new CoreRuntime("OcPlayer.RepairTracking." + Guid.NewGuid().ToString("N"));
+            var fastQueue = new PlaybackReportQueue((_, _) => Task.CompletedTask, TimeSpan.FromMilliseconds(30));
+            fastQueue.Begin("fast-item");
+            fastQueue.Enqueue("report.stopped", 50);
+            runtime.TrackReports(fastQueue.Completed);
+            runtime.TrackReportRepair(fastQueue.Completed, () => fastQueue.RepairsCompleted);
+            await runtime.FinishReports();
+            Assert(runtime.FinishReportRepairs().IsCompleted,
+                "normal completed playback reports do not falsely flag pending late-report repairs");
+
+            var delayedProgress = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var slowQueue = new PlaybackReportQueue(async (method, _) =>
+            {
+                if (method == "report.progress") await delayedProgress.Task;
+            }, TimeSpan.FromMilliseconds(30));
+            slowQueue.Begin("slow-item");
+            slowQueue.Enqueue("report.progress", 10);
+            slowQueue.Enqueue("report.stopped", 50);
+            runtime.TrackReports(slowQueue.Completed);
+            runtime.TrackReportRepair(slowQueue.Completed, () => slowQueue.RepairsCompleted);
+            await runtime.FinishReports();
+            var pendingRepairs = runtime.FinishReportRepairs();
+            Assert(!pendingRepairs.IsCompleted,
+                "timed-out progress reports are detected as pending repairs after FinishReports");
+            delayedProgress.SetResult();
+            await pendingRepairs.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert(runtime.FinishReportRepairs().IsCompleted,
+                "completed late-report repairs clear cleanly on subsequent checks");
+        }
+        finally { Environment.SetEnvironmentVariable("OCP_DATA_DIRECTORY", previousData); }
     }
 }

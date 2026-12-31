@@ -578,13 +578,15 @@ internal sealed partial class MediaServer(OcpCoreClient core, ServerProfile prof
 
     public async Task<PlaybackSource> Resolve(DemoMedia media, int episode, CancellationToken token, int attempt = 0)
     {
-        var id = media.Kind == "series" ? media.Episodes?.FirstOrDefault(x => x.Number == episode)?.MediaId : media.Id;
+        var selectedEpisode = media.Kind == "series" ? media.Episodes?.FirstOrDefault(x => x.Number == episode) : null;
+        var id = media.Kind == "series" ? selectedEpisode?.MediaId : media.Id;
         if (string.IsNullOrEmpty(id)) throw new InvalidOperationException("没有可播放的分集。");
         // Resume belongs to the selected episode, never to the series or another season.
         var detailTask = media.Kind == "series" ? Request("browse.detail", new { itemId = id }, token) : null;
         var infoTask = Request("playback.info", new { itemId = id }, token);
         _ = infoTask.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-        var playbackMedia = detailTask is not null ? Project(await detailTask) : media;
+        JsonElement? detailPayload = detailTask is not null ? await detailTask : (JsonElement?)null;
+        var playbackMedia = detailPayload is { } detailJson ? Project(detailJson) : media;
         var series = media.Kind == "series" ? media : null;
         var seriesTask = series is null && playbackMedia.Kind == "episode" && !string.IsNullOrEmpty(playbackMedia.SeriesId)
             ? Request("browse.detail", new { itemId = playbackMedia.SeriesId }, token) : null;
@@ -609,13 +611,29 @@ internal sealed partial class MediaServer(OcpCoreClient core, ServerProfile prof
         var headers = new Dictionary<string, string> { ["User-Agent"] = RuntimeSettings.Current.EffectiveUserAgent };
         if (Profile.Kind == "fnos" && !string.IsNullOrWhiteSpace(Profile.Token))
             headers["Authorization"] = Profile.Token;
+        var effectiveDuration = Number(source, "runTimeSeconds") > 0 ? Number(source, "runTimeSeconds")
+            : playbackMedia.DurationSeconds > 0 ? playbackMedia.DurationSeconds : selectedEpisode?.DurationSeconds ?? 0;
+        double resumeSeconds;
+        if (detailPayload is { } resolvedDetail)
+        {
+            if (resolvedDetail.TryGetProperty("playState", out var playState) && playState.ValueKind == JsonValueKind.Object)
+                resumeSeconds = PlayStatePositionSeconds(playState, effectiveDuration);
+            else
+                resumeSeconds = selectedEpisode is { IsPlayed: false, Progress: > 0 and < 100 } && effectiveDuration > 0
+                    ? effectiveDuration * selectedEpisode.Progress / 100 : 0;
+        }
+        else
+        {
+            resumeSeconds = playbackMedia.IsPlayed || playbackMedia.Progress >= 100 ? 0 : effectiveDuration * playbackMedia.Progress / 100;
+        }
+        AppDiagnostics.Write("info", $"解析播放源：item={id} kind={media.Kind} ep={episode} resume={resumeSeconds:F2}s duration={effectiveDuration:F2}s progress={playbackMedia.Progress:F2}%");
         return new PlaybackSource(id, media.Title, url.GetProperty("url").GetString()!, Profile.Id + ":" + Profile.UserId,
-            playbackMedia.Progress >= 100 ? 0 : playbackMedia.DurationSeconds * playbackMedia.Progress / 100,
+            resumeSeconds,
             HttpHeaders: headers,
             Report: new PlaybackReport(JsonSerializer.SerializeToElement(Profile, JsonOptions), id, sourceId, sessionId),
             Metadata: new PlaybackMetadata(NullableString(source, "path") ?? NullableString(source, "name") ?? playbackMedia.Title,
                 source.TryGetProperty("size", out var size) && size.TryGetInt64Safe(out var bytes) ? bytes : null,
-                Number(source, "runTimeSeconds") > 0 ? Number(source, "runTimeSeconds") : playbackMedia.DurationSeconds,
+                effectiveDuration,
                 playbackMedia.SeriesTitle ?? series?.Title ?? playbackMedia.Title, series?.OriginalTitle ?? playbackMedia.OriginalTitle,
                 playbackMedia.EpisodeNumber, playbackMedia.SeasonNumber, playbackMedia.Kind == "movie" ? playbackMedia.TmdbId : null,
                 series?.TmdbId, playbackMedia.Kind == "movie"));
@@ -645,13 +663,33 @@ internal sealed partial class MediaServer(OcpCoreClient core, ServerProfile prof
         return Project(await Request("browse.detail", new { itemId = seriesId }, token)).Artwork;
     }
 
+    internal static double PlayStateProgress(JsonElement playState, double durationSeconds)
+    {
+        if (playState.ValueKind != JsonValueKind.Object) return 0;
+        if (playState.TryGetProperty("played", out var played) && played.ValueKind == JsonValueKind.True) return 100;
+        var percentage = Number(playState, "percentage");
+        if (percentage > 0) return Math.Clamp(percentage * 100, 0, 100);
+        var position = Number(playState, "positionSeconds");
+        return position > 0 && durationSeconds > 0 ? Math.Clamp(position / durationSeconds * 100, 0, 100) : 0;
+    }
+
+    internal static double PlayStatePositionSeconds(JsonElement playState, double durationSeconds)
+    {
+        if (playState.ValueKind != JsonValueKind.Object) return 0;
+        if (playState.TryGetProperty("played", out var played) && played.ValueKind == JsonValueKind.True) return 0;
+        var position = Number(playState, "positionSeconds");
+        if (position > 0) return durationSeconds > 0 ? Math.Min(position, durationSeconds) : position;
+        var percentage = Number(playState, "percentage");
+        return percentage is > 0 and < 1 && durationSeconds > 0 ? durationSeconds * percentage : 0;
+    }
+
     public DemoMedia Project(JsonElement item)
     {
         var id = String(item, "id"); var kind = String(item, "kind");
-        var progress = item.TryGetProperty("playState", out var play) && play.ValueKind == JsonValueKind.Object ? Number(play, "percentage") * 100 : 0;
-        var isPlayed = play.ValueKind == JsonValueKind.Object && play.TryGetProperty("played", out var played) && played.ValueKind == JsonValueKind.True;
-        if (isPlayed) progress = 100;
         var duration = Number(item, "runtimeSeconds");
+        var hasPlayState = item.TryGetProperty("playState", out var play) && play.ValueKind == JsonValueKind.Object;
+        var isPlayed = hasPlayState && play.TryGetProperty("played", out var played) && played.ValueKind == JsonValueKind.True;
+        var progress = hasPlayState ? PlayStateProgress(play, duration) : 0;
         var artwork = Image(id, "Primary", NullableString(item, "primaryImageTag"), 720);
         var ownBackdropTag = NullableString(item, "backdropImageTag");
         var parentBackdropTag = NullableString(item, "parentBackdropImageTag");

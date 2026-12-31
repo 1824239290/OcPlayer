@@ -444,15 +444,29 @@ pub struct PlayState {
 
 impl MediaItem {
     pub fn normalized_play_state(&self) -> PlayState {
+        let runtime_seconds = self
+            .run_time_ticks
+            .filter(|&ticks| ticks > 0)
+            .map(|ticks| ticks as f64 / 10_000_000.0);
         self.user_data
             .as_ref()
-            .map_or_else(PlayState::default, |data| PlayState {
-                position_seconds: data.playback_position_ticks.unwrap_or_default() as f64
-                    / 10_000_000.0,
-                played: data.played.unwrap_or_default(),
-                percentage: data.played_percentage.unwrap_or_default() / 100.0,
-                unplayed_count: data.unplayed_item_count,
-                last_played_at: data.last_played_date.clone(),
+            .map_or_else(PlayState::default, |data| {
+                let position_seconds =
+                    data.playback_position_ticks.unwrap_or_default().max(0) as f64 / 10_000_000.0;
+                let percentage = match data.played_percentage {
+                    Some(value) if value > 0.0 => value / 100.0,
+                    _ if position_seconds > 0.0 => runtime_seconds
+                        .map(|runtime| (position_seconds / runtime).clamp(0.0, 1.0))
+                        .unwrap_or_default(),
+                    _ => 0.0,
+                };
+                PlayState {
+                    position_seconds,
+                    played: data.played.unwrap_or_default(),
+                    percentage,
+                    unplayed_count: data.unplayed_item_count,
+                    last_played_at: data.last_played_date.clone(),
+                }
             })
     }
 }
@@ -1584,11 +1598,14 @@ impl<T: ocp_http::HttpTransport> MediaServerClient<T> {
     pub async fn item(&self, id: &str) -> Result<MediaItem, JellyfinError> {
         self.get(
             &self.item_detail_path(id),
-            vec![(
-                "fields",
-                "People,Genres,Overview,Chapters,PrimaryImageAspectRatio,UserDataLastPlayedDate"
-                    .into(),
-            )],
+            vec![
+                ("enableUserData", "true".into()),
+                (
+                    "fields",
+                    "People,Genres,Overview,Chapters,PrimaryImageAspectRatio,UserDataLastPlayedDate"
+                        .into(),
+                ),
+            ],
         )
         .await
     }
@@ -2050,7 +2067,43 @@ mod tests {
         assert_eq!(item.id, "episode-1");
         assert_eq!(item.season_number, Some(2));
         assert_eq!(progress.position_seconds, 45.0);
+        assert!((progress.percentage - 0.025).abs() < 1e-9);
         assert_eq!(item.provider_ids["Tmdb"], "123");
+    }
+
+    #[test]
+    fn normalized_play_state_derives_percentage_from_ticks_when_missing_or_zero() {
+        let item: MediaItem = serde_json::from_value(serde_json::json!({
+            "Id": "episode-fallback",
+            "Name": "Episode Fallback",
+            "Type": "Episode",
+            "RunTimeTicks": 14_250_450_000_i64,
+            "UserData": {
+                "PlaybackPositionTicks": 4_714_510_000_i64,
+                "Played": false,
+                "PlayedPercentage": 0.0
+            }
+        }))
+        .unwrap();
+        let state = item.normalized_play_state();
+        assert!((state.position_seconds - 471.451).abs() < 1e-6);
+        assert!((state.percentage - (471.451 / 1425.045)).abs() < 1e-6);
+
+        let completed_without_position: MediaItem = serde_json::from_value(serde_json::json!({
+            "Id": "episode-done",
+            "Name": "Episode Done",
+            "Type": "Episode",
+            "RunTimeTicks": 10_000_000_i64,
+            "UserData": {"Played": true}
+        }))
+        .unwrap();
+        assert_eq!(
+            completed_without_position
+                .normalized_play_state()
+                .percentage,
+            0.0
+        );
+        assert!(completed_without_position.normalized_play_state().played);
     }
 
     #[test]

@@ -133,6 +133,8 @@ internal static partial class Program
         public HashSet<string> DeletedIds { get; } = new(StringComparer.Ordinal);
         public double EpisodePosition;
         public bool EpisodePlayed;
+        public bool OmitPlayedPercentage;
+        public bool OmitItemUserData;
         private TaskCompletionSource? _episodeGate;
         private TaskCompletionSource _episodesStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task EpisodesStarted => _episodesStarted.Task;
@@ -153,13 +155,13 @@ internal static partial class Program
             try { while (!_stop.IsCancellationRequested) { var client = await _listener.AcceptTcpClientAsync(_stop.Token); _ = Respond(client); } }
             catch (Exception ex) when (ex is OperationCanceledException or SocketException or ObjectDisposedException) { }
         }
-        private static object Item(string id, string type = "Movie", string? season = null, int? number = null, bool played = false, double position = 0) => new
+        private static object Item(string id, string type = "Movie", string? season = null, int? number = null, bool played = false, double position = 0, bool omitPlayedPercentage = false, bool omitUserData = false) => new
         {
             Id = id, Name = id, Type = type, Overview = "episode overview", OfficialRating = "TV-14", CommunityRating = 8.5,
             ImageTags = new { Primary = "poster" }, SeasonId = season, SeriesId = type == "Episode" ? "series" : null,
             ParentIndexNumber = type == "Episode" ? 1 : (int?)null, IndexNumber = type is "Episode" or "Season" ? number : (int?)null,
             RunTimeTicks = 100L * 10_000_000,
-            UserData = new { Played = played, PlayedPercentage = position, PlaybackPositionTicks = (long)(position * 10_000_000) }, People = new[] { new { Id = "actor", Name = "Actor", Type = "Actor", Role = "Role" } }
+            UserData = omitUserData ? (object?)null : new { Played = played, PlayedPercentage = omitPlayedPercentage ? (double?)null : position, PlaybackPositionTicks = (long)(position * 10_000_000) }, People = new[] { new { Id = "actor", Name = "Actor", Type = "Actor", Role = "Role" } }
         };
         private async Task Respond(TcpClient client)
         {
@@ -191,7 +193,7 @@ internal static partial class Program
                 else if (path.EndsWith("/Items/e2"))
                 {
                     if (DeletedIds.Contains("e2")) { status = 404; body = new { error = "not found" }; }
-                    else body = Item("e2", "Episode", "s1", 2, EpisodePlayed, EpisodePosition);
+                    else body = Item("e2", "Episode", "s1", 2, EpisodePlayed, EpisodePosition, OmitPlayedPercentage, OmitItemUserData);
                 }
                 else if (path.Contains("/Items/") && DeletedIds.Any(id => path.EndsWith("/Items/" + id, StringComparison.Ordinal)))
                 {
