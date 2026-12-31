@@ -22,7 +22,8 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
     private static double ClockSeconds => (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency;
     private PlaybackSource? _source;
     private bool _ready, _attached, _ended, _failed, _disposed;
-    private double _resume, _lastSave, _lastFirstFrameCheck = -1;
+    private double _resume, _pendingResume, _lastSave, _lastFirstFrameCheck = -1;
+    private bool _logNextPosition;
     private DateTime _openStarted;
     private double _openedRenderedFrames;
     private JsonElement _stats;
@@ -36,6 +37,7 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
     private Action<string>? _reportFailureHandler;
     public Task ReportingRepairsCompleted => _reports?.RepairsCompleted ?? Task.CompletedTask;
     public event Action<string>? ReportingFailed;
+    public event Action<string>? Diagnostic;
     public double PositionSeconds { get; private set; }
     /// Continuous position for app-layer animation, bounded by native feedback.
     public double RenderPositionSeconds => RenderPositionAt(ClockSeconds);
@@ -125,7 +127,8 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         DecoderInfo = AudioOutputInfo = default;
         _stats = default;
         _statsDirty = false;
-        _resume = source.ResumeSeconds;
+        _resume = double.IsFinite(source.ResumeSeconds) && source.ResumeSeconds > 0 ? source.ResumeSeconds : 0;
+        var resumeOrigin = _resume > 0 ? "source" : "none";
         try
         {
             var counters = _presenter.Invoke("getPresenterStats");
@@ -135,8 +138,14 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
                 var saved = Require(core.Call("progress.get", new { tenantId = source.TenantId, itemId = source.Id }));
                 if (_resume <= 0 && saved.GetProperty("progress") is { ValueKind: JsonValueKind.Object } progress &&
                     !progress.GetProperty("completed").GetBoolean())
+                {
                     _resume = progress.GetProperty("positionSeconds").GetDouble();
+                    if (_resume > 0) resumeOrigin = "local-progress";
+                }
             }
+            _pendingResume = _resume > 0 ? _resume : 0;
+            _logNextPosition = _pendingResume > 0;
+            Diagnostic?.Invoke($"PlaybackSession.Open: item={source.Id} resume={_pendingResume:F2}s origin={resumeOrigin}");
             Require(core.Call("playback.open", new { source = source.Uri }));
             // A presenter is reused across episodes. Neither tracks nor a manual time correction may leak into the next one.
             ClearDanmaku();
@@ -194,7 +203,20 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
                     Tracks = _presenter.Invoke("tracks");
                     UpdateVideoTrackPresence();
                     TracksRevision++;
-                    if (_resume > 0) Seek(_resume);
+                    if (_pendingResume > 0)
+                    {
+                        if (DurationSeconds > 0)
+                        {
+                            var target = _pendingResume;
+                            _pendingResume = 0;
+                            Diagnostic?.Invoke($"PlaybackSession.Ready: seeking to {target:F2}s (duration={DurationSeconds:F2}s)");
+                            Seek(target);
+                        }
+                        else
+                        {
+                            Diagnostic?.Invoke($"PlaybackSession.Ready: deferring resume seek {_pendingResume:F2}s until duration is known");
+                        }
+                    }
                     SetPlaying(true);
                     QueueReport("report.start");
                 }
@@ -211,10 +233,30 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
                 break;
             case 2:
                 DurationSeconds = value.GetProperty("durationMicros").GetUInt64() / 1_000_000d;
+                if (_ready && _pendingResume > 0 && DurationSeconds > 0)
+                {
+                    var target = _pendingResume;
+                    _pendingResume = 0;
+                    Diagnostic?.Invoke($"PlaybackSession.Duration: executing deferred resume seek to {target:F2}s (duration={DurationSeconds:F2}s)");
+                    Seek(target);
+                }
                 if (_ready) Require(core.Call("playback.position", new { positionSeconds = PositionSeconds, durationSeconds = DurationSeconds }));
                 break;
             case 3:
                 PositionSeconds = value.GetProperty("positionMicros").GetUInt64() / 1_000_000d;
+                if (_ready && _pendingResume > 0)
+                {
+                    var target = _pendingResume;
+                    _pendingResume = 0;
+                    Diagnostic?.Invoke($"PlaybackSession.PositionFallback: executing deferred resume seek to {target:F2}s (duration={DurationSeconds:F2}s)");
+                    Seek(target);
+                    break;
+                }
+                if (_logNextPosition)
+                {
+                    _logNextPosition = false;
+                    Diagnostic?.Invoke($"PlaybackSession.FirstPosition: item={_source?.Id} pos={PositionSeconds:F2}s resumeTarget={_resume:F2}s duration={DurationSeconds:F2}s");
+                }
                 // Anchor feedback on the same display timeline used for drawing.
                 // Anchoring after the native call would revise an already sampled
                 // past frame when the display target precedes event dispatch.
@@ -288,6 +330,7 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
     public void Seek(double seconds)
     {
         if (!_ready || !double.IsFinite(seconds)) return;
+        _pendingResume = 0;
         seconds = Math.Clamp(seconds, 0, DurationSeconds > 0 ? Math.Max(0, DurationSeconds - .5) : double.MaxValue);
         _presenter.Invoke("seek", new { positionMicros = checked((ulong)(seconds * 1_000_000)) });
         Require(core.Call("playback.seek", new { positionSeconds = seconds }));
@@ -457,7 +500,7 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
             DrainPendingProgressSave();
             return;
         }
-        if (_ready && !_failed) SaveProgress();
+        if (_ready && !_failed && !_ended) SaveProgress();
         else DrainPendingProgressSave();
         if (_ready && !_ended) QueueReport("report.stopped");
         try { _presenter.Invoke("stop"); }
@@ -465,6 +508,8 @@ public sealed class PlaybackSession(OcpCoreClient core) : IDisposable
         Require(core.Call("playback.stop"));
         _source = null;
         _ready = Playing = false;
+        _pendingResume = 0;
+        _logNextPosition = false;
         Tracks = default;
         TracksRevision++;
         _stats = default;

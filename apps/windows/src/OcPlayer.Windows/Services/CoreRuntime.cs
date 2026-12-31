@@ -22,7 +22,7 @@ internal sealed class CoreRuntime : IDisposable
     private readonly string _recentPath;
     private readonly string _credentialResource;
     private readonly List<Task> _reports = [];
-    private readonly List<Task> _reportRepairs = [];
+    private readonly List<(Task Reports, Func<Task> Repairs)> _reportRepairs = [];
     public CoreRuntime(string credentialResource = "OcPlayer.Windows")
     {
         _credentialResource = credentialResource;
@@ -141,8 +141,26 @@ internal sealed class CoreRuntime : IDisposable
     }
 
     public void TrackReports(Task task) { _reports.RemoveAll(x => x.IsCompleted); _reports.Add(task); }
-    public void TrackReportRepair(Task task) { _reportRepairs.RemoveAll(x => x.IsCompleted); _reportRepairs.Add(task); }
-    public Task FinishReportRepairs() => Task.WhenAll(_reportRepairs.ToArray());
+    public void TrackReportRepair(Task task) => TrackReportRepair(Task.CompletedTask, () => task);
+    public void TrackReportRepair(Task reports, Func<Task> repairs)
+    {
+        _reportRepairs.RemoveAll(entry => entry.Reports.IsCompleted && entry.Repairs().IsCompleted);
+        _reportRepairs.Add((reports, repairs));
+    }
+    public Task FinishReportRepairs()
+    {
+        var pending = new List<Task>();
+        for (var i = _reportRepairs.Count - 1; i >= 0; i--)
+        {
+            var entry = _reportRepairs[i];
+            var repair = entry.Repairs();
+            if (entry.Reports.IsCompleted && repair.IsCompleted)
+                _reportRepairs.RemoveAt(i);
+            else if (!repair.IsCompleted)
+                pending.Add(repair);
+        }
+        return pending.Count == 0 ? Task.CompletedTask : Task.WhenAll(pending);
+    }
     public async Task FinishReports()
     {
         if (_reports.Count == 0) return;

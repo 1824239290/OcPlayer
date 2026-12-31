@@ -163,6 +163,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 InitializeDanmaku();
                 session.Failed += ShowError; session.Failure += OnNativeFailure; session.Ended += OnNativeEnded; session.VideoDimensionsChanged += OnNativeDimensions;
                 session.ReportingFailed += LogReportingFailure;
+                session.Diagnostic += LogSessionDiagnostic;
                 surface = new SwapChainPanelHost(VideoPanel);
                 _surface = surface;
                 surface.CompositionScaleChanged += (_, _) => ResizeNative();
@@ -178,7 +179,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 _attached = false;
                 try { DisposeDanmaku(); } catch { }
                 if (_attachedRoot is not null) { _attachedRoot.Changed -= RootChanged; _attachedRoot = null; }
-                if (session is not null) { session.Failed -= ShowError; session.Failure -= OnNativeFailure; session.Ended -= OnNativeEnded; session.VideoDimensionsChanged -= OnNativeDimensions; }
+                if (session is not null) { session.Failed -= ShowError; session.Failure -= OnNativeFailure; session.Ended -= OnNativeEnded; session.VideoDimensionsChanged -= OnNativeDimensions; session.Diagnostic -= LogSessionDiagnostic; }
                 _surface = null; _session = null;
                 try { surface?.Dispose(); } catch { }
                 try { session?.Dispose(); } catch { }
@@ -391,7 +392,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             try { _activeMenu?.Hide(); } catch { }
             try { VolumeFlyout.Hide(); } catch { }
             if (_attachedRoot is not null) { try { _attachedRoot.Changed -= RootChanged; } catch { } _attachedRoot = null; }
-            if (_session is not null) { _session.Failed -= ShowError; _session.Failure -= OnNativeFailure; _session.Ended -= OnNativeEnded; _session.VideoDimensionsChanged -= OnNativeDimensions; }
+            if (_session is not null) { _session.Failed -= ShowError; _session.Failure -= OnNativeFailure; _session.Ended -= OnNativeEnded; _session.VideoDimensionsChanged -= OnNativeDimensions; _session.Diagnostic -= LogSessionDiagnostic; }
         }
         finally
         {
@@ -408,18 +409,24 @@ public sealed partial class PlayerView : UserControl, IDisposable
                     if (session is not null)
                     {
                         App.Core?.TrackReports(session.ReportingCompleted);
-                        App.Core?.TrackReportRepair(WaitForRepairs(session));
+                        App.Core?.TrackReportRepair(session.ReportingCompleted, () => session.ReportingRepairsCompleted);
+                        _ = DetachReportingFailureWhenDone(session);
                     }
                 }
             }
         }
     }
     private static void LogReportingFailure(string message) => AppDiagnostics.Write("warning", "播放上报：" + message);
-    private static async Task WaitForRepairs(PlaybackSession session)
+    private static void LogSessionDiagnostic(string message) => AppDiagnostics.Write("info", message);
+    private static async Task DetachReportingFailureWhenDone(PlaybackSession session)
     {
-        await session.ReportingCompleted;
-        await session.ReportingRepairsCompleted;
-        session.ReportingFailed -= LogReportingFailure;
+        try
+        {
+            await session.ReportingCompleted;
+            await session.ReportingRepairsCompleted;
+        }
+        catch { }
+        finally { session.ReportingFailed -= LogReportingFailure; }
     }
     private void Run(Action action) { try { action(); } catch (Exception ex) { ShowError(ex.Message); } }
     private void ShowError(string message) { if (_closed) return; EndFastForward(); _playing = false; _preparing = false; SetLoadingVisible(false); _systemSession?.SetAwake(false); var failure = PlaybackFailure.Classify(message); PlaybackError.Title = failure.Title; PlaybackError.Message = message; PlaybackError.IsOpen = true; ShowHud(); UpdatePlaybackClock(); }

@@ -77,7 +77,8 @@ internal sealed partial class MediaServer
         {
             if (!canonical.TryGetValue(id, out var item) || !item.TryGetProperty("playState", out var state) || state.ValueKind != JsonValueKind.Object) return null;
             var played = state.TryGetProperty("played", out var flag) && flag.ValueKind == JsonValueKind.True;
-            return (played ? 100 : Number(state, "percentage") * 100, played, Number(item, "runtimeSeconds"));
+            var duration = Number(item, "runtimeSeconds");
+            return (PlayStateProgress(state, duration), played, duration);
         }
         DemoMedia Update(DemoMedia item)
         {
