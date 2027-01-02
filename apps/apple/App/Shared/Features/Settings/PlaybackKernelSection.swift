@@ -50,7 +50,11 @@ struct PlaybackKernelSection: View {
 
     var body: some View {
         // 2026-10-22（B 方案）：一段 = 一张液态玻璃卡，页面承载是 ScrollView 卡片流。
-        SettingsGlassSection("播放内核") {
+        SettingsGlassSection("播放内核", info: [
+            SettingsInfoItem(title: "画质增强",
+                "用神经网络对亮度做 2 倍重建（色度保持原生），低清动画与老片在大屏上更锐利。"
+                + "会增加 GPU 与显存占用；后端不支持时自动回落原生亮度采样。改动从下一次播放开始生效。")
+        ]) {
             if available.count > 1 {
                 SettingsPickerRow("内核", selection: kernelBinding) {
                     ForEach(available) { descriptor in
@@ -72,7 +76,6 @@ struct PlaybackKernelSection: View {
                     Text(mode.displayName).tag(mode)
                 }
             }
-            SettingsNote("用神经网络对亮度做 2 倍重建（色度保持原生），低清动画与老片在大屏上更锐利。会增加 GPU 与显存占用；后端不支持时自动回落原生亮度采样。改动从下一次播放开始生效。")
 
             // 「开着却没变化」要能自证：内核在不支持的后端上会明确报 inactive。
             //

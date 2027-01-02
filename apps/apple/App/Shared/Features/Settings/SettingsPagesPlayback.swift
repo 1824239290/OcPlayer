@@ -37,7 +37,13 @@ struct PlaybackSettingsView: View {
     var body: some View {
         // 2026-10-22（B 方案）：设置页统一走 `ScrollView` + 玻璃卡片流（同下载页承载）。
         SettingsGlassPage {
-            SettingsGlassSection("网络缓冲") {
+            SettingsGlassSection("网络缓冲", info: [
+                SettingsInfoItem(title: "网络预读缓冲",
+                    "数值越大越能抗带宽抖动，内存占用相应增加。内核用持久流预取，弱网下无需刻意调小。"),
+                SettingsInfoItem(title: "回退缓冲",
+                    "已播内容保留在缓存里，回退落在这段内不发网络请求。"
+                    + "高码率片源建议调大（16 MiB 在 70 Mbps 下只够回退约 2 秒）。")
+            ]) {
                 SettingsPickerRow("网络预读缓冲", selection: Binding(
                     get: { readAheadMiB },
                     set: { storedReadAheadMiB = $0 }
@@ -46,10 +52,6 @@ struct PlaybackSettingsView: View {
                         Text(mib == 0 ? "默认（2 MiB）" : "\(mib) MiB").tag(mib)
                     }
                 }
-                // 内核用持久流预取（开放式 GET 长连接，背压就是 TCP），档位不再
-                // 对应带宽门槛：深度只影响内存占用与抗卡顿能力，弱网下无需刻意调小。
-                SettingsNote("数值越大越能抗带宽抖动，内存占用相应增加。内核用持久流预取，弱网下无需刻意调小。")
-
                 SettingsGlassDivider()
 
                 SettingsPickerRow("回退缓冲", selection: Binding(
@@ -60,14 +62,12 @@ struct PlaybackSettingsView: View {
                         Text(mib == 0 ? "默认（16 MiB）" : "\(mib) MiB").tag(mib)
                     }
                 }
-                // 回退预算与码率挂钩：16 MiB 在 71 Mbps 下只够 -1.8 秒，
-                // 高码率片源想随意回退 10 秒需要 ~89 MB。低码率番剧默认档已够数分钟。
-                SettingsNote("已播内容保留在缓存里，回退落在这段内不发网络请求。高码率片源建议调大（16 MiB 在 70 Mbps 下只够回退约 2 秒）。")
             }
 
-            // 这一段的说明解释的是**整段**（三个控件如何配合），所以放段脚——
-            // 卡片下方的那段留白，不会把卡片内部切开。
-            SettingsGlassSection("跳过片头与片尾") {
+            SettingsGlassSection("跳过片头与片尾", info: [
+                SettingsInfoItem("播放到片头/片尾时出现「跳过」按钮；片尾保留指保底跳过后停在片尾结束前多久，"
+                    + "不保留也会停在片尾前 0.5 秒。")
+            ]) {
                 Toggle("跳过片头", isOn: $skipIntroEnabled)
                 .neutralSwitch()
 
@@ -87,11 +87,12 @@ struct PlaybackSettingsView: View {
                     }
                 }
                 .disabled(!skipOutroEnabled)
-            } footer: {
-                Text("播放到片头/片尾时出现「跳过」按钮；片尾保留指保底跳过后停在片尾结束前多久，不保留也会停在片尾前 0.5 秒。")
             }
 
-            SettingsGlassSection("字幕") {
+            SettingsGlassSection("字幕", info: [
+                SettingsInfoItem("打开新片源时按这里的偏好挑字幕轨：有中文字幕就自动切过去（用不到第一条外语字幕），"
+                    + "没有中文则保持片源自带的默认选择。在播放器里自己选过之后，本片不再自动改动。")
+            ]) {
                 SettingsPickerRow("默认字幕语言", selection: Binding(
                     get: { subtitleLanguage },
                     set: { storedSubtitleLanguage = $0.rawValue }
@@ -100,7 +101,6 @@ struct PlaybackSettingsView: View {
                         Text(Self.label(for: preference)).tag(preference)
                     }
                 }
-                SettingsNote("打开新片源时按这里的偏好挑字幕轨：有中文字幕就自动切过去（用不到第一条外语字幕），没有中文则保持片源自带的默认选择。在播放器里自己选过之后，本片不再自动改动。")
             }
 
             SubtitleAppearanceSection()

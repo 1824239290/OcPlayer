@@ -58,7 +58,11 @@ struct DanmakuSettingsView: View {
         // 2026-10-22（B 方案）：设置页整体脱离 `Form`，改成 `ScrollView` + 玻璃卡片流
         // ——与 MoviePilot 下载页同一套承载；一段 = 一张 `SettingsGlassSection`。
         SettingsGlassPage {
-            SettingsGlassSection {
+            SettingsGlassSection(info: [
+                SettingsInfoItem(title: "anime-skip",
+                    "填入 Client ID 后启用 anime-skip 跳过片头源（在 anime-skip.com 注册获取）。"
+                    + "TheIntroDB 免密钥自动启用。")
+            ]) {
                 Toggle("自动加载弹幕", isOn: Binding(
                     get: { danmakuModel.danmaku.isAutoLoadingEnabled },
                     set: { app.setDanmakuAutoLoadingEnabled($0) }
@@ -79,15 +83,11 @@ struct DanmakuSettingsView: View {
                         isEditingGateway = true
                     }
                 }
-                if !danmakuModel.dandanplayIsConfigured {
-                    SettingsNote("未配置网关时不请求网络弹幕，播放不受影响。")
-                }
                 SettingsGlassDivider()
                 SettingsTextRow("anime-skip Client ID（可选）", text: Binding(
                     get: { danmakuModel.animeSkipClientID },
                     set: { danmakuModel.animeSkipClientID = $0 }
                 ))
-                SettingsNote("填入后启用 anime-skip 跳过片头源（在 anime-skip.com 注册获取）。TheIntroDB 免密钥自动启用。")
             }
 
             // 渲染路线跟着弹幕偏好走（原先在「设置 → 播放」的「播放内核」卡里）。
@@ -99,7 +99,6 @@ struct DanmakuSettingsView: View {
                         set: { useOverlayRenderer = !$0 }
                     ))
                     .neutralSwitch()
-                    SettingsNote("开 = 内核内置渲染器（与画面同一渲染管线）；关 = App 层渲染（DanmakuRenderKit）。两条路线的画面截图都不含弹幕。改动从下一次播放开始生效。")
 
                     if !useOverlayRenderer {
                         SettingsGlassDivider()
@@ -116,7 +115,6 @@ struct DanmakuSettingsView: View {
                             Text("中等").tag(2)
                             Text("强烈").tag(3)
                         }
-                        SettingsNote("仅在使用内核渲染弹幕时生效。包含自动对比度文字描边与底层投影。")
                     }
                 }
             }

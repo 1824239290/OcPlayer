@@ -45,14 +45,14 @@ struct JellyfinSettingsView: View {
                     }
                 }
             } else {
-                SettingsGlassSection("当前服务器") {
+                SettingsGlassSection("当前服务器", info: serverAddressInfoItems) {
                     KeyValueRow(label: "名称", value: app.server?.profile.serverName ?? "—")
                     SettingsGlassDivider()
                     KeyValueRow(
                         label: "地址",
                         value: (app.serverEndpointURL ?? app.server?.profile.baseURL)?.absoluteString ?? "—"
                     )
-                    if let profile = app.server?.profile, !profile.addresses.isEmpty {
+                    if let profile = app.server?.profile {
                         serverAddressNote(profile)
                     }
                 }
@@ -73,7 +73,6 @@ struct JellyfinSettingsView: View {
                                 .tag(String?.some(profile.id))
                         }
                     }
-                    SettingsNote("打开 App 时优先连接这台。")
                 }
             }
 
@@ -143,15 +142,23 @@ struct JellyfinSettingsView: View {
     }
 
     /// 多地址服务器的说明。只有一个入口时没什么可说，有备选地址才提
-    /// 「自动择优 / 已固定」，并指出这些都能在「管理服务器」里改。
+    /// 「已固定地址」，并指出这些都能在「管理服务器」里改。
     @ViewBuilder
     private func serverAddressNote(_ profile: ServerProfile) -> some View {
-        let active = (app.serverEndpointURL ?? profile.baseURL).absoluteString
         if let pinned = profile.pinnedURL {
+            // 固定地址是当前生效状态，值得常驻一行；自动择优的背景说明收进段上的 ⓘ。
             SettingsNote("已固定使用 \(pinned.absoluteString)，不会自动切换。")
-        } else {
-            SettingsNote("共 \(profile.allAddresses.count) 个地址：自动选择最快的（现在用的是 \(active)）；可在「管理服务器」里添加、删除或固定地址。")
         }
+    }
+
+    /// 「当前服务器」段的 ⓘ：多地址自动择优的规则；固定地址时那段状态说明已在行下。
+    private var serverAddressInfoItems: [SettingsInfoItem] {
+        guard let profile = app.server?.profile, !profile.addresses.isEmpty,
+              profile.pinnedURL == nil else { return [] }
+        let active = (app.serverEndpointURL ?? profile.baseURL).absoluteString
+        return [SettingsInfoItem(title: "服务器地址",
+            "共 \(profile.allAddresses.count) 个地址：自动选择最快的（现在用的是 \(active)）；"
+            + "可在「管理服务器」里添加、删除或固定地址。")]
     }
 }
 
@@ -190,8 +197,6 @@ struct BangumiSettingsView: View {
                     } else {
                         BangumiAccountLoginRow()
                     }
-                } else {
-                    SettingsNote("关闭后顶栏与详情页的 Bangumi 入口会隐藏；登录状态与条目关联保留。")
                 }
             }
 
@@ -234,12 +239,18 @@ struct BangumiMirrorSection: View {
     @AppStorage(SettingsKeys.bangumiMirrorRootDomain) private var rootDomain = ""
 
     var body: some View {
-        SettingsGlassSection("镜像源") {
+        SettingsGlassSection("镜像源", info: [
+            SettingsInfoItem(title: "当前线路", enabled
+                ? "Bangumi 的条目、收藏、章节与封面都改走镜像；登录授权页也走镜像主站。"
+                : "当前直连官方域名（api.bgm.tv / lain.bgm.tv）。国内连不上时打开它并填镜像根域。"),
+            SettingsInfoItem(title: "镜像根域怎么填",
+                "只填「根域」（可带端口）：API 走 api.<根域>、图床走 lain.<根域>、"
+                + "next 接口走 next.<根域>、主站链接与登录授权页走 <根域>。"
+                + "镜像至少要提供 api. 与 lain. 两个子域，否则条目能搜到、封面会裂。"
+                + "这里的改动不改登录态，也不影响 TMDB 的线路。")
+        ]) {
             Toggle("使用镜像源", isOn: $enabled)
                 .neutralSwitch()
-            SettingsNote(enabled
-                ? "Bangumi 的条目、收藏、章节与封面都改走镜像；登录授权页也走镜像主站。"
-                : "当前直连官方域名（api.bgm.tv / lain.bgm.tv）。国内连不上时打开它并填镜像根域。")
 
             if enabled {
                 SettingsGlassDivider()
@@ -280,11 +291,6 @@ struct BangumiMirrorSection: View {
                     rootDomain = ""
                 }
             }
-        } footer: {
-            Text("只填「根域」（可带端口）：API 走 api.<根域>、图床走 lain.<根域>、"
-                 + "next 接口走 next.<根域>、主站链接与登录授权页走 <根域>。"
-                 + "镜像至少要提供 api. 与 lain. 两个子域，否则条目能搜到、封面会裂。"
-                 + "这里的改动不改登录态，也不影响 TMDB 的线路。")
         }
     }
 
@@ -309,7 +315,11 @@ struct MoviePilotSettingsView: View {
         // 2026-10-22（B 方案）：设置页整体脱离 `Form`，改成 `ScrollView` + 玻璃卡片流
         // ——与 MoviePilot 下载页同一套承载；一段 = 一张 `SettingsGlassSection`。
         SettingsGlassPage {
-            SettingsGlassSection {
+            SettingsGlassSection(info: [
+                SettingsInfoItem(title: "记住密码",
+                    "MoviePilot 的登录令牌 8 天过期且无法刷新。默认不保存密码：到期后需要重新输入一次。"
+                    + "打开此项会把密码存到本机凭据文件（已排除 iCloud / Time Machine 备份）。")
+            ]) {
                 Toggle("启用 MoviePilot", isOn: $moviepilotEnabled)
                 .neutralSwitch()
                 if moviepilotEnabled {
@@ -331,9 +341,6 @@ struct MoviePilotSettingsView: View {
                         get: { moviepilot.rememberPassword },
                         set: { moviepilot.rememberPassword = $0 }))
                     .neutralSwitch()
-                    SettingsNote("MoviePilot 的登录令牌 8 天过期且无法刷新。默认不保存密码："
-                        + "到期后需要重新输入一次。打开此项会把密码存到本机凭据文件"
-                        + "（已排除 iCloud / Time Machine 备份）。")
                     if moviepilot.isAuthenticated {
                         SettingsGlassDivider()
                         SettingsActionRow(
@@ -344,8 +351,6 @@ struct MoviePilotSettingsView: View {
                             confirmSignOut = true
                         }
                     }
-                } else {
-                    SettingsNote("关闭后顶栏与详情页的 MoviePilot 入口会隐藏；服务器配置保留。")
                 }
             }
         }

@@ -62,8 +62,6 @@ struct ServersView: View {
                         if index > 0 { SettingsGlassDivider() }
                         row(for: profile)
                     }
-                } footer: {
-                    Text("正在使用的服务器不能删除；想删它先退出 Jellyfin 登录。默认启动的服务器带星标。展开一行可以管理这台服务器的多个地址。")
                 }
             }
         }
