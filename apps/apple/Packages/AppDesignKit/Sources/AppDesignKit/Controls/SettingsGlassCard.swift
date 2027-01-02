@@ -235,33 +235,47 @@ public struct SettingsGlassDivider: View {
 // 全部由我们控制，两端观感一致。
 
 /// 设置页的一段：可选段标题 + 一整块玻璃卡 + 可选段脚。
+///
+/// 解释性文案（怎么填、原理、取值建议）走 `info:` 收进标题旁的 ⓘ 弹出层，
+/// 不常驻在卡片里；`footer` 只保留给极少数必须常驻的边界说明。
 public struct SettingsGlassSection<Content: View, Footer: View>: View {
     private let title: String?
+    private let info: [SettingsInfoItem]
     private let content: Content
     private let footer: Footer
 
     public init(
         _ title: String? = nil,
+        info: [SettingsInfoItem] = [],
         @ViewBuilder content: () -> Content,
         @ViewBuilder footer: () -> Footer
     ) {
         self.title = title
+        self.info = info
         self.content = content()
         self.footer = footer()
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: SettingsMetrics.sectionHeaderSpacing) {
-            if let title, !title.isEmpty {
+            if (title?.isEmpty == false) || !info.isEmpty {
                 // **段标题用 `.primary` 而不是 `.secondary`**（2026-10-22 真机实测改）：
                 // 段标题不在卡上，直接压在**氛围照片**上。`.secondary` 是「实色底上 60%
                 // 前景色」，落在中等亮度的照片上对比度不够（iPhone 真机「网络缓冲」那几行
                 // 实测字与底只差 ~2 luma，等于消失）。本仓其它压在氛围图上的标题
                 // （首页、MoviePilot 的栏标题）一律用 `.primary`，这里对齐。
-                Text(title)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, SettingsMetrics.sectionHeaderInset)
+                HStack(spacing: 4) {
+                    if let title, !title.isEmpty {
+                        Text(title)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    Spacer(minLength: 0)
+                    if !info.isEmpty {
+                        SettingsInfoButton(title: title ?? "", items: info)
+                    }
+                }
+                .padding(.horizontal, SettingsMetrics.sectionHeaderInset)
             }
 
             SettingsGlassCard {
@@ -280,8 +294,8 @@ public struct SettingsGlassSection<Content: View, Footer: View>: View {
 
 public extension SettingsGlassSection where Footer == EmptyView {
     /// 无段脚的段（大多数设置段）。
-    init(_ title: String? = nil, @ViewBuilder content: () -> Content) {
-        self.init(title, content: content) { EmptyView() }
+    init(_ title: String? = nil, info: [SettingsInfoItem] = [], @ViewBuilder content: () -> Content) {
+        self.init(title, info: info, content: content) { EmptyView() }
     }
 }
 

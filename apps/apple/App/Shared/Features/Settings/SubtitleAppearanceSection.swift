@@ -36,7 +36,11 @@ struct SubtitleAppearanceSection: View {
 
     var body: some View {
         // 2026-10-22（B 方案）：一段 = 一张液态玻璃卡，页面承载是 ScrollView 卡片流。
-        SettingsGlassSection("字幕外观") {
+        SettingsGlassSection("字幕外观", info: [
+            SettingsInfoItem(title: "覆盖字幕自带样式", overridesEnabled
+                ? "已打开：上面改过的项会替换字幕自带的排版，包括 ASS 特效字体。"
+                : "关闭时以上设置只用于填补字幕没指定的部分，片源自带的排版与特效字体原样保留。")
+        ]) {
             SettingsPickerRow("位置", selection: alignmentBinding) {
                 Text("不设置").tag(0)
                 ForEach(Self.alignmentOptions, id: \.value) { option in
@@ -112,12 +116,6 @@ struct SubtitleAppearanceSection: View {
                 }
                 .settingsCardCompact()
             }
-        } footer: {
-            // 「上面改过的项 / 以上设置」说的是整段控件怎么配合，不是某一个控件的注解 → 段脚。
-            // 段脚收的是字面量，`**替换**` 照旧按 Markdown 出粗体（SettingsNote 收 String，会画成星号）。
-            Text(overridesEnabled
-                 ? "已打开：上面改过的项会**替换**字幕自带的排版，包括 ASS 特效字体。"
-                 : "关闭时以上设置只用于填补字幕没指定的部分，片源自带的排版与特效字体原样保留。")
         }
         .onAppear { syncBoldFromDefaults() }
     }

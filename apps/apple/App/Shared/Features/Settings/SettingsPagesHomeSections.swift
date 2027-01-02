@@ -32,8 +32,6 @@ struct HomeSectionsSettingsView: View {
                     if index > 0 { SettingsGlassDivider() }
                     homeSectionRow(section, layout: layout)
                 }
-            } footer: {
-                Text("上下按钮调整顺序；开关只控制首页是否显示，关掉的栏目会留在这里，随时可以再打开（位置不变）。")
             }
         }
     }
